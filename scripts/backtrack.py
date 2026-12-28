@@ -62,7 +62,7 @@ def change(key, undo, entries):
 
 
 def main():
-    resource.setrlimit(4, (0, 0))  # Linux x86_64 core file size
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     parser = argparse.ArgumentParser()
     parser.add_argument("key", help="sysctl key or uid/NUMBER")
     parser.add_argument("--undo", action="store_true")

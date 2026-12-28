@@ -243,7 +243,7 @@ class Panel(Gtk.ApplicationWindow):
 
 
 if __name__ == "__main__":
-    resource.setrlimit(4, (0, 0))  # Linux x86_64 core file size
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     app = Gtk.Application(application_id="io.github.kinetixia.TungralPanel")
     app.connect("activate", lambda a: (a.get_active_window() or Panel(a)).present())
     app.set_accels_for_action("win.lock", ["<Ctrl><Alt><Shift>p"])

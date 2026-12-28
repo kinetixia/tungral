@@ -1,15 +1,18 @@
 [Unit]
 Description=Tungral status and alerts
 After=dbus.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 LimitCORE=0
 RestrictSUIDSGID=yes
-Type=dbus
-BusName=io.github.kinetixia.Tungral1
+# Keep the process alive while it reconnects to a restarted bus.
+Type=exec
 ExecStart=/usr/local/bin/tungrald
 User=tungral
 Restart=on-failure
+RestartSec=5s
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict

@@ -44,35 +44,66 @@ fn snapshot() -> String {
     }
 }
 
+async fn serve(session: bool, delay: &mut Duration) -> Result<()> {
+    let bus = if session {
+        Builder::session()?
+    } else {
+        Builder::system()?
+    };
+    let monitor = Monitor(Arc::new(RwLock::new(
+        tokio::task::spawn_blocking(snapshot).await?,
+    )));
+    let connection = tokio::time::timeout(
+        Duration::from_secs(10),
+        bus.name(BUS)?.serve_at(PATH, monitor.clone())?.build(),
+    )
+    .await??;
+    let emitter = SignalEmitter::new(&connection, PATH)?;
+    // Republish the current state after reconnection, including a lost notification.
+    let mut notify = true;
+    loop {
+        if notify {
+            tokio::time::timeout(Duration::from_secs(5), Monitor::changed(&emitter)).await??;
+        }
+        tokio::select! {
+            _ = connection.closed() => anyhow::bail!("D-Bus connection closed"),
+            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+        }
+        let next = tokio::task::spawn_blocking(snapshot).await?;
+        notify = next != *monitor.0.read().unwrap();
+        if notify {
+            *monitor.0.write().unwrap() = next;
+        }
+        // Reset only after a full sampling interval to bound repeated disconnects.
+        *delay = Duration::from_secs(1);
+    }
+}
+
+async fn supervise(session: bool) {
+    let mut delay = Duration::from_secs(1);
+    while let Err(error) = serve(session, &mut delay).await {
+        eprintln!(
+            "Status service interrupted: {error:#}. Retrying in {}s",
+            delay.as_secs()
+        );
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(Duration::from_secs(30));
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
-    let bus = match std::env::args().nth(1).as_deref() {
-        Some("--session") => Builder::session()?,
-        None => Builder::system()?,
+    let session = match std::env::args().nth(1).as_deref() {
+        Some("--session") => true,
+        None => false,
         _ => anyhow::bail!("tungrald [--session]"),
     };
-    let monitor = Monitor(Arc::new(RwLock::new(snapshot())));
-    let connection = bus
-        .name(BUS)?
-        .serve_at(PATH, monitor.clone())?
-        .build()
-        .await?;
-    let emitter = SignalEmitter::new(&connection, PATH)?;
-    let mut timer = tokio::time::interval(Duration::from_secs(3));
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    loop {
-        tokio::select! {
-            _=term.recv()=>break,
-            _=tokio::signal::ctrl_c()=>break,
-            _=timer.tick()=>{
-                let next=tokio::task::spawn_blocking(snapshot).await?;
-                if next!=*monitor.0.read().unwrap(){
-                    *monitor.0.write().unwrap()=next;
-                    Monitor::changed(&emitter).await?;
-                }
-            }
-        }
+    tokio::select! {
+        _ = term.recv() => {},
+        _ = tokio::signal::ctrl_c() => {},
+        _ = supervise(session) => {},
     }
     Ok(())
 }

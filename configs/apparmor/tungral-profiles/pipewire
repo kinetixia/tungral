@@ -1,11 +1,34 @@
 abi <abi/4.0>,
-profile tungral-pipewire /usr/bin/pipewire flags=(default_allow) {
-    deny /etc/tungral/{,**} rwklx,
-    deny /usr/local/bin/tungral* wkl,
-    deny /dev/{mem,kmem,port,tpm*,tpmrm*} rw,
+include <tunables/global>
+
+profile tungral-pipewire /usr/bin/pipewire {
+    include <abstractions/base>
+    /usr/bin/pipewire mr,
+    include <abstractions/dbus-strict>
+    include <abstractions/dbus-session-strict>
+    dbus (send, receive) bus=system peer=(name=org.freedesktop.RealtimeKit1),
+    dbus (send, receive) bus=session,
+    network unix stream,
+    network netlink raw,
+    /dev/snd/** rw,
+    /dev/video[0-9]* rw,
+    /etc/{passwd,group,nsswitch.conf,asound.conf} r,
+    /etc/pipewire/{,**} r,
+    /usr/share/{pipewire,alsa}/** r,
+    /sys/devices/** r,
+    /run/udev/data/** r,
+    owner @{HOME}/.config/pipewire/{,**} r,
+    owner @{HOME}/.local/state/pipewire/{,**} rw,
+    owner /run/user/@{uid}/pipewire-* rwk,
+    owner /dev/shm/pipewire-* rw,
+
+    deny /dev/{mem,kmem,port,tpm*} rw,
+    deny /sys/kernel/debug{,/,/**} rw,
+    deny /proc/sys/** w,
+    deny /etc/tungral{,/,/**} rwklx,
+    deny /var/lib/tungral{,/,/**} rwklx,
+    deny /usr/local/{bin,libexec}/tungral** wkl,
     deny capability sys_module,
     deny capability sys_boot,
     deny capability sys_ptrace,
-    deny /proc/sys/kernel/{kptr_restrict,dmesg_restrict,unprivileged_bpf_disabled} w,
-    deny /sys/kernel/debug/** rw,
 }

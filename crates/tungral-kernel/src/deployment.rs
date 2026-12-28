@@ -30,14 +30,28 @@ fn irreversible(key: &str) -> bool {
     )
 }
 
-fn settings() -> impl Iterator<Item = (&'static str, u64)> {
-    SYSCTL.lines().map(|line| {
-        let (key, value) = line.split_once('=').expect("embedded sysctl syntax");
-        (
-            key.trim(),
-            value.trim().parse().expect("embedded sysctl number"),
-        )
-    })
+fn settings(policy: &str) -> Result<Vec<(&str, u64)>> {
+    policy
+        .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            let (key, value) = line
+                .split_once('=')
+                .with_context(|| format!("Missing '=' on sysctl line {}", index + 1))?;
+            let key = key.trim();
+            ensure!(
+                key.split('.').all(|part| !part.is_empty()
+                    && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')),
+                "Invalid sysctl key on line {}",
+                index + 1
+            );
+            let value = value
+                .trim()
+                .parse()
+                .with_context(|| format!("Invalid sysctl value for {key} on line {}", index + 1))?;
+            Ok((key, value))
+        })
+        .collect()
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -84,10 +98,11 @@ impl Store {
     }
     fn value(&self, key: &str) -> Result<u64> {
         let path = self.sys.join(key.replace('.', "/"));
-        Ok(fs::read_to_string(path)
+        fs::read_to_string(path)
             .with_context(|| format!("Cannot read {key}"))?
             .trim()
-            .parse()?)
+            .parse()
+            .with_context(|| format!("Invalid live sysctl value for {key}"))
     }
     fn write(&self, key: &str, value: u64) -> Result<()> {
         fs::write(self.sys.join(key.replace('.', "/")), format!("{value}\n"))
@@ -97,7 +112,7 @@ impl Store {
     }
     fn plan(&self, include_locks: bool) -> Result<Vec<Change>> {
         let mut changes = Vec::new();
-        for (key, after) in settings() {
+        for (key, after) in settings(SYSCTL)? {
             if irreversible(key) && !include_locks {
                 continue;
             }
@@ -159,9 +174,10 @@ impl Store {
         if snapshot.boot != self.boot {
             return Ok(Snapshot::default());
         }
+        let targets = settings(SYSCTL)?;
         for c in &snapshot.changes {
             ensure!(
-                settings().any(|(key, value)| key == c.key && value == c.after),
+                targets.contains(&(c.key.as_str(), c.after)),
                 "Unknown snapshot key or target"
             );
         }
@@ -356,13 +372,37 @@ mod tests {
             state: root.join("state"),
             boot: "test".into(),
         };
-        for (key, after) in settings() {
+        for (key, after) in settings(SYSCTL).unwrap() {
             let p = s.sys.join(key.replace('.', "/"));
             fs::create_dir_all(p.parent().unwrap()).unwrap();
             fs::write(p, if after == 0 { "1" } else { "0" }).unwrap();
         }
         s
     }
+    #[test]
+    fn malformed_sysctl_is_reported_before_any_write() {
+        for line in [
+            "no separator",
+            "= 0",
+            "vm..key = 1",
+            "vm.a = -1",
+            "vm.a = 18446744073709551616",
+        ] {
+            assert!(settings(line).is_err());
+        }
+        let error = settings("vm.a = 1\nvm.b = invalid").unwrap_err();
+        assert!(error.to_string().contains("vm.b on line 2"));
+        let dir = tempfile::tempdir().unwrap();
+        let store = fixture(dir.path());
+        fs::write(store.sys.join("kernel/dmesg_restrict"), "invalid").unwrap();
+        let error = store
+            .execute(Action::Apply("developer", Some(false)), "test")
+            .unwrap_err();
+        assert!(error.to_string().contains("kernel.dmesg_restrict"));
+        assert_eq!(store.value("kernel.kptr_restrict").unwrap(), 0);
+        assert!(!store.active.exists());
+    }
+
     #[test]
     fn apply_recover_preserves_edits() {
         let d = tempfile::tempdir().unwrap();

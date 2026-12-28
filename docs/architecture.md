@@ -25,11 +25,13 @@ The name and interface are `io.github.kinetixia.Tungral1`. The object path is `/
 | --- | --- |
 | `Status() → s` | Latest schema 1 measurement or an `error` field. Refreshed every three seconds. Each read also rechecks TPM presence and cache age. |
 | `Profile(s) → s` | Expanded embedded profile. Unknown names return InvalidArgs. |
-| `Changed()` signal | A measurement changed. Read Status again. |
+| `Changed()` signal | The service connected or a measurement changed. Read Status again. |
 
 ```sh
 busctl call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 io.github.kinetixia.Tungral1 Profile s balanced
 ```
+
+The daemon reads radio switches and the wg0 interface from sysfs. Its only socket family is `AF_UNIX` for D-Bus. On a lost connection or a failed notification it logs the error, reconnects after 1 to 30 seconds of exponential backoff and publishes a fresh snapshot. The service uses `Type=exec` so losing the bus name does not terminate the process. Check the bus method for readiness.
 
 Stunttux can save Status on a staging system before deployment, compare results after reboot and run `tungral attest`. Backtrack records single-rule changes in `/var/lib/tungral/changes.jsonl`. Clients such as bugrook, fpsfit, getaway, looplynx, npcbit and playermind can call `sandbox run --project DIR -- PROGRAM`. Integrations use local commands without application extensions.
 
@@ -39,7 +41,7 @@ Stunttux can save Status on a staging system before deployment, compare results 
 - Bubblewrap creates user, mount, PID, IPC, UTS and network namespaces. The private `/tmp` is writable. Landlock ABI 6 restricts filesystem access, TCP ports, signals and abstract Unix sockets. Seccomp denies UDP and Unix socket creation, process creation, mount, ptrace, bpf, userfaultfd, io_uring and namespace changes. Browsers and multithreaded programs may fail.
 - gVisor uses a separate OCI bundle, read-only root, private tmpfs, UID 65534 and disabled networking. A runtime or cgroup failure aborts launch. Neither backend silently falls back.
 - Both launch paths request memory, swap and task limits from systemd. These limits apply only to the launched unit. Kernel controls explicitly applied through `--sysctl` affect the system.
-- BPF LSM counts six hooks and preserves the previous decision. The loader checks argument counts against kernel BTF. A separate service verifies files against a signed inventory. WIDS observations expire after 30 seconds, LSM after 15 seconds and the last TPM result after 65 minutes.
+- BPF LSM counts six hooks and preserves earlier denials. The loader checks argument counts against kernel BTF and freezes the policy map before attachment. Two hooks can issue additional denials in [enforce mode](hardening-guide.md#bpf-lsm-policy). A separate service verifies files against a signed inventory. WIDS observations expire after 30 seconds, LSM after 15 seconds and the last TPM result after 65 minutes.
 
 ## Privileged state and recovery
 

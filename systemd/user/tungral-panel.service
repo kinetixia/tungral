@@ -10,6 +10,9 @@ Slice=tungral.slice
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=read-only
+RuntimeDirectory=tungral-panel
+RuntimeDirectoryMode=0700
+Environment=XDG_CACHE_HOME=%t/tungral-panel
 ReadWritePaths=%t
 PrivateTmp=yes
 BindReadOnlyPaths=-/tmp/.X11-unix

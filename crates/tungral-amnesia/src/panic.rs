@@ -52,6 +52,22 @@ pub struct Endpoint {
     path: PathBuf,
 }
 
+fn check_poll(events: PollFlags, source: &str) -> Result<()> {
+    ensure!(
+        !events.contains(PollFlags::NVAL),
+        "{source}: invalid descriptor (POLLNVAL)"
+    );
+    ensure!(
+        !events.contains(PollFlags::ERR),
+        "{source}: I/O error (POLLERR)"
+    );
+    ensure!(
+        !events.contains(PollFlags::HUP),
+        "{source}: disconnected (POLLHUP)"
+    );
+    Ok(())
+}
+
 impl Endpoint {
     pub fn register() -> Result<Self> {
         Self::bind(&runtime()?)
@@ -91,6 +107,7 @@ impl Endpoint {
                     result?;
                 }
             }
+            check_poll(fds[0].revents(), "Grid listener")?;
             if fds[0].revents().contains(PollFlags::IN) {
                 let Some(mut peer) = self.try_accept()? else {
                     continue;
@@ -104,11 +121,10 @@ impl Endpoint {
                 let _ = peer.write_all(&[ACK]);
                 bail!("Grid entry cancelled and cleared");
             }
-            ensure!(
-                fds[1].revents().contains(PollFlags::IN),
-                "Terminal disconnected"
-            );
-            return Ok(());
+            check_poll(fds[1].revents(), "Terminal")?;
+            if fds[1].revents().contains(PollFlags::IN) {
+                return Ok(());
+            }
         }
     }
 }
@@ -454,6 +470,25 @@ mod tests {
         assert!(pending.advance(true, &mut report).unwrap());
         assert_eq!(report.requested, [std::process::id()]);
         assert_eq!(report.acknowledged, report.requested);
+    }
+
+    #[test]
+    fn hangup_and_poll_errors_identify_the_source() {
+        use std::os::fd::OwnedFd;
+        let dir = private_dir();
+        let endpoint = Endpoint::bind(dir.path()).unwrap();
+        let (input, writer) = UnixStream::pair().unwrap();
+        let tty = fs::File::from(OwnedFd::from(input));
+        drop(writer);
+        let err = endpoint
+            .wait_input(&tty, || panic!("unexpected cancellation"))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Terminal: disconnected (POLLHUP)");
+        for (flag, name) in [(PollFlags::NVAL, "POLLNVAL"), (PollFlags::ERR, "POLLERR")] {
+            let err = check_poll(flag | PollFlags::IN, "Grid listener").unwrap_err();
+            assert!(err.to_string().contains(name));
+            assert!(err.to_string().contains("Grid listener"));
+        }
     }
 
     #[test]

@@ -192,6 +192,16 @@ mod tests {
     }
 
     #[test]
+    fn hardware_status_reports_a_blocked_runtime_path() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tungral-attest");
+        fs::write(&path, "occupied").unwrap();
+        let err = record_in(Source::Hardware("/dev/tpm0"), true, &path).unwrap_err();
+        assert!(err.to_string().contains("hardware status directory"));
+        assert_eq!(fs::read_to_string(path).unwrap(), "occupied");
+    }
+
+    #[test]
     fn simulation_cannot_mint_hardware_status() {
         let d = tempfile::tempdir().unwrap();
         let socket = d.path().join("test.sock");

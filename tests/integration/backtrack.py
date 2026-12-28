@@ -14,6 +14,14 @@ rules.CONFIG = root / "configs/sysctl/99-tungral.conf"
 
 
 class Changes(unittest.TestCase):
+    @patch.object(rules.resource, "RLIMIT_CORE", 123)
+    @patch.object(rules.resource, "setrlimit")
+    @patch.object(rules.argparse.ArgumentParser, "parse_args", side_effect=SystemExit)
+    def test_limit_before_argument_processing(self, _parse, set_limit):
+        with self.assertRaises(SystemExit):
+            rules.main()
+        set_limit.assert_called_once_with(123, (0, 0))
+
     def test_irreversible(self):
         for key in ["kernel.yama.ptrace_scope", "kernel.unprivileged_bpf_disabled", "uid/0"]:
             with self.assertRaises(ValueError):

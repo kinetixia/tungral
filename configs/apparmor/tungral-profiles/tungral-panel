@@ -1,15 +1,65 @@
 abi <abi/4.0>,
-profile tungral-panel /usr/local/bin/tungral-panel flags=(default_allow) {
+include <tunables/global>
+
+profile tungral-panel /usr/local/bin/tungral-panel {
+    include <abstractions/base>
+    /usr/local/bin/tungral-panel mr,
+    include <abstractions/gtk>
+    include <abstractions/fonts>
+    include <abstractions/dconf>
+    include <abstractions/wayland>
+    include <abstractions/dri-common>
+    include <abstractions/X>
+    include <abstractions/dbus-strict>
+    include <abstractions/dbus-session-strict>
+    unix (connect, send, receive) type=stream peer=(addr=none),
+    dbus (send, receive) bus=session,
+    dbus bind bus=session name=io.github.kinetixia.TungralPanel,
+    dbus (send, receive) bus=system
+        peer=(name="{io.github.kinetixia.Tungral1,org.freedesktop.NetworkManager,org.bluez,org.freedesktop.login1,org.freedesktop.DBus}"),
+    /usr/bin/python3{,.[0-9]*} rix,
+    /usr/local/bin/ r,
+    /usr/local/bin/tungral rix,
+    /usr/bin/{nmcli,bluetoothctl,loginctl,systemctl} rix,
+    /usr/sbin/rfkill rix,
+    /dev/rfkill rw,
+    /usr/local/share/tungral/obsidian.css r,
+    /usr/share/{glib-2.0,icons,mime,gtk-4.0,X11}/** r,
+    /etc/{passwd,group,nsswitch.conf} r,
+    owner /run/user/@{uid}/tungral/ rw,
+    owner /run/user/@{uid}/tungral-panel/fontconfig/ rw,
+    owner /run/user/@{uid}/tungral-panel/fontconfig/** rwkl,
+    owner /run/user/@{uid}/tungral/grid-*.sock rw,
+    owner /run/user/@{uid}/tungral-grid-decoy/status.json r,
+    owner /run/user/@{uid}/systemd/private rw,
+    owner /run/user/@{uid}/.mutter-Xwaylandauth.* r,
+    owner /run/user/@{uid}/gdm/Xauthority r,
+    owner @{HOME}/.config/gtk-4.0/** r,
+
+    # CLI status fallback when the bus is unavailable.
+    /etc/tungral/{active,wids.json} r,
+    /run/tungral-{attest,wids,lsm}/status.json r,
+    /proc/cmdline r,
+    owner /proc/@{pid}/{mounts,mountinfo,cgroup} r,
+    /sys/fs/cgroup/{,**/}cpu.max r,
+    /proc/sys/kernel/{kptr_restrict,dmesg_restrict,unprivileged_bpf_disabled,yama/ptrace_scope} r,
+    /proc/sys/net/core/bpf_jit_harden r,
+    /proc/sys/fs/{protected_hardlinks,protected_symlinks,suid_dumpable} r,
+    /proc/sys/vm/mmap_min_addr r,
+    /sys/kernel/security/{lsm,lockdown} r,
+    /sys/kernel/iommu_groups/ r,
+    /sys/firmware/efi/efivars/SecureBoot-* r,
+    /sys/devices/virtual/block/dm-*/dm/uuid r,
+    /sys/class/rfkill/ r,
+    /sys/devices/**/rfkill*/{type,soft,hard} r,
+
+    deny /dev/{mem,kmem,port,tpm*} rw,
+    deny /sys/kernel/debug{,/,/**} rw,
+    deny /proc/sys/** w,
+    deny /etc/tungral{,/,/**} wklx,
+    deny /var/lib/tungral{,/,/**} rwklx,
+    deny /usr/local/{bin,libexec}/tungral** wkl,
     deny capability sys_module,
     deny capability sys_boot,
     deny capability sys_ptrace,
-    deny /dev/{mem,kmem,port} rw,
-    deny /proc/sys/** w,
-    deny /sys/kernel/debug/** rw,
-    deny /etc/tungral/{,**} wkl,
-    deny /var/lib/tungral/{,**} rwkl,
-    deny /usr/local/{bin,libexec}/tungral** wkl,
-    deny /run/tungral-{attest,lsm}/** wkl,
-    deny /run/tungral-wids/** wkl,
-    deny /dev/tpm* rw,
 }

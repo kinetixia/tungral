@@ -1,11 +1,42 @@
 abi <abi/4.0>,
-profile tungral-Xorg /usr/lib/xorg/Xorg flags=(default_allow) {
-    deny /etc/tungral/{,**} rwklx,
-    deny /usr/local/bin/tungral* wkl,
-    deny /dev/{mem,kmem,port,tpm*,tpmrm*} rw,
+include <tunables/global>
+
+profile tungral-Xorg /usr/lib/xorg/Xorg {
+    include <abstractions/base>
+    /usr/lib/xorg/Xorg mr,
+    include <abstractions/dri-common>
+    include <abstractions/fonts>
+    include <abstractions/dbus-strict>
+    include <abstractions/dbus-session-strict>
+    dbus (send, receive) bus=system peer=(name=org.freedesktop.login1),
+    dbus (send, receive) bus=session,
+    network unix stream,
+    network netlink raw,
+    /etc/{passwd,group,nsswitch.conf} r,
+    /run/udev/data/** r,
+    /sys/{class,devices,bus}/** r,
+    /dev/{tty[0-9]*,tty0,console} rw,
+    /dev/input/event* r,
+    /usr/share/X11/** r,
+    capability sys_tty_config,
+    /usr/lib/xorg/modules/** mr,
+    /etc/X11/{,**} r,
+    /usr/share/xkeyboard-config/** r,
+    /usr/bin/xkbcomp rix,
+    /tmp/.X{11-unix/{,X*},*-lock} rwk,
+    owner @{HOME}/.Xauthority r,
+    owner @{HOME}/.local/share/xorg/{,**} rw,
+    owner /run/user/@{uid}/gdm/Xauthority r,
+    /var/log/Xorg.* rw,
+    /var/lib/xkb/{,**} rw,
+
+    deny /dev/{mem,kmem,port,tpm*} rw,
+    deny /sys/kernel/debug{,/,/**} rw,
+    deny /proc/sys/** w,
+    deny /etc/tungral{,/,/**} rwklx,
+    deny /var/lib/tungral{,/,/**} rwklx,
+    deny /usr/local/{bin,libexec}/tungral** wkl,
     deny capability sys_module,
     deny capability sys_boot,
     deny capability sys_ptrace,
-    deny /proc/sys/kernel/{kptr_restrict,dmesg_restrict,unprivileged_bpf_disabled} w,
-    deny /sys/kernel/debug/** rw,
 }

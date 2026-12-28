@@ -1,6 +1,8 @@
 [Unit]
 Description=Passive radio monitor on %I
 ConditionPathExists=/etc/tungral/wids.json
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 LimitCORE=0
@@ -18,6 +20,7 @@ PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX AF_PACKET AF_NETLINK AF_INET AF_INET6
 MemoryMax=256M
 Restart=on-failure
+RestartSec=5s
 
 [Install]
 WantedBy=multi-user.target

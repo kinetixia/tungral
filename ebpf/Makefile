@@ -10,8 +10,8 @@ all: $(BUILD)/tungral_lsm.bpf.o $(BUILD)/tungral-monitor
 $(BUILD):
 	mkdir -p "$@"
 
-$(BUILD)/tungral_lsm.bpf.o: tungral_lsm.bpf.c | $(BUILD)
+$(BUILD)/tungral_lsm.bpf.o: tungral_lsm.bpf.c policy.h | $(BUILD)
 	$(CLANG) $(CPPFLAGS) $(CFLAGS) -g -target bpf -I/usr/include/$(shell $(CC) -dumpmachine) -c $< -o "$@"
 
-$(BUILD)/tungral-monitor: monitor.c | $(BUILD)
+$(BUILD)/tungral-monitor: monitor.c policy.h | $(BUILD)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< $(LDLIBS) -o "$@"

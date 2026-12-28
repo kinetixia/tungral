@@ -53,11 +53,35 @@ systemctl --user status tungral-panel.service
 systemctl --user show tungral-panel.service -p Slice -p LimitCORE -p NoNewPrivileges
 ```
 
-Run the panel in an existing graphical session with its display and D-Bus environment imported into the user manager. User-manager filesystem protections need support for unprivileged user namespaces. Check the journal on failure. Direct desktop launches do not inherit an optional service's mount restrictions. Do not copy these settings wholesale onto the desktop or its user manager.
+Run the panel in an existing graphical session with its display and D-Bus environment imported into the user manager. The unit redirects its font cache to the private runtime directory under `%t/tungral-panel` while keeping the home directory read-only. User-manager filesystem protections need support for unprivileged user namespaces. Check the journal on failure. Direct desktop launches do not inherit an optional service's mount restrictions. Do not copy these settings wholesale onto the desktop or its user manager.
 
 For wider core limits, review the optional `configs/systemd/user@.service.d/60-tungral.conf` and `configs/security/limits.d/60-tungral.conf` templates. The first belongs under `/etc/systemd/system/user@.service.d/`, the second under `/etc/security/limits.d/` on systems with pam_limits. Apply after testing, reload systemd and start a fresh login and user manager. Check `ulimit -c` in the new session. Remove these drop-ins and start a new session to revert. Core limits alone cannot prevent a kernel-configured piped core collector from receiving data. Review the system collector separately. Grid also excludes its locked mapping from dumps.
 
-Review the `tungrald`, `tungral-wids` and `tungral-panel` profiles under `configs/apparmor/tungral-profiles/`. These are additive deny rules for the installed executable paths. Check the paths and existing distro profiles, load reviewed rules with `apparmor_parser -r` and confirm with `aa-status` after restarting the services. WIDS capture helpers run separately from its frame reader.
+### AppArmor profiles
+
+All eight files in `configs/apparmor/tungral-profiles/` use default deny. The installer copies them to `/usr/local/share/tungral/configs/apparmor/tungral-profiles/`. Loading a profile affects new executions of its attached path. Existing processes retain their current labels.
+
+- `tungrald` reads the active profile, kernel measurements, radio state and runtime reports. The Debian base abstraction supplies the dynamic loader, cache and library rules. The daemon uses Unix sockets for D-Bus. Radio and interface status come from sysfs. It does not open a netlink socket.
+- `tungral-wids` reads the active profile and WIDS configuration, consumes the incoming stream and writes temporary files and `status.json` in its runtime directory. The capture pipeline runs dumpcap and TShark separately. This profile covers the reader only.
+- `tungral-panel` uses GTK, X11 or Wayland, the session and system buses and a limited set of inherited helpers. The panel can read local measurements for status fallback and contact the current user's Grid sockets. Radio actions still depend on device permissions and bus authorization.
+- All three deny writes under `/etc/tungral`, access to administrative state, raw memory and TPM devices, debugfs and writes under `/proc/sys`. The two status readers identify hardware by device metadata without opening the TPM for commands.
+
+Start with one profile on a disposable installation with Debian's AppArmor 4 abstractions. Check for an existing distribution policy on that executable and preserve any stronger rules. For example, from a checkout run the following checks on a test host.
+
+```sh
+profile=configs/apparmor/tungral-profiles/tungrald
+apparmor_parser -Q -T "$profile"
+sudo apparmor_parser -r -T "$profile"
+sudo systemctl restart tungrald
+sudo aa-status
+sudo cat "/proc/$(systemctl show -p MainPID --value tungrald)/attr/current"
+busctl call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 io.github.kinetixia.Tungral1 Status
+sudo journalctl -k -g 'apparmor="DENIED"'
+```
+
+Check the actual status values as well as the process label. For persistent loading, install only reviewed profiles under `/etc/apparmor.d/`. To roll back a new profile, remove its persistent copy, run `sudo apparmor_parser -R "$profile"` against the source file and restart the corresponding service. Restore any previous distribution profile.
+
+**NetworkManager, Xorg, bluetoothd, PipeWire and Weston are staging templates.** Their explicit allowlists assume specific Debian paths and devices. Test network renewal, DNS updates, pairing, audio, graphics, login and suspend on the target hardware with an independent recovery console available. Additional plugins, helpers, display managers, network sysctl changes and device paths may require narrowly scoped rules. Avoid automatic activation across an existing desktop.
 
 ### Managed application launches
 
@@ -117,7 +141,7 @@ The builder embeds `tungral.recovery=1 systemd.unit=tungral-recovery.target` alo
 
 1. Select the recovery entry at the local console. If disk unlock requires a TPM that is unavailable, supply the provisioned disk recovery credential at the normal initrd prompt. A trusted writable mount for `/var/lib/tungral` and writable local configuration under `/etc/tungral` must be available. A failed verity check still requires independent trusted media.
 2. The service records `recovery-boot` with result `authentication-required` before starting `sulogin`. This record proves only that authentication was requested. The root password goes directly to `sulogin`. After authentication the recovery action asks for a nonsecret reason and invokes `tungral recovery`. The audit file is root-owned, mode 0600, opened for append. Check the outcome record with the same boot ID. A new boot cannot restore the preceding boot's runtime sysctl snapshot.
-3. Reboot into the approved signed entry and recheck hardware attestation. Investigate discrepancies independently before using secrets. The procedure leaves disk encryption, lockdown, TPM baselines and Secure Boot policy intact.
+3. The recovery service uses `Restart=no`. Logging out ends this console attempt. Select the recovery entry again for another attempt. Reboot into the approved signed entry and recheck hardware attestation. Investigate discrepancies independently before using secrets. The procedure leaves disk encryption, lockdown, TPM baselines and Secure Boot policy intact.
 
 ## Grid and session lock
 
@@ -167,7 +191,7 @@ sbverify --cert "$CERT" system.efi
 
 This invokes the installed `build-uki.sh`. From a source checkout use `scripts/build-uki.sh` with the same six paths. The selected profile name is validated. Boot flags are common to all profiles. The command builds a local image only and cannot be combined with `--commit`. Deploy the image, hash tree and UEFI entry using the procedure for your storage and firmware. Keep a second working signed entry. After reboot check `veritysetup status root`, `findmnt /` and the audit. Merge `hardening.config` with the kernel configuration separately. Review CPU mitigations, SMT and IOMMU for your platform.
 
-Enable IOMMU in firmware and review Thunderbolt PCIe tunneling. Review `usbguard generate-policy` on trusted devices and place approved entries before the final block rule. An empty allowlist can disable your keyboard. Check executable paths and existing profiles before merging the AppArmor `default_allow` deny rules. Preserve stronger distribution policies.
+Enable IOMMU in firmware and review Thunderbolt PCIe tunneling. Review `usbguard generate-policy` on trusted devices and place approved entries before the final block rule. An empty allowlist can disable your keyboard. Review the [AppArmor deployment procedure](#apparmor-profiles) separately.
 
 ## Local attestation and integrity
 
@@ -187,4 +211,27 @@ With no hardware TPM, developer sessions can still run. For an explicit simulato
 
 Local attestation runs after boot. Enforcing PCR policy at boot requires separately configured disk unlocking. Firmware, UKI or initrd updates may require a new independently approved baseline.
 
-On a kernel with BTF and active BPF LSM use `sudo systemctl start tungral-lsm`. Stopping it detaches the programs. For independent file checks, prepare `/etc/tungral/integrity` with `trusted.gpg`, `files.sha256` listing absolute paths and `files.sha256.sig`. Grant the service read access, enable `tungral-integrity.timer` and inspect `journalctl -u tungral-integrity`. Use `systemctl disable --now` on the relevant timer to stop scheduled checks.
+## BPF LSM policy
+
+The optional `tungral-lsm.service` requires kernel BTF and an active BPF LSM. Start in the default `monitor` mode with `sudo systemctl start tungral-lsm`. The loader checks the hook argument counts, selects the matching BPF variant and freezes a read-only policy map before attachment. Unknown modes fail startup. Every hook preserves an earlier refusal. Only operations reaching these hooks contribute to the counters.
+
+| Hook | Monitor | Enforce |
+| --- | --- | --- |
+| `bpf` | Count calls | Also return `-EPERM` for `BPF_PROG_LOAD` by a nonzero real UID |
+| `ptrace_access_check` | Count checks | Also return `-EPERM` for `PTRACE_MODE_ATTACH` checks by a nonzero real UID |
+| `file_open`, `socket_post_create`, `sb_mount`, `kernel_read_file` | Count events | Count events only |
+
+Enforcement is system-wide. It can disrupt debuggers, process inspection, crash handlers and non-root loaders that have capabilities. The attach check also covers other kernel operations using the same mode. Read-mode ptrace checks, other BPF commands and callers with real UID 0 receive no additional denial. This policy does not revoke existing programs or tracing sessions. Validate compatibility before enabling it.
+
+Use `sudo systemctl edit tungral-lsm.service` to add this drop-in.
+
+```ini
+[Service]
+Environment=TUNGRAL_LSM_MODE=enforce
+```
+
+Restart the service with `sudo systemctl restart tungral-lsm.service` and inspect `/run/tungral-lsm/status.json` for `mode`, `denied_bpf_load` and `denied_ptrace_attach`. The loader publishes totals every five seconds. The daemon accepts reports up to 15 seconds old. Check service health as well. If the loader stops, its unpinned links detach immediately. To return to monitoring set the override to `monitor` and restart the unit. Each start resets the counters.
+
+## File integrity
+
+For independent file checks, prepare `/etc/tungral/integrity` with `trusted.gpg`, `files.sha256` listing absolute paths and `files.sha256.sig`. Grant the service read access, enable `tungral-integrity.timer` and inspect `journalctl -u tungral-integrity`. Use `systemctl disable --now` on the relevant timer to stop scheduled checks.

@@ -1,11 +1,34 @@
 abi <abi/4.0>,
-profile tungral-bluetoothd /usr/libexec/bluetooth/bluetoothd flags=(default_allow) {
-    deny /etc/tungral/{,**} rwklx,
-    deny /usr/local/bin/tungral* wkl,
-    deny /dev/{mem,kmem,port,tpm*,tpmrm*} rw,
+include <tunables/global>
+
+profile tungral-bluetoothd /usr/libexec/bluetooth/bluetoothd {
+    include <abstractions/base>
+    /usr/libexec/bluetooth/bluetoothd mr,
+    include <abstractions/dbus-strict>
+    unix (connect, send, receive) type=stream peer=(addr=none),
+    dbus (send, receive) bus=system,
+    dbus bind bus=system name=org.bluez,
+    capability net_admin,
+    capability net_raw,
+    network bluetooth,
+    network netlink,
+    /etc/{passwd,group,machine-id,nsswitch.conf} r,
+    /etc/bluetooth/{,**} r,
+    /usr/share/dbus-1/interfaces/org.bluez.* r,
+    /usr/{lib,libexec}/bluetooth/plugins/*.so mr,
+    /var/lib/bluetooth/{,**} rwk,
+    /run/bluetooth/{,**} rwk,
+    /run/udev/data/** r,
+    /dev/rfkill rw,
+    /sys/{class,devices}/** r,
+
+    deny /dev/{mem,kmem,port,tpm*} rw,
+    deny /sys/kernel/debug{,/,/**} rw,
+    deny /proc/sys/** w,
+    deny /etc/tungral{,/,/**} rwklx,
+    deny /var/lib/tungral{,/,/**} rwklx,
+    deny /usr/local/{bin,libexec}/tungral** wkl,
     deny capability sys_module,
     deny capability sys_boot,
     deny capability sys_ptrace,
-    deny /proc/sys/kernel/{kptr_restrict,dmesg_restrict,unprivileged_bpf_disabled} w,
-    deny /sys/kernel/debug/** rw,
 }

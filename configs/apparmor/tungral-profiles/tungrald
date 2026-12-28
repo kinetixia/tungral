@@ -1,14 +1,43 @@
 abi <abi/4.0>,
-profile tungrald /usr/local/bin/tungrald flags=(default_allow) {
+include <tunables/global>
+
+profile tungrald /usr/local/bin/tungrald {
+    include <abstractions/base>
+    /usr/local/bin/tungrald mr,
+    include <abstractions/dbus-strict>
+    include <abstractions/dbus-session-strict>
+    unix (connect, send, receive) type=stream peer=(addr=none),
+    dbus bind bus="{system,session}" name=io.github.kinetixia.Tungral1,
+    dbus send bus="{system,session}"
+        interface=org.freedesktop.DBus member="{RequestName,ReleaseName}" peer=(name=org.freedesktop.DBus),
+    dbus receive bus="{system,session}" peer=(name=org.freedesktop.DBus),
+    dbus (send, receive) bus="{system,session}"
+        path=/io/github/kinetixia/Tungral1
+        interface="{io.github.kinetixia.Tungral1,org.freedesktop.DBus.*}",
+
+    /etc/tungral/{active,wids.json} r,
+    /run/tungral-{attest,wids,lsm}/status.json r,
+    /proc/cmdline r,
+    owner /proc/@{pid}/{mountinfo,cgroup} r,
+    /sys/fs/cgroup/{,**/}cpu.max r,
+    /proc/sys/kernel/{kptr_restrict,dmesg_restrict,unprivileged_bpf_disabled,yama/ptrace_scope} r,
+    /proc/sys/net/core/bpf_jit_harden r,
+    /proc/sys/fs/{protected_hardlinks,protected_symlinks,suid_dumpable} r,
+    /proc/sys/vm/mmap_min_addr r,
+    /sys/kernel/security/{lsm,lockdown} r,
+    /sys/kernel/iommu_groups/ r,
+    /sys/firmware/efi/efivars/SecureBoot-* r,
+    /sys/devices/virtual/block/dm-*/dm/uuid r,
+    /sys/class/rfkill/ r,
+    /sys/devices/**/rfkill*/{type,soft,hard} r,
+
+    deny /dev/{mem,kmem,port,tpm*} rw,
+    deny /sys/kernel/debug{,/,/**} rw,
+    deny /proc/sys/** w,
+    deny /etc/tungral{,/,/**} wklx,
+    deny /var/lib/tungral{,/,/**} rwklx,
+    deny /usr/local/{bin,libexec}/tungral** wkl,
     deny capability sys_module,
     deny capability sys_boot,
     deny capability sys_ptrace,
-    deny /dev/{mem,kmem,port} rw,
-    deny /proc/sys/** w,
-    deny /sys/kernel/debug/** rw,
-    deny /etc/tungral/{,**} wkl,
-    deny /var/lib/tungral/{,**} rwkl,
-    deny /usr/local/{bin,libexec}/tungral** wkl,
-    deny /run/tungral-{attest,lsm}/** wkl,
-    deny /run/tungral-wids/** wkl,
 }

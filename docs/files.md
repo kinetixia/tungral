@@ -23,14 +23,14 @@ Deployment templates. Review each policy before activation.
 | File | Purpose |
 | --- | --- |
 | [`configs/NetworkManager/99-tungral-wifi.conf`](../configs/NetworkManager/99-tungral-wifi.conf) | NetworkManager defaults |
-| [`configs/apparmor/tungral-profiles/NetworkManager`](../configs/apparmor/tungral-profiles/NetworkManager) | Additional AppArmor restrictions |
-| [`configs/apparmor/tungral-profiles/Xorg`](../configs/apparmor/tungral-profiles/Xorg) | Additional AppArmor restrictions |
-| [`configs/apparmor/tungral-profiles/bluetoothd`](../configs/apparmor/tungral-profiles/bluetoothd) | Additional AppArmor restrictions |
-| [`configs/apparmor/tungral-profiles/pipewire`](../configs/apparmor/tungral-profiles/pipewire) | Additional AppArmor restrictions |
-| [`configs/apparmor/tungral-profiles/tungral-panel`](../configs/apparmor/tungral-profiles/tungral-panel) | Additional AppArmor restrictions |
-| [`configs/apparmor/tungral-profiles/tungral-wids`](../configs/apparmor/tungral-profiles/tungral-wids) | Additional AppArmor restrictions |
-| [`configs/apparmor/tungral-profiles/tungrald`](../configs/apparmor/tungral-profiles/tungrald) | Additional AppArmor restrictions |
-| [`configs/apparmor/tungral-profiles/weston`](../configs/apparmor/tungral-profiles/weston) | Additional AppArmor restrictions |
+| [`configs/apparmor/tungral-profiles/NetworkManager`](../configs/apparmor/tungral-profiles/NetworkManager) | Default-deny AppArmor template |
+| [`configs/apparmor/tungral-profiles/Xorg`](../configs/apparmor/tungral-profiles/Xorg) | Default-deny AppArmor template |
+| [`configs/apparmor/tungral-profiles/bluetoothd`](../configs/apparmor/tungral-profiles/bluetoothd) | Default-deny AppArmor template |
+| [`configs/apparmor/tungral-profiles/pipewire`](../configs/apparmor/tungral-profiles/pipewire) | Default-deny AppArmor template |
+| [`configs/apparmor/tungral-profiles/tungral-panel`](../configs/apparmor/tungral-profiles/tungral-panel) | Default-deny AppArmor template |
+| [`configs/apparmor/tungral-profiles/tungral-wids`](../configs/apparmor/tungral-profiles/tungral-wids) | Default-deny AppArmor template |
+| [`configs/apparmor/tungral-profiles/tungrald`](../configs/apparmor/tungral-profiles/tungrald) | Default-deny AppArmor template |
+| [`configs/apparmor/tungral-profiles/weston`](../configs/apparmor/tungral-profiles/weston) | Default-deny AppArmor template |
 | [`configs/bluetooth/bluetooth.allow`](../configs/bluetooth/bluetooth.allow) | Trusted Bluetooth addresses |
 | [`configs/bluetooth/main.conf.d/99-tungral.conf`](../configs/bluetooth/main.conf.d/99-tungral.conf) | BlueZ defaults |
 | [`configs/dbus/io.github.kinetixia.Tungral1.conf`](../configs/dbus/io.github.kinetixia.Tungral1.conf) | System bus permissions |
@@ -97,13 +97,14 @@ Operations, limitations and verification procedures.
 
 ## ebpf
 
-An optional BPF LSM monitor that counts events.
+An optional BPF LSM service with monitoring and enforcement modes.
 
 | File | Purpose |
 | --- | --- |
 | [`ebpf/Makefile`](../ebpf/Makefile) | BPF and loader build |
 | [`ebpf/monitor.c`](../ebpf/monitor.c) | BTF checks, LSM attachment and counter publication |
-| [`ebpf/tungral_lsm.bpf.c`](../ebpf/tungral_lsm.bpf.c) | Six event counters |
+| [`ebpf/policy.h`](../ebpf/policy.h) | Shared policy modes and counter indices |
+| [`ebpf/tungral_lsm.bpf.c`](../ebpf/tungral_lsm.bpf.c) | Six hooks and two optional restrictions |
 
 ## profiles
 
@@ -143,7 +144,7 @@ System services and timers, plus a separate user service.
 | [`systemd/tungral-attest.timer`](../systemd/tungral-attest.timer) | Hourly quote schedule |
 | [`systemd/tungral-integrity.service`](../systemd/tungral-integrity.service) | File verification |
 | [`systemd/tungral-integrity.timer`](../systemd/tungral-integrity.timer) | File verification schedule |
-| [`systemd/tungral-lsm.service`](../systemd/tungral-lsm.service) | LSM monitor |
+| [`systemd/tungral-lsm.service`](../systemd/tungral-lsm.service) | BPF LSM mode and loader |
 | [`systemd/tungral-panic.service`](../systemd/tungral-panic.service) | System session lock only |
 | [`systemd/tungral-recovery.service`](../systemd/tungral-recovery.service) | Recovery console |
 | [`systemd/tungral-recovery.target`](../systemd/tungral-recovery.target) | Signed recovery boot target |
@@ -167,9 +168,12 @@ Fuzz targets and local integration checks.
 | [`tests/integration/boot.sh`](../tests/integration/boot.sh) | Signed image and verity checks |
 | [`tests/integration/cli.py`](../tests/integration/cli.py) | Read-only CLI and banner tests |
 | [`tests/integration/dbus.sh`](../tests/integration/dbus.sh) | Private bus test |
+| [`tests/integration/dbus-restart.sh`](../tests/integration/dbus-restart.sh) | Reconnection after a private bus restart |
 | [`tests/integration/firewall.sh`](../tests/integration/firewall.sh) | Private network namespace test |
 | [`tests/integration/grid.py`](../tests/integration/grid.py) | Terminal entry and cancellation |
 | [`tests/integration/isolation.c`](../tests/integration/isolation.c) | Landlock and seccomp probe |
+| [`tests/integration/lsm.c`](../tests/integration/lsm.c) | Guest checks for BPF and ptrace decisions |
+| [`tests/integration/packaging.py`](../tests/integration/packaging.py) | Staged install, AppArmor and recovery checks |
 | [`tests/integration/panel.py`](../tests/integration/panel.py) | Headless GTK4 checks |
 | [`tests/integration/swtpm.sh`](../tests/integration/swtpm.sh) | Disposable simulated TPM and negative tests |
 

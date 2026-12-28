@@ -1,11 +1,39 @@
 abi <abi/4.0>,
-profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(default_allow) {
-    deny /etc/tungral/{,**} rwklx,
-    deny /usr/local/bin/tungral* wkl,
-    deny /dev/{mem,kmem,port,tpm*,tpmrm*} rw,
+include <tunables/global>
+
+profile tungral-NetworkManager /usr/sbin/NetworkManager {
+    include <abstractions/base>
+    /usr/sbin/NetworkManager mr,
+    include <abstractions/dbus-strict>
+    unix (connect, send, receive) type=stream peer=(addr=none),
+    dbus (send, receive) bus=system,
+    dbus bind bus=system name=org.freedesktop.NetworkManager,
+    capability net_admin,
+    capability net_raw,
+    capability net_bind_service,
+    network inet,
+    network inet6,
+    network netlink,
+    network packet,
+    /etc/{hosts,hostname,machine-id,os-release,passwd,group,nsswitch.conf} r,
+    /etc/NetworkManager/{,**} r,
+    /etc/NetworkManager/system-connections/{,**} rwk,
+    /usr/lib/NetworkManager/** mr,
+    /run/NetworkManager/{,**} rwk,
+    /var/lib/NetworkManager/{,**} rwk,
+    /run/udev/data/** r,
+    /dev/rfkill rw,
+    /proc/net/** r,
+    /proc/@{pid}/net/** r,
+    /sys/{class,devices}/** r,
+
+    deny /dev/{mem,kmem,port,tpm*} rw,
+    deny /sys/kernel/debug{,/,/**} rw,
+    deny /proc/sys/** w,
+    deny /etc/tungral{,/,/**} rwklx,
+    deny /var/lib/tungral{,/,/**} rwklx,
+    deny /usr/local/{bin,libexec}/tungral** wkl,
     deny capability sys_module,
     deny capability sys_boot,
     deny capability sys_ptrace,
-    deny /proc/sys/kernel/{kptr_restrict,dmesg_restrict,unprivileged_bpf_disabled} w,
-    deny /sys/kernel/debug/** rw,
 }

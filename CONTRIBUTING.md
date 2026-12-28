@@ -14,6 +14,8 @@ shellcheck scripts/*.sh tests/integration/*.sh
 python3 tests/integration/cli.py target/debug/tungral
 python3 tests/integration/grid.py target/debug/tungral
 python3 tests/integration/backtrack.py
+python3 tests/integration/packaging.py
+tests/integration/dbus-restart.sh target/debug/tungrald
 dbus-run-session -- tests/integration/dbus.sh target/debug/tungrald
 dbus-run-session -- xvfb-run -a /usr/bin/python3 tests/integration/panel.py target/debug/tungral
 tests/integration/firewall.sh
@@ -31,6 +33,10 @@ cc -Wall -Wextra -Werror tests/integration/isolation.c -o "$work/probe"
 target/debug/tungral sandbox run --profile balanced --project "$work" -- /work/probe
 cargo test --locked -p tungral-sandbox runsc_smoke -- --ignored
 ```
+
+## BPF LSM checks
+
+Use a disposable guest with BTF, BPF LSM and a kernel policy that permits a parent to trace its own child. Compile `cc -Wall -Wextra -Werror tests/integration/lsm.c -o /tmp/lsm-probe`. For each [LSM mode](docs/hardening-guide.md#bpf-lsm-policy), restart the service and run `/tmp/lsm-probe MODE` as root and as a regular user. The probe only targets its own child and submits an empty program request. Check the next status sample. Both denial counters should stay at zero in monitor mode and increase for the regular user in enforce mode. Other kernel policies can reject the operation before the hook. An error code alone does not establish which policy denied it.
 
 ## Fuzzing
 

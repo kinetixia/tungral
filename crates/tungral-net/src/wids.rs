@@ -147,6 +147,23 @@ mod tests {
     #[test]
     fn named_and_numeric_akm_match_the_same_frames() {
         let template = include_str!("../../../configs/wids.json");
+        for (name, number) in [
+            ("802.1x", 1),
+            ("psk", 2),
+            ("sae", 8),
+            ("SAE", 8),
+            ("ft-sae", 9),
+            ("owe", 18),
+        ] {
+            for input in [
+                format!(r#""{name}""#),
+                format!(r#""{number}""#),
+                number.to_string(),
+            ] {
+                let baseline = Baseline::parse(&template.replace(r#""8""#, &input)).unwrap();
+                assert_eq!(baseline.akm, number);
+            }
+        }
         for input in [r#""sae""#, r#""SAE""#, r#""8""#, "8"] {
             let baseline = Baseline::parse(&template.replace(r#""8""#, input)).unwrap();
             let mut d = Detector::default();

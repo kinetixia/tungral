@@ -20,5 +20,4 @@ TTYVHangup=yes
 NoNewPrivileges=yes
 LimitCORE=0
 UMask=0077
-Restart=always
-RestartSec=5
+Restart=no
