@@ -3,13 +3,50 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, time::Duration};
 
+// TShark normally emits the one-byte RSN suite type. Compare names and
+// numbers in the same representation while keeping FT and non-FT distinct.
+fn akm_type(raw: &str) -> Option<u8> {
+    let value = raw.trim();
+    if value.bytes().all(|c| c.is_ascii_digit()) {
+        return value.parse().ok();
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "802.1x" | "eap" | "wpa-eap" => Some(1),
+        "psk" | "wpa-psk" => Some(2),
+        "ft-eap" | "ft-802.1x" => Some(3),
+        "ft-psk" => Some(4),
+        "eap-sha256" => Some(5),
+        "psk-sha256" => Some(6),
+        "sae" => Some(8),
+        "ft-sae" => Some(9),
+        "owe" => Some(18),
+        _ => None,
+    }
+}
+
+fn deserialize_akm<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        Number(u8),
+        Text(String),
+    }
+    match Input::deserialize(deserializer)? {
+        Input::Number(number) => Ok(number),
+        Input::Text(text) => {
+            akm_type(&text).ok_or_else(|| serde::de::Error::custom("Invalid RSN AKM suite"))
+        }
+    }
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Baseline {
     pub ssid_hex: String,
     pub bssids: Vec<String>,
     pub frequency_mhz: u16,
-    pub akm: String,
+    #[serde(deserialize_with = "deserialize_akm")]
+    pub akm: u8,
     pub gateway_ip: String,
     pub gateway_mac: String,
     pub dhcp: String,
@@ -34,7 +71,6 @@ impl Baseline {
                 && b.bssids.iter().all(|s| mac(s))
                 && b.gateway_ip.parse::<std::net::Ipv4Addr>().is_ok()
                 && b.dhcp.parse::<std::net::Ipv4Addr>().is_ok()
-                && b.akm.parse::<u8>().is_ok()
                 && b.frequency_mhz > 0,
             "Invalid radio baseline"
         );
@@ -82,7 +118,7 @@ impl Detector {
             "0x0008" | "0x0005" | "8" | "5" if ssid.eq_ignore_ascii_case(&base.ssid_hex) => {
                 if !known {
                     "unknown-bssid"
-                } else if *akm != base.akm {
+                } else if akm_type(akm) != Some(base.akm) {
                     "security-change"
                 } else if !freq.is_empty() && freq.parse::<u16>().ok() != Some(base.frequency_mhz) {
                     "channel-change"
@@ -108,6 +144,29 @@ impl Detector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn named_and_numeric_akm_match_the_same_frames() {
+        let template = include_str!("../../../configs/wids.json");
+        for input in [r#""sae""#, r#""SAE""#, r#""8""#, "8"] {
+            let baseline = Baseline::parse(&template.replace(r#""8""#, input)).unwrap();
+            let mut d = Detector::default();
+            for observed in ["8", "sae", "SaE", "ft-sae", "2", "unknown", ""] {
+                let line = format!("8\t74657374\t02:00:00:00:00:01\t{observed}\t5180\t\t\t");
+                let before = d.alerts;
+                d.observe(&baseline, &line, Duration::ZERO, 10);
+                if matches!(observed, "8" | "sae" | "SaE") {
+                    assert_eq!(d.alerts, before);
+                } else {
+                    assert_eq!(d.alerts, before + 1);
+                    assert_eq!(d.last, Some("security-change"));
+                }
+            }
+        }
+        for invalid in [r#""bogus""#, r#""""#, r#""256""#, "-1", "256", "null"] {
+            assert!(Baseline::parse(&template.replace(r#""8""#, invalid)).is_err());
+        }
+    }
+
     #[test]
     fn events() {
         let base = Baseline::parse(include_str!("../../../configs/wids.json")).unwrap();

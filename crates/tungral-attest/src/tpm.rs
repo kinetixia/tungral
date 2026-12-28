@@ -77,11 +77,15 @@ pub fn simulated(socket: &Path, trust: &Path) -> Result<()> {
 }
 
 fn record(source: Source<'_>, verified: bool) -> Result<()> {
+    record_in(source, verified, Path::new("/run/tungral-attest"))
+}
+
+fn record_in(source: Source<'_>, verified: bool, hardware_dir: &Path) -> Result<()> {
     let (path, mode) = match source {
-        Source::Hardware(_) => (
-            std::path::PathBuf::from("/run/tungral-attest/status.json"),
-            0o644,
-        ),
+        Source::Hardware(_) => {
+            fs::create_dir_all(hardware_dir).context("Cannot create hardware status directory")?;
+            (hardware_dir.join("status.json"), 0o644)
+        }
         Source::Simulator(socket) => {
             let mut name = socket.as_os_str().to_owned();
             name.push(".tungral.json");
@@ -164,6 +168,29 @@ fn verify(trust: &Path, tcti: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hardware_status_creates_its_runtime_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("run/tungral-attest");
+        let socket = root.path().join("test.sock");
+        record_in(Source::Simulator(&socket), true, &dir).unwrap();
+        assert!(!dir.exists());
+        for (verified, expected) in [(true, "valid"), (false, "failed")] {
+            record_in(Source::Hardware("/dev/tpmrm0"), verified, &dir).unwrap();
+            let status = dir.join("status.json");
+            let value: serde_json::Value =
+                serde_json::from_slice(&fs::read(&status).unwrap()).unwrap();
+            assert_eq!(
+                value,
+                serde_json::json!({"state":expected,"device":"/dev/tpmrm0"})
+            );
+            assert_eq!(
+                fs::metadata(status).unwrap().permissions().mode() & 0o777,
+                0o644
+            );
+        }
+    }
+
     #[test]
     fn simulation_cannot_mint_hardware_status() {
         let d = tempfile::tempdir().unwrap();

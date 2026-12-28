@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
-    event::{PollFd, PollFlags, poll},
+    event::{PollFd, PollFlags, Timespec, poll},
+    io::Errno,
     net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType, sockopt::socket_peercred},
     process::geteuid,
 };
 use std::{
     fs,
-    io::{ErrorKind, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt},
         net::{UnixListener, UnixStream},
@@ -68,15 +69,32 @@ impl Endpoint {
         Ok(Self { listener, path })
     }
 
+    fn try_accept(&self) -> io::Result<Option<UnixStream>> {
+        match self.listener.accept() {
+            Ok((peer, _)) => Ok(Some(peer)),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn wait_input(&self, tty: &fs::File, wipe: impl FnOnce()) -> Result<()> {
         let mut fds = [
             PollFd::new(&self.listener, PollFlags::IN),
             PollFd::new(tty, PollFlags::IN),
         ];
         loop {
-            poll(&mut fds, None)?;
+            match poll(&mut fds, None) {
+                Err(Errno::INTR) => continue,
+                result => {
+                    result?;
+                }
+            }
             if fds[0].revents().contains(PollFlags::IN) {
-                let (mut peer, _) = self.listener.accept()?;
+                let Some(mut peer) = self.try_accept()? else {
+                    continue;
+                };
                 // An unauthorized connection must not cancel an active prompt.
                 if !socket_peercred(&peer).is_ok_and(|cred| cred.uid == geteuid()) {
                     continue;
@@ -100,20 +118,42 @@ impl Drop for Endpoint {
     }
 }
 
-fn connect(path: &Path, pid: u32) -> Result<UnixStream> {
+fn connect(path: &Path) -> io::Result<UnixStream> {
     let fd = net::socket_with(
         AddressFamily::UNIX,
         SocketType::STREAM,
         SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
         None,
     )?;
-    net::connect(&fd, &SocketAddrUnix::new(path)?)?;
-    let cred = socket_peercred(&fd)?;
-    ensure!(
-        cred.uid == geteuid() && cred.pid.as_raw_pid() as u32 == pid,
-        "Grid peer mismatch"
-    );
-    Ok(fd.into())
+    let result = net::connect(&fd, &SocketAddrUnix::new(path)?);
+    connecting(fd.into(), result)
+}
+
+fn connecting(stream: UnixStream, result: rustix::io::Result<()>) -> io::Result<UnixStream> {
+    match result {
+        Ok(()) | Err(Errno::INPROGRESS) => Ok(stream),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// Never wait on a single peer while other Grid prompts need cancellation.
+fn connected(peer: &UnixStream, pid: u32) -> io::Result<bool> {
+    let mut fds = [PollFd::new(peer, PollFlags::OUT)];
+    if poll(&mut fds, Some(&Timespec::default()))? == 0 {
+        return Ok(false);
+    }
+    // Read SO_ERROR before accepting credentials or a queued acknowledgment.
+    if let Some(error) = peer.take_error()? {
+        return Err(error);
+    }
+    let cred = socket_peercred(peer)?;
+    if cred.uid != geteuid() || cred.pid.as_raw_pid() as u32 != pid {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "Grid peer mismatch",
+        ));
+    }
+    Ok(true)
 }
 
 #[derive(Default, Debug)]
@@ -121,11 +161,61 @@ struct Report {
     requested: Vec<u32>,
     acknowledged: Vec<u32>,
     failed: Vec<u32>,
+    stale: Vec<u32>,
+}
+
+struct Pending {
+    pid: u32,
+    path: PathBuf,
+    socket: Option<UnixStream>,
+    dispatched: bool,
+}
+
+impl Pending {
+    fn advance(&mut self, confirm: bool, report: &mut Report) -> io::Result<bool> {
+        let peer = match self.socket {
+            Some(ref mut stream) => stream,
+            None => self.socket.insert(connect(&self.path)?),
+        };
+        if !self.dispatched {
+            if !connected(peer, self.pid)? {
+                return Ok(false);
+            }
+            report.requested.push(self.pid);
+            self.dispatched = true;
+            if !confirm {
+                return Ok(true);
+            }
+        }
+        let mut byte = [0];
+        peer.read_exact(&mut byte)?;
+        if byte[0] != ACK {
+            return Err(io::Error::new(
+                ErrorKind::InvalidData,
+                "Invalid Grid acknowledgment",
+            ));
+        }
+        report.acknowledged.push(self.pid);
+        Ok(true)
+    }
+
+    fn stale(&self, error: &io::Error) -> bool {
+        // Fail closed on restricted or missing procfs and after dispatch.
+        !self.dispatched
+            && matches!(
+                error.kind(),
+                ErrorKind::ConnectionRefused | ErrorKind::NotFound
+            )
+            && Path::new("/proc/self").is_dir()
+            && matches!(
+                Path::new("/proc").join(self.pid.to_string()).try_exists(),
+                Ok(false)
+            )
+    }
 }
 
 fn request(dir: &Path, deadline: Instant, confirm: bool, report: &mut Report) -> Result<()> {
     private(dir)?;
-
     let mut pending = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -138,36 +228,42 @@ fn request(dir: &Path, deadline: Instant, confirm: bool, report: &mut Report) ->
         }) else {
             continue;
         };
-        if !entry.file_type()?.is_socket() {
-            continue;
-        }
-        match connect(&entry.path(), pid) {
-            Ok(peer) => {
-                report.requested.push(pid);
-                if confirm {
-                    pending.push((pid, peer));
-                }
-            }
-            Err(e) => {
-                eprintln!("Grid {pid}: {e}");
-                report.failed.push(pid);
-            }
+        if entry.file_type()?.is_socket() {
+            pending.push(Pending {
+                pid,
+                path: entry.path(),
+                socket: None,
+                dispatched: false,
+            });
         }
     }
     while !pending.is_empty() {
-        pending.retain_mut(|(pid, peer)| {
-            let mut byte = [0];
-            match peer.read(&mut byte) {
-                Ok(1) if byte[0] == ACK => report.acknowledged.push(*pid),
-                Err(e) if e.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
-                    return true;
+        pending.retain_mut(|peer| {
+            match peer.advance(confirm, report) {
+                Ok(true) => return false,
+                // On Linux an AF_UNIX backlog can return EAGAIN from connect.
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                Ok(false) => {}
+                Err(e) if peer.stale(&e) => {
+                    report.stale.push(peer.pid);
+                    return false;
                 }
-                _ => report.failed.push(*pid),
+                Err(e) => {
+                    eprintln!("Grid {}: {e}", peer.pid);
+                    report.failed.push(peer.pid);
+                    return false;
+                }
             }
-            false
+            if Instant::now() >= deadline {
+                report.failed.push(peer.pid);
+                return false;
+            }
+            true
         });
         if !pending.is_empty() {
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(
+                Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+            );
         }
     }
     Ok(())
@@ -212,13 +308,14 @@ fn perform(
     report.requested.sort_unstable();
     report.acknowledged.sort_unstable();
     report.failed.sort_unstable();
+    report.stale.sort_unstable();
     serde_json::json!({
         "ok":locked.is_ok() && grid.is_ok() && report.failed.is_empty(),
         "lock_accepted":locked.is_ok(),
         "lock_error":locked.err().map(|e|format!("{e:#}")),
         "grid_error":grid.err().map(|e|format!("{e:#}")),
         "mode":match mode {Mode::LockOnly=>"lock-only",Mode::Request=>"request",Mode::Wipe=>"wipe"},
-        "requested":report.requested, "confirmed":report.acknowledged, "unconfirmed":report.failed
+        "requested":report.requested, "confirmed":report.acknowledged, "unconfirmed":report.failed, "stale":report.stale
     })
 }
 
@@ -330,5 +427,66 @@ mod tests {
         peer.join().unwrap();
         assert_eq!(r["ok"], false);
         assert_eq!(r["unconfirmed"], serde_json::json!([std::process::id()]));
+    }
+
+    #[test]
+    fn in_progress_waits_for_a_verified_socket() {
+        let (client, mut server) = UnixStream::pair().unwrap();
+        client.set_nonblocking(true).unwrap();
+        let stream = connecting(client, Err(Errno::INPROGRESS)).unwrap();
+        assert_eq!(
+            connected(&stream, u32::MAX).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        let mut pending = Pending {
+            pid: std::process::id(),
+            path: PathBuf::new(),
+            socket: Some(stream),
+            dispatched: false,
+        };
+        let mut report = Report::default();
+        assert_eq!(
+            pending.advance(true, &mut report).unwrap_err().kind(),
+            ErrorKind::WouldBlock
+        );
+        assert!(report.acknowledged.is_empty());
+        server.write_all(&[ACK]).unwrap();
+        assert!(pending.advance(true, &mut report).unwrap());
+        assert_eq!(report.requested, [std::process::id()]);
+        assert_eq!(report.acknowledged, report.requested);
+    }
+
+    #[test]
+    fn spurious_readiness_does_not_close_the_prompt() {
+        let dir = private_dir();
+        let endpoint = Endpoint::bind(dir.path()).unwrap();
+        assert!(endpoint.try_accept().unwrap().is_none());
+        let _client = UnixStream::connect(&endpoint.path).unwrap();
+        assert!(endpoint.try_accept().unwrap().is_some());
+    }
+
+    #[test]
+    fn refused_socket_is_stale_only_when_the_pid_is_gone() {
+        let dir = private_dir();
+        let path = |pid| dir.path().join(format!("grid-{pid}.sock"));
+        let dead = u32::MAX;
+        drop(UnixListener::bind(path(dead)).unwrap());
+        let run = || {
+            perform(
+                Mode::Wipe,
+                Command::new("/usr/bin/true"),
+                || Ok(dir.path().into()),
+                TIMEOUT,
+            )
+        };
+        let stale = run();
+        assert_eq!(stale["ok"], true);
+        assert_eq!(stale["stale"], serde_json::json!([dead]));
+        assert_eq!(stale["unconfirmed"], serde_json::json!([]));
+        let live = std::process::id();
+        drop(UnixListener::bind(path(live)).unwrap());
+        let failed = run();
+        assert_eq!(failed["ok"], false);
+        assert_eq!(failed["unconfirmed"], serde_json::json!([live]));
     }
 }
