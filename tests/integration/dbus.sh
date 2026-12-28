@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-daemon=${1:?ścieżka do tungrald}
+daemon=${1:?path to tungrald}
 bus=io.github.kinetixia.Tungral1
 "$daemon" --session &
 pid=$!

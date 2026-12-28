@@ -11,13 +11,13 @@ struct Observation {
     known_plmn: bool,
 }
 
-// Wejście z lokalnego dekodera modemu, bez numerów abonentów.
+// Input from a local modem decoder excludes subscriber numbers.
 pub fn inspect(data: &str) -> Result<Vec<&'static str>> {
-    ensure!(data.len() <= 1024, "Za duża obserwacja");
+    ensure!(data.len() <= 1024, "Observation too large");
     let o: Observation = serde_json::from_str(data)?;
     ensure!(
         (2..=5).contains(&o.previous_generation) && (2..=5).contains(&o.generation),
-        "Nieznana generacja sieci"
+        "Unknown network generation"
     );
     let mut alerts = Vec::new();
     if o.generation == 2 && o.previous_generation > 2 {

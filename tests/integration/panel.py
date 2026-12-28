@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Test GTK4 na prywatnym ekranie Xvfb."""
+"""Run GTK4 on a private Xvfb display."""
 import importlib.util
 from pathlib import Path
 import sys
@@ -18,6 +18,8 @@ panel.GLib.timeout_add(1800, loop.quit)
 loop.run()
 assert window.report is not None, window.notice.get_text()
 assert window.score.get_text() == str(window.report["score"])
+assert "energy_measured=" in window.rows["Synthetic workload"].get_text()
+assert window.rows["TPM attestation"].get_text() == window.report["attestation_status"]
 window.audit()
 assert window.get_visible()
 window.close()

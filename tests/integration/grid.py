@@ -1,21 +1,48 @@
 #!/usr/bin/env python3
-"""Próba losowej siatki na syntetycznym wpisie w osobnym terminalu."""
+"""Check a synthetic entry and cancellation in private terminals."""
+import os
 import re
+import socket
 import sys
+import tempfile
+from pathlib import Path
 import pexpect
 
-process = pexpect.spawn(sys.argv[1], ["grid", "setup"], encoding="utf-8", timeout=5)
-for _ in range(2):
-    for char in "x7!":
-        process.expect_exact("Wiersz i kolumna")
+
+def enter(process, value):
+    for char in value:
+        process.expect_exact("Row and column")
         rows = re.findall(r"(?m)^[0-9] \| ([^\r\n]+)", process.before)
         cells = "".join(row[::2] for row in rows)
         assert len(cells) == 95
         process.sendline(f"{cells.index(char):02}")
-    process.expect_exact("Wiersz i kolumna")
-    process.sendline("")
-process.expect_exact("Dane nie zostały zapisane.")
-process.expect(pexpect.EOF)
-process.close()
-assert process.exitstatus == 0
+    process.expect_exact("Row and column")
+
+
+with tempfile.TemporaryDirectory() as runtime:
+    env = dict(os.environ, XDG_RUNTIME_DIR=runtime)
+
+    def start():
+        return pexpect.spawn(sys.argv[1], ["grid", "setup"], encoding="utf-8", timeout=5, env=env)
+
+    process = start()
+    for _ in range(2):
+        enter(process, "x7!")
+        process.sendline("")
+    process.expect_exact("No data was saved.")
+    process.expect(pexpect.EOF)
+    process.close()
+    assert process.exitstatus == 0
+
+    process = start()
+    enter(process, "x7!")
+    endpoint = Path(runtime) / "tungral" / f"grid-{process.pid}.sock"
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(5)
+        peer.connect(str(endpoint))
+        assert peer.recv(1) == b"\x01"
+    process.expect_exact("Grid entry cancelled and cleared")
+    process.expect(pexpect.EOF)
+    process.close()
+    assert process.exitstatus != 0 and not endpoint.exists()
 print("Grid OK")

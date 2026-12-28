@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sprawdzenie we własnej przestrzeni nazw bez interfejsów hosta.
+# Use a private network namespace without host interfaces.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 exec unshare --user --map-root-user --net bash -eu -o pipefail -c '

@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Lokalny panel GTK4. Odczyty D-Bus i polecenia poza wątkiem interfejsu."""
+"""Local GTK4 panel. Run D-Bus queries and commands outside the UI thread."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
@@ -30,9 +30,17 @@ def status():
             BUS, "/io/github/kinetixia/Tungral1", BUS, "Status", None,
             GLib.VariantType.new("(s)"), Gio.DBusCallFlags.NONE, 1500, None,
         )
-        return json.loads(response.unpack()[0])
+        report = json.loads(response.unpack()[0])
     except GLib.Error:
-        return json.loads(subprocess.check_output([CLI, "status", "--json"], timeout=4))
+        report = json.loads(subprocess.check_output([CLI, "status", "--json"], timeout=4))
+
+    try:
+        report["workload"] = json.loads(subprocess.check_output(
+            [CLI, "grid", "decoy", "status", "--json"], timeout=1, stderr=subprocess.DEVNULL
+        ))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        report["workload"] = {"state": "unavailable", "energy_measured": False}
+    return report
 
 
 def label(text, style=""):
@@ -73,7 +81,7 @@ class Panel(Gtk.ApplicationWindow):
         brand = label("Tungral", "title")
         brand.set_hexpand(True)
         header.append(brand)
-        self.profile = label("Odczyt…", "profile")
+        self.profile = label("Loading…", "profile")
         header.append(self.profile)
         root.append(header)
 
@@ -85,7 +93,7 @@ class Panel(Gtk.ApplicationWindow):
         summary.append(scoreline)
         self.meter = Gtk.ProgressBar()
         summary.append(self.meter)
-        self.checks = label("Oczekiwanie na audyt", "subtle")
+        self.checks = label("Waiting for audit", "subtle")
         summary.append(self.checks)
         root.append(summary)
 
@@ -104,7 +112,7 @@ class Panel(Gtk.ApplicationWindow):
 
         details = box(True, 12, "card")
         self.rows = {}
-        for name in ("Atestacja TPM", "Interfejs wg0", "Alerty WIDS", "Otwarcia plików LSM"):
+        for name in ("TPM attestation", "Interface wg0", "WIDS alerts", "LSM file opens", "Synthetic workload"):
             row = box()
             key = label(name, "subtle")
             key.set_hexpand(True)
@@ -113,12 +121,12 @@ class Panel(Gtk.ApplicationWindow):
             row.append(self.rows[name])
             details.append(row)
         root.append(details)
-        self.notice = label("Odczyt stanu lokalnego…", "notice")
+        self.notice = label("Reading local status…", "notice")
         self.notice.set_wrap(True)
         self.notice.set_max_width_chars(62)
         root.append(self.notice)
         actions = box()
-        for name, action in [("Odśwież", self.refresh), ("Raport", self.audit), ("Zablokuj sesje", self.lock)]:
+        for name, action in [("Refresh", self.refresh), ("Report", self.audit), ("Lock and clear Grid", self.lock)]:
             button = Gtk.Button(label=name, hexpand=True)
             button.connect("clicked", action)
             if action == self.lock:
@@ -149,7 +157,7 @@ class Panel(Gtk.ApplicationWindow):
             self.meter.set_fraction(r["score"] / 100)
             passed = sum(c["passed"] for c in r["checks"])
             unknown = sum(c["actual"] is None for c in r["checks"])
-            self.checks.set_text(f"Spełnione {passed} z {len(r['checks'])}  ·  brak danych dla {unknown}")
+            self.checks.set_text(f"Passed {passed} of {len(r['checks'])}  ·  unknown {unknown}")
             for kind, button in self.radios.items():
                 state = r["radios"].get(kind)
                 button.set_sensitive(state is not None and not self.busy)
@@ -157,23 +165,29 @@ class Panel(Gtk.ApplicationWindow):
                     button.add_css_class("on")
                 else:
                     button.remove_css_class("on")
-                button.set_tooltip_text({True: "Odblokowane", False: "Zablokowane", None: "Brak danych"}[state])
-            self.rows["Atestacja TPM"].set_text("Zgodna" if r["attestation"] is True else "Brak potwierdzenia")
-            self.rows["Interfejs wg0"].set_text("Obecny" if r["wg0"] else "Brak")
+                button.set_tooltip_text({True: "Unblocked", False: "Blocked", None: "No data"}[state])
+            self.rows["TPM attestation"].set_text(r.get("attestation_status", "unavailable"))
+            self.rows["Interface wg0"].set_text("Present" if r["wg0"] else "Absent")
             wids = r["wids"]
-            info = "Brak pomiaru" if wids is None else str(wids["alerts"])
+            info = r.get("wids_status", "unavailable").replace("_", " ")
+            if wids is not None:
+                info += f"  ·  {wids['alerts']}"
             if wids and wids["last"]:
                 info += "  ·  " + wids["last"]
-            self.rows["Alerty WIDS"].set_text(info)
-            self.rows["Otwarcia plików LSM"].set_text(str((r["lsm"] or {}).get("file", "Brak pomiaru")))
+            self.rows["WIDS alerts"].set_text(info)
+            self.rows["LSM file opens"].set_text(str((r["lsm"] or {}).get("file", "No measurement")))
+            workload = r["workload"]
+            self.rows["Synthetic workload"].set_text(
+                f"{workload['state']}  ·  energy_measured={str(workload['energy_measured']).lower()}"
+            )
             if self.report is None:
-                self.notice.set_text("Stan radia według rfkill. Kolor oznacza odblokowany nadajnik.")
+                self.notice.set_text("Highlighted radios are unblocked according to rfkill.")
             self.report = r
         except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError, GLib.Error) as err:
             self.report = None
-            self.profile.set_text("Brak pomiaru")
+            self.profile.set_text("No measurement")
             self.score.set_text("—")
-            self.checks.set_text("Brak danych")
+            self.checks.set_text("No data")
             self.meter.set_fraction(0)
             for row in self.rows.values():
                 row.set_text("—")
@@ -198,8 +212,9 @@ class Panel(Gtk.ApplicationWindow):
                 self.busy = False
             try:
                 result = f.result()
-                self.notice.set_text("Wysłano żądanie." if result.returncode == 0 else
-                                     result.stderr.strip()[:160] or "Odmowa systemu")
+                details = " ".join(line.strip() for line in (result.stdout, result.stderr) if line.strip())
+                outcome = "Request accepted" if result.returncode == 0 else "Request failed"
+                self.notice.set_text(f"{outcome}. {details[:300]}")
             except (OSError, subprocess.SubprocessError) as err:
                 self.notice.set_text(str(err))
             self.refresh()
@@ -211,7 +226,7 @@ class Panel(Gtk.ApplicationWindow):
     def audit(self, *_):
         if not self.report:
             return
-        window = Gtk.Window(title="Audyt lokalny", transient_for=self, default_width=650, default_height=500)
+        window = Gtk.Window(title="Local audit", transient_for=self, default_width=650, default_height=500)
         scroll = Gtk.ScrolledWindow()
         view = Gtk.TextView(editable=False, monospace=True)
         view.get_buffer().set_text(json.dumps(self.report, ensure_ascii=False, indent=2))

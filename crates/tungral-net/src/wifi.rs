@@ -25,14 +25,17 @@ pub fn harden(uuid: &str) -> Result<()> {
                 } else {
                     c.is_ascii_hexdigit()
                 }),
-        "Wymagany UUID"
+        "A valid connection UUID is required"
     );
     let info = Command::new(NM)
         .args(["-g", "connection.type", "connection", "show", "uuid", uuid])
         .output()?;
     ensure!(
         info.status.success() && String::from_utf8(info.stdout)?.trim() == "802-11-wireless",
-        "Brak profilu Wi-Fi"
+        "Wi-Fi profile not found"
+    );
+    eprintln!(
+        "This changes only Wi-Fi profile {uuid}. Other connections are unaffected. Reconnect to negotiate WPA3 and required PMF."
     );
     execute(Command::new(NM).args([
         "connection",
@@ -55,5 +58,48 @@ pub fn harden(uuid: &str) -> Result<()> {
         "ccmp",
         "wifi-sec.wps-method",
         "1",
-    ]))
+    ]))?;
+    let fields = ["key-mgmt", "pmf", "proto", "pairwise", "group"]
+        .map(|v| format!("802-11-wireless-security.{v}"))
+        .join(",");
+    let out = Command::new(NM)
+        .env("LC_ALL", "C")
+        .args(["-g", &fields, "connection", "show", "uuid", uuid])
+        .output()?;
+    ensure!(
+        out.status.success() && verified(&String::from_utf8(out.stdout)?),
+        "Profile modified, but SAE, required PMF and CCMP could not be verified"
+    );
+    println!("Verified the saved profile. The live connection was not tested.");
+    Ok(())
+}
+
+fn verified(text: &str) -> bool {
+    let values: Vec<_> = text.lines().map(str::trim).collect();
+    matches!(
+        values.as_slice(),
+        [
+            "sae",
+            "3" | "3 (required)" | "required",
+            "rsn",
+            "ccmp",
+            "ccmp"
+        ]
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn check_saved_values() {
+        let good = "sae\n3 (required)\nrsn\nccmp\nccmp\n";
+        assert!(super::verified(good));
+        for value in [
+            good.replace("sae", "wpa-psk"),
+            good.replace("3 (required)", "2 (optional)"),
+            good.replace("ccmp", "tkip,ccmp"),
+        ] {
+            assert!(!super::verified(&value));
+        }
+    }
 }

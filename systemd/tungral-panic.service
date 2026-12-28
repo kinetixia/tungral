@@ -4,7 +4,7 @@ After=systemd-logind.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/tungral panic
+ExecStart=/usr/local/bin/tungral panic --lock-only
 ProtectHome=yes
 ProtectSystem=strict
 NoNewPrivileges=yes

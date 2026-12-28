@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-: "${SIGNING_KEY:?podaj odcisk klucza GPG}"
-out=${1:?podaj nowy katalog wydania}
+: "${SIGNING_KEY:?specify the GPG key fingerprint}"
+out=${1:?specify a new release directory}
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 cargo build --locked --release --workspace

@@ -1,144 +1,171 @@
-# Spis plików
+# Repository map
 
-```text
-tungral/
-├── .gitignore                                           wykluczenia katalogów kompilacji
-├── CHANGELOG.md                                         zmiany przed pierwszym wydaniem
-├── CONTRIBUTING.md                                      kompilacja i testy lokalne
-├── Cargo.lock                                           przypięte wersje i sumy pakietów
-├── Cargo.toml                                           manifest workspace i zależności
-├── LICENSE                                              licencja MIT
-├── README.md                                            pierwsze uruchomienie i profile
-├── SECURITY.md                                          prywatne zgłaszanie podatności
-├── configs/
-│   ├── NetworkManager/
-│   │   └── 99-tungral-wifi.conf                         ustawienia domyślne NetworkManager
-│   ├── apparmor/
-│   │   └── tungral-profiles/
-│   │       ├── NetworkManager                           ograniczenia profilu NetworkManager
-│   │       ├── Xorg                                     ograniczenia profilu Xorg
-│   │       ├── bluetoothd                               ograniczenia profilu bluetoothd
-│   │       ├── pipewire                                 ograniczenia profilu pipewire
-│   │       └── weston                                   ograniczenia profilu weston
-│   ├── bluetooth/
-│   │   ├── bluetooth.allow                              lista zaufanych adresów
-│   │   └── main.conf.d/
-│   │       └── 99-tungral.conf                          polityka BlueZ
-│   ├── dbus/
-│   │   └── io.github.kinetixia.Tungral1.conf            uprawnienia systemowej magistrali
-│   ├── kernel/
-│   │   ├── cmdline-tungral.txt                          parametry UKI i wzorzec audytu
-│   │   └── hardening.config                             fragment konfiguracji jądra
-│   ├── nftables/
-│   │   ├── tungral.nft                                  zapora stacji roboczej
-│   │   └── tunnel.nft                                   ograniczenie wyjścia do wg0
-│   ├── resolved/
-│   │   └── 99-tungral.conf                              DoT i DNSSEC
-│   ├── sudoers.d/
-│   │   └── 99-tungral                                   delegacja wyboru profili
-│   ├── sysctl/
-│   │   └── 99-tungral.conf                              wzorzec dziewięciu nastaw
-│   ├── sysusers/
-│   │   └── tungral.conf                                 konto usługi systemowej
-│   ├── usbguard/
-│   │   └── rules.conf                                   końcowa reguła blokująca USB
-│   └── wids.json                                        przykładowy wzorzec sieci
-├── crates/
-│   ├── tungral-amnesia/
-│   │   ├── Cargo.toml                                   manifest pakietu tungral-amnesia
-│   │   └── src/
-│   │       ├── lib.rs                                   interfejs blokady sesji
-│   │       └── panic.rs                                 żądanie blokady sesji logind
-│   ├── tungral-attest/
-│   │   ├── Cargo.toml                                   manifest pakietu tungral-attest
-│   │   └── src/
-│   │       ├── lib.rs                                   interfejs atestacji
-│   │       └── tpm.rs                                   podpis, wyzwanie TPM i pomiary PCR
-│   ├── tungral-cli/
-│   │   ├── Cargo.toml                                   manifest pakietu tungral-cli
-│   │   └── src/
-│   │       └── main.rs                                  obsługa poleceń tungral
-│   ├── tungral-grid/
-│   │   ├── Cargo.toml                                   manifest pakietu tungral-grid
-│   │   └── src/
-│   │       └── lib.rs                                   siatka i potok GPG
-│   ├── tungral-kernel/
-│   │   ├── Cargo.toml                                   manifest pakietu tungral-kernel
-│   │   └── src/
-│   │       └── lib.rs                                   profile, pomiary i punktacja
-│   ├── tungral-net/
-│   │   ├── Cargo.toml                                   manifest pakietu tungral-net
-│   │   └── src/
-│   │       ├── bin/
-│   │       │   └── tungral-wids.rs                      odbiór i publikacja zdarzeń radiowych
-│   │       ├── bluetooth.rs                             sterowanie BlueZ i nadzór bezczynności
-│   │       ├── cellular.rs                              ocena sygnałów z modemu
-│   │       ├── lib.rs                                   stan radia, zapora i agregacja odczytów
-│   │       ├── wids.rs                                  parser wzorca i klasyfikacja zdarzeń
-│   │       └── wifi.rs                                  sterowanie i konfiguracja NetworkManager
-│   ├── tungral-sandbox/
-│   │   ├── Cargo.toml                                   manifest pakietu tungral-sandbox
-│   │   └── src/
-│   │       ├── lib.rs                                   izolacja natywna i konfiguracja OCI
-│   │       └── main.rs                                  wejście do izolacji procesu
-│   └── tungrald/
-│       ├── Cargo.toml                                   manifest pakietu tungrald
-│       └── src/
-│           └── main.rs                                  demon Tokio i zbus
-├── docs/
-│   ├── architecture.md                                  przepływ danych i kontrakt integracji
-│   ├── comparison.md                                    zakres ochrony innych systemów
-│   ├── files.md                                         spis plików
-│   ├── hardening-guide.md                               instalacja, aktywacja i odzyskiwanie
-│   ├── opsec-score.md                                   definicja wskaźnika zgodności
-│   ├── release.md                                       procedura wydania i lista OpenSSF
-│   └── threat-model.md                                  ryzyka i uzasadnienie reguł
-├── ebpf/
-│   ├── Makefile                                         kompilacja programu BPF i loadera
-│   ├── monitor.c                                        weryfikacja BTF i odczyt mapy
-│   └── tungral_lsm.bpf.c                                liczniki sześciu hooków LSM
-├── profiles/
-│   ├── balanced.toml                                    natywna izolacja pojedynczego procesu
-│   ├── developer.toml                                   gVisor z większym limitem pamięci
-│   └── tinfoil-max.toml                                 gVisor i niższe progi monitorów
-├── scripts/
-│   ├── audit.sh                                         raport JSON do narzędzi zewnętrznych
-│   ├── backtrack.py                                     dziennik i cofanie pojedynczej reguły
-│   ├── build-uki.sh                                     budowanie i weryfikacja podpisu UKI
-│   ├── build-verity.sh                                  drzewo dm-verity dla obrazu root
-│   ├── install.sh                                       instalacja z obsługą DESTDIR
-│   ├── integrity.sh                                     kontrola podpisu i sum plików
-│   ├── release.sh                                       SBOM, archiwum i podpis GPG
-│   └── wids.sh                                          potok dumpcap, TShark i detektora
-├── systemd/
-│   ├── tungral-attest.service                           weryfikacja stanu TPM
-│   ├── tungral-attest.timer                             harmonogram atestacji
-│   ├── tungral-integrity.service                        sprawdzenie wykazu plików
-│   ├── tungral-integrity.timer                          cykliczne kontrole integralności
-│   ├── tungral-lsm.service                              uruchamianie loadera LSM
-│   ├── tungral-panic.service                            jednorazowa blokada sesji
-│   ├── tungral-wids@.service                            monitor na wskazanym interfejsie
-│   └── tungrald.service                                 demon statusu D-Bus
-├── tests/
-│   ├── fuzz/
-│   │   ├── Cargo.lock                                   przypięte wersje i sumy pakietów
-│   │   ├── Cargo.toml                                   osobny workspace cargo-fuzz
-│   │   └── fuzz_targets/
-│   │       ├── observations.rs                          fuzzing WIDS i obserwacji modemu
-│   │       └── policy.rs                                fuzzing profili i generowania filtra
-│   └── integration/
-│       ├── backtrack.py                                 testy cofania bez zmian na hoście
-│       ├── boot.sh                                      test dm-verity i podpisanego UKI
-│       ├── cli.py                                       kontrole planów i raportów
-│       ├── dbus.sh                                      test prywatnej magistrali sesji
-│       ├── firewall.sh                                  zmiana reguł w osobnej sieci
-│       ├── grid.py                                      test siatki na pseudoterminalu
-│       ├── isolation.c                                  próby dostępu w izolacji
-│       ├── panel.py                                     test okna GTK4
-│       └── swtpm.sh                                     testy atestacji z emulatorem
-└── ui/
-    ├── assets/
-    │   └── obsidian.css                                 ciemny motyw panelu
-    ├── tungral-panel.py                                 panel GTK4
-    └── tungral.desktop                                  wpis w menu aplikacji
-```
+Paths are relative to the repository root. See the [hardening guide](hardening-guide.md) for installed paths.
+
+## Top level
+
+| File | Purpose |
+| --- | --- |
+| [`.gitignore`](../.gitignore) | Build and test exclusions |
+| [`CHANGELOG.md`](../CHANGELOG.md) | Change history |
+| [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Local checks and fuzzing |
+| [`Cargo.lock`](../Cargo.lock) | Locked versions and checksums |
+| [`Cargo.toml`](../Cargo.toml) | Workspace or package manifest |
+| [`LICENSE`](../LICENSE) | MIT license |
+| [`README.md`](../README.md) | First run and profiles |
+| [`SECURITY.md`](../SECURITY.md) | Private vulnerability reporting |
+
+## configs
+
+Deployment templates. Review each policy before activation.
+
+| File | Purpose |
+| --- | --- |
+| [`configs/NetworkManager/99-tungral-wifi.conf`](../configs/NetworkManager/99-tungral-wifi.conf) | NetworkManager defaults |
+| [`configs/apparmor/tungral-profiles/NetworkManager`](../configs/apparmor/tungral-profiles/NetworkManager) | Additional AppArmor restrictions |
+| [`configs/apparmor/tungral-profiles/Xorg`](../configs/apparmor/tungral-profiles/Xorg) | Additional AppArmor restrictions |
+| [`configs/apparmor/tungral-profiles/bluetoothd`](../configs/apparmor/tungral-profiles/bluetoothd) | Additional AppArmor restrictions |
+| [`configs/apparmor/tungral-profiles/pipewire`](../configs/apparmor/tungral-profiles/pipewire) | Additional AppArmor restrictions |
+| [`configs/apparmor/tungral-profiles/weston`](../configs/apparmor/tungral-profiles/weston) | Additional AppArmor restrictions |
+| [`configs/bluetooth/bluetooth.allow`](../configs/bluetooth/bluetooth.allow) | Trusted Bluetooth addresses |
+| [`configs/bluetooth/main.conf.d/99-tungral.conf`](../configs/bluetooth/main.conf.d/99-tungral.conf) | BlueZ defaults |
+| [`configs/dbus/io.github.kinetixia.Tungral1.conf`](../configs/dbus/io.github.kinetixia.Tungral1.conf) | System bus permissions |
+| [`configs/kernel/cmdline-tungral.txt`](../configs/kernel/cmdline-tungral.txt) | UKI boot flags and audit baseline |
+| [`configs/kernel/hardening.config`](../configs/kernel/hardening.config) | Kernel configuration fragment |
+| [`configs/nftables/tungral.nft`](../configs/nftables/tungral.nft) | Host firewall |
+| [`configs/nftables/tunnel.nft`](../configs/nftables/tunnel.nft) | WireGuard egress rules |
+| [`configs/resolved/99-tungral.conf`](../configs/resolved/99-tungral.conf) | Encrypted DNS and DNSSEC |
+| [`configs/sudoers.d/99-tungral`](../configs/sudoers.d/99-tungral) | Authenticated profile selection |
+| [`configs/sysctl/99-tungral.conf`](../configs/sysctl/99-tungral.conf) | Kernel runtime baseline |
+| [`configs/sysusers/tungral.conf`](../configs/sysusers/tungral.conf) | Service account |
+| [`configs/usbguard/rules.conf`](../configs/usbguard/rules.conf) | USBGuard final block rule |
+| [`configs/wids.json`](../configs/wids.json) | Synthetic wireless baseline |
+
+## crates
+
+Rust workspace. Each crate has a manifest and one or more targets.
+
+| File | Purpose |
+| --- | --- |
+| [`crates/tungral-amnesia/Cargo.toml`](../crates/tungral-amnesia/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-amnesia/src/lib.rs`](../crates/tungral-amnesia/src/lib.rs) | Session protection library |
+| [`crates/tungral-amnesia/src/panic.rs`](../crates/tungral-amnesia/src/panic.rs) | Session lock and acknowledged Grid cancellation |
+| [`crates/tungral-attest/Cargo.toml`](../crates/tungral-attest/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-attest/src/lib.rs`](../crates/tungral-attest/src/lib.rs) | Attestation library |
+| [`crates/tungral-attest/src/tpm.rs`](../crates/tungral-attest/src/tpm.rs) | Hardware quote and isolated simulator verification |
+| [`crates/tungral-cli/Cargo.toml`](../crates/tungral-cli/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-cli/src/banner.txt`](../crates/tungral-cli/src/banner.txt) | Terminal wordmark |
+| [`crates/tungral-cli/src/main.rs`](../crates/tungral-cli/src/main.rs) | Command parser and execution |
+| [`crates/tungral-grid/Cargo.toml`](../crates/tungral-grid/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-grid/src/decoy.rs`](../crates/tungral-grid/src/decoy.rs) | Time-limited synthetic workload and telemetry |
+| [`crates/tungral-grid/src/lib.rs`](../crates/tungral-grid/src/lib.rs) | Locked entry buffers and GPG input |
+| [`crates/tungral-kernel/Cargo.toml`](../crates/tungral-kernel/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-kernel/src/deployment.rs`](../crates/tungral-kernel/src/deployment.rs) | Runtime changes, audit journal and recovery |
+| [`crates/tungral-kernel/src/lib.rs`](../crates/tungral-kernel/src/lib.rs) | Profiles, boot audit and score |
+| [`crates/tungral-net/Cargo.toml`](../crates/tungral-net/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-net/src/bin/tungral-wids.rs`](../crates/tungral-net/src/bin/tungral-wids.rs) | Frame reader and aggregate status |
+| [`crates/tungral-net/src/bluetooth.rs`](../crates/tungral-net/src/bluetooth.rs) | BlueZ controls and idle monitoring |
+| [`crates/tungral-net/src/cellular.rs`](../crates/tungral-net/src/cellular.rs) | Modem observation checks |
+| [`crates/tungral-net/src/lib.rs`](../crates/tungral-net/src/lib.rs) | Local status, radio and firewall operations |
+| [`crates/tungral-net/src/wids.rs`](../crates/tungral-net/src/wids.rs) | Wireless baseline parser and passive detector |
+| [`crates/tungral-net/src/wifi.rs`](../crates/tungral-net/src/wifi.rs) | NetworkManager radio and profile settings |
+| [`crates/tungral-sandbox/Cargo.toml`](../crates/tungral-sandbox/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-sandbox/src/lib.rs`](../crates/tungral-sandbox/src/lib.rs) | Native and gVisor isolation |
+| [`crates/tungral-sandbox/src/main.rs`](../crates/tungral-sandbox/src/main.rs) | Sandbox helper entry point |
+| [`crates/tungrald/Cargo.toml`](../crates/tungrald/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungrald/src/main.rs`](../crates/tungrald/src/main.rs) | D-Bus snapshot monitor |
+
+## docs
+
+Operations, limitations and verification procedures.
+
+| File | Purpose |
+| --- | --- |
+| [`docs/architecture.md`](../docs/architecture.md) | Data flow and D-Bus contract |
+| [`docs/comparison.md`](../docs/comparison.md) | Scope of platform comparisons |
+| [`docs/files.md`](../docs/files.md) | Repository map |
+| [`docs/hardening-guide.md`](../docs/hardening-guide.md) | Installation, refusal conditions and recovery |
+| [`docs/opsec-score.md`](../docs/opsec-score.md) | Scoring method |
+| [`docs/release.md`](../docs/release.md) | Release checklist |
+| [`docs/threat-model.md`](../docs/threat-model.md) | Controls and residual risks |
+
+## ebpf
+
+An optional BPF LSM monitor that counts events.
+
+| File | Purpose |
+| --- | --- |
+| [`ebpf/Makefile`](../ebpf/Makefile) | BPF and loader build |
+| [`ebpf/monitor.c`](../ebpf/monitor.c) | BTF checks, LSM attachment and counter publication |
+| [`ebpf/tungral_lsm.bpf.c`](../ebpf/tungral_lsm.bpf.c) | Six event counters |
+
+## profiles
+
+Policies embedded at compile time.
+
+| File | Purpose |
+| --- | --- |
+| [`profiles/balanced.toml`](../profiles/balanced.toml) | Default native sandbox |
+| [`profiles/developer.toml`](../profiles/developer.toml) | Larger gVisor sandbox |
+| [`profiles/tinfoil-max.toml`](../profiles/tinfoil-max.toml) | Smaller gVisor sandbox and stricter alert thresholds |
+
+## scripts
+
+Local build, deployment and maintenance utilities.
+
+| File | Purpose |
+| --- | --- |
+| [`scripts/audit.sh`](../scripts/audit.sh) | JSON audit wrapper |
+| [`scripts/backtrack.py`](../scripts/backtrack.py) | Single-rule change and undo |
+| [`scripts/build-uki.sh`](../scripts/build-uki.sh) | Signed UKI builder |
+| [`scripts/build-verity.sh`](../scripts/build-verity.sh) | Root hash and verity tree |
+| [`scripts/install.sh`](../scripts/install.sh) | Staged or local installation |
+| [`scripts/integrity.sh`](../scripts/integrity.sh) | Signed inventory verification |
+| [`scripts/release.sh`](../scripts/release.sh) | Release archive, inventories and signatures |
+| [`scripts/wids.sh`](../scripts/wids.sh) | Passive capture and decoding pipeline |
+
+## systemd
+
+System services and timers, plus a separate user service.
+
+| File | Purpose |
+| --- | --- |
+| [`systemd/tungral-attest.service`](../systemd/tungral-attest.service) | Hardware verification and cached result |
+| [`systemd/tungral-attest.timer`](../systemd/tungral-attest.timer) | Hourly quote schedule |
+| [`systemd/tungral-integrity.service`](../systemd/tungral-integrity.service) | File verification |
+| [`systemd/tungral-integrity.timer`](../systemd/tungral-integrity.timer) | File verification schedule |
+| [`systemd/tungral-lsm.service`](../systemd/tungral-lsm.service) | LSM monitor |
+| [`systemd/tungral-panic.service`](../systemd/tungral-panic.service) | System session lock only |
+| [`systemd/tungral-wids@.service`](../systemd/tungral-wids@.service) | Passive monitor for one interface |
+| [`systemd/tungrald.service`](../systemd/tungrald.service) | Read-only D-Bus service |
+| [`systemd/user/tungral-grid-decoy.service`](../systemd/user/tungral-grid-decoy.service) | Optional resource-limited user workload |
+
+## tests
+
+Fuzz targets and local integration checks.
+
+| File | Purpose |
+| --- | --- |
+| [`tests/fuzz/Cargo.lock`](../tests/fuzz/Cargo.lock) | Locked versions and checksums |
+| [`tests/fuzz/Cargo.toml`](../tests/fuzz/Cargo.toml) | Workspace or package manifest |
+| [`tests/fuzz/fuzz_targets/observations.rs`](../tests/fuzz/fuzz_targets/observations.rs) | Frame and modem parser fuzzing |
+| [`tests/fuzz/fuzz_targets/policy.rs`](../tests/fuzz/fuzz_targets/policy.rs) | Profile and seccomp fuzzing |
+| [`tests/integration/backtrack.py`](../tests/integration/backtrack.py) | Mock firewall rollback test |
+| [`tests/integration/boot.sh`](../tests/integration/boot.sh) | Signed image and verity checks |
+| [`tests/integration/cli.py`](../tests/integration/cli.py) | Read-only CLI and banner tests |
+| [`tests/integration/dbus.sh`](../tests/integration/dbus.sh) | Private bus test |
+| [`tests/integration/firewall.sh`](../tests/integration/firewall.sh) | Private network namespace test |
+| [`tests/integration/grid.py`](../tests/integration/grid.py) | Terminal entry and cancellation |
+| [`tests/integration/isolation.c`](../tests/integration/isolation.c) | Landlock and seccomp probe |
+| [`tests/integration/panel.py`](../tests/integration/panel.py) | Headless GTK4 checks |
+| [`tests/integration/swtpm.sh`](../tests/integration/swtpm.sh) | Disposable simulated TPM and negative tests |
+
+## ui
+
+Desktop panel, launcher and theme.
+
+| File | Purpose |
+| --- | --- |
+| [`ui/assets/obsidian.css`](../ui/assets/obsidian.css) | Panel theme |
+| [`ui/tungral-panel.py`](../ui/tungral-panel.py) | GTK4 interface |
+| [`ui/tungral.desktop`](../ui/tungral.desktop) | Desktop launcher |

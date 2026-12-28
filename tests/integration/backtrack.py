@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kontrola cofania na symulowanym zbiorze nftables bez modyfikacji hosta."""
+"""Exercise undo with a mock nftables set without changing the host."""
 import importlib.util
 from pathlib import Path
 import unittest

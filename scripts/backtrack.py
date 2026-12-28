@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Zmiana pojedynczej reguły z kontrolą bieżącej wartości."""
+"""Change one rule after checking its current value."""
 import argparse
 import fcntl
 import json
@@ -21,7 +21,7 @@ def change(key, undo, entries):
     if key.startswith("uid/"):
         uid = int(key[4:])
         if not 0 < uid < 2**32 - 1 or key != f"uid/{uid}":
-            raise ValueError("Nieprawidłowy UID")
+            raise ValueError("Invalid UID")
         result = subprocess.check_output(
             [NFT, "-j", "list", "set", "inet", "tungral", "offline_uids"], text=True
         )
@@ -38,11 +38,11 @@ def change(key, undo, entries):
     else:
         new = settings()[key]
         if key in {"kernel.yama.ptrace_scope", "kernel.unprivileged_bpf_disabled"}:
-            raise ValueError("Reguła nieodwracalna do restartu")
+            raise ValueError("This setting requires a reboot to undo")
         path = Path("/proc/sys") / key.replace(".", "/")
         old = path.read_text().strip()
         if key == "vm.mmap_min_addr" and int(old) > int(new) and not undo:
-            raise ValueError("Aktywna polityka jest ostrzejsza")
+            raise ValueError("The active policy is stricter")
 
         def write(value):
             path.write_text(value + "\n")
@@ -50,24 +50,25 @@ def change(key, undo, entries):
     if undo:
         last = next((e for e in reversed(entries) if e["key"] == key), None)
         if not last or last["undo"] or last["new"] != old:
-            raise ValueError("Brak zgodnego wpisu do cofnięcia")
+            raise ValueError("No matching change to undo")
         new = last["old"]
     if new == old:
-        raise ValueError("Reguła już aktywna")
+        raise ValueError("Rule already active")
     write(new)
     return dict(key=key, old=old, new=new, undo=undo, time=int(time.time()))
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("key", help="klucz sysctl lub uid/NUMER")
+    parser.add_argument("key", help="sysctl key or uid/NUMBER")
     parser.add_argument("--undo", action="store_true")
     args = parser.parse_args()
     if os.geteuid() != 0:
-        parser.error("Wymagane uprawnienia administratora")
+        parser.error("Administrator privileges required")
     os.umask(0o077)
     LOG.parent.mkdir(mode=0o700, exist_ok=True)
-    with LOG.open("a+") as log:
+    with LOG.with_name("audit.jsonl").open("a") as audit, LOG.open("a+") as log:
+        fcntl.flock(audit, fcntl.LOCK_EX)
         fcntl.flock(log, fcntl.LOCK_EX)
         log.seek(0)
         entry = change(args.key, args.undo, [json.loads(row) for row in log])

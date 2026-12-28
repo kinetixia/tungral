@@ -1,12 +1,12 @@
-# Kontrole przed wydaniem
+# Pre-release checks
 
-Wszystkie kroki są lokalne. Projekt nie deklaruje uzyskania odznaki OpenSSF ani poziomu SLSA.
+All checks run locally. The project claims no OpenSSF badge or SLSA level.
 
-1. Zapisz identyfikator źródła, sprawdź czystość drzewa, wersje kompilatorów i oba pliki Cargo.lock. Sprawdź zależności narzędziem cargo-audit z aktualną bazą RustSec.
-2. Przeprowadź kontrole z [CONTRIBUTING](../CONTRIBUTING.md), w tym testy odrzucenia zmian TPM, izolację i fuzzing. Zweryfikuj jednostki systemd, profile AppArmor oraz składnię sudoers. Zapisz ograniczenia platformy.
-3. Na dwóch świeżych kopiach tej samej rewizji, z tym samym zestawem narzędzi i ścieżkami budowania, porównaj SHA-256 binariów. Zbadaj różnice przez diffoscope. Stała data archiwum sama nie zapewnia odtwarzalności.
-4. Użyj zweryfikowanej wersji Syft i lokalnego klucza GPG właściciela wydania. Wskaż nowy katalog poza drzewem źródeł. Skrypt tworzy instalację etapową, dwa wykazy CycloneDX, archiwum, sumy SHA-256 i odłączony podpis.
-5. Zweryfikuj podpis z niezależnie potwierdzonym odciskiem klucza. Sprawdź kompletność SBOM dla Rust, eBPF i zewnętrznych programów wymaganych przez wdrożenie. Zachowaj źródła, wersje narzędzi, dziennik testów oraz pochodzenie artefaktów. Dane pochodzenia muszą odpowiadać rzeczywistemu procesowi budowy.
+1. Record the source revision, clean working tree, compiler versions and both lockfiles. Review dependencies with cargo-audit and a current RustSec database.
+2. Run the [contributor checks](../CONTRIBUTING.md), including negative TPM tests, isolation and fuzzing. Verify systemd units, AppArmor profiles and sudoers syntax. Document platform limits.
+3. Build two clean copies of the same revision using identical tools and paths. Compare binary SHA-256 digests and investigate differences with diffoscope. A fixed archive timestamp alone cannot establish reproducibility.
+4. Use a verified Syft build and the release owner's local GPG key. Choose a new directory outside the source tree. The release script creates a staged installation, two CycloneDX inventories, a tar archive, SHA-256 checksums and a detached signature.
+5. Verify the signature against an independently confirmed key fingerprint. Check SBOM coverage of Rust, eBPF and external runtime programs. Preserve sources, tool versions, test logs and provenance that accurately describes the build.
 
 ```sh
 SIGNING_KEY="$FINGERPRINT" scripts/release.sh "$OUT"
@@ -15,18 +15,18 @@ gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
 
-## Lista kontrolna OpenSSF
+## OpenSSF checklist
 
-- [x] Licencja i publiczna historia źródeł.
-- [x] Instrukcje budowania i zgłaszania podatności.
-- [x] Wersjonowane zależności, testy regresji, analiza statyczna i cele fuzz.
-- [ ] Niezależny przegląd zmian bezpieczeństwa i aktualny audyt zależności.
-- [ ] Potwierdzenie odtwarzalności, podpisane wydanie i zweryfikowane SBOM.
-- [ ] Opublikowane dowody pochodzenia i ocena według [kryteriów OpenSSF](https://www.bestpractices.dev/en/criteria/0).
+- [x] License and public source history.
+- [x] Build and private reporting instructions.
+- [x] Locked dependencies, regression tests, static checks and fuzz targets.
+- [ ] Independent security review and current dependency audit.
+- [ ] Reproducibility confirmation, signed release and verified SBOMs.
+- [ ] Published provenance and assessment against the [OpenSSF criteria](https://www.bestpractices.dev/en/criteria/0).
 
-## Odniesienia do mechanizmów
+## References
 
-- [Landlock](https://docs.kernel.org/userspace-api/landlock.html), [seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html) i [BPF LSM](https://docs.kernel.org/bpf/prog_lsm.html)
-- [dm-verity](https://docs.kernel.org/admin-guide/device-mapper/verity.html) i [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html)
-- [tpm2_checkquote](https://tpm2-tools.readthedocs.io/en/latest/man/tpm2_checkquote.1/) i [gVisor](https://gvisor.dev/docs/)
-- [Ustawienia NetworkManager](https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html) i [przykładowa konfiguracja BlueZ](https://github.com/bluez/bluez/blob/master/src/main.conf)
+- [Landlock](https://docs.kernel.org/userspace-api/landlock.html), [seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html) and [BPF LSM](https://docs.kernel.org/bpf/prog_lsm.html)
+- [dm-verity](https://docs.kernel.org/admin-guide/device-mapper/verity.html) and [systemd-stub](https://www.freedesktop.org/software/systemd/man/latest/systemd-stub.html)
+- [tpm2_checkquote](https://tpm2-tools.readthedocs.io/en/latest/man/tpm2_checkquote.1/) and [gVisor](https://gvisor.dev/docs/)
+- [NetworkManager settings](https://networkmanager.dev/docs/api/latest/nm-settings-nmcli.html) and [BlueZ configuration](https://github.com/bluez/bluez/blob/master/src/main.conf)

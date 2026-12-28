@@ -1,42 +1,64 @@
-# Tungral
+```text
+████████╗██╗   ██╗███╗   ██╗ ██████╗ ██████╗  █████╗ ██╗
+╚══██╔══╝██║   ██║████╗  ██║██╔════╝ ██╔══██╗██╔══██╗██║
+   ██║   ██║   ██║██╔██╗ ██║██║  ███╗██████╔╝███████║██║
+   ██║   ██║   ██║██║╚██╗██║██║   ██║██╔══██╗██╔══██║██║
+   ██║   ╚██████╔╝██║ ╚████║╚██████╔╝██║  ██║██║  ██║███████╗
+   ╚═╝    ╚═════╝ ╚═╝  ╚═══╝ ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
+```
 
-Tungral łączy lokalny audyt Linuksa, uruchamianie pojedynczych programów w izolacji i kontrolę konfiguracji stacji roboczej. Działa na Linux x86_64. Kod jest na etapie pierwszej wersji rozwojowej. Przed zmianami rozruchu, reguł sieciowych lub USB przetestuj je na kopii systemu.
+**Functional Paranoia Engine — Linux x86_64**
 
-## Pierwsze uruchomienie
+[![License MIT](https://img.shields.io/badge/license-MIT-16836b)](LICENSE)
+[![Build verified locally](https://img.shields.io/badge/build-verified%20locally-267149)](CONTRIBUTING.md)
 
-Do kompilacji potrzebujesz Rust 1.88 lub nowszego, Cargo i linkera C. Na Debianie 13 zainstaluj też pakiet `build-essential`. Poniższe polecenia wykonaj jako zwykły użytkownik.
+Tungral audits a Linux workstation, runs individual programs in isolation and helps administrators deploy selected controls. Start with a read-only audit. Test boot, USB and network changes on a separate installation with a local console and recovery media.
+
+## First run
+
+Build as an ordinary user with Rust 1.88 or later, Cargo and a C linker. On Debian 13, install `build-essential`.
 
 ```sh
 cargo build --locked --release --workspace
+target/release/tungral banner
 target/release/tungral status
 target/release/tungral audit
 target/release/tungral apply --profile balanced
 ```
 
-Audyt zwraca JSON. Każda kontrola zawiera stan oczekiwany, odczytany i wynik porównania. Wartość `null` oznacza brak pomiaru. Opcja `--strict` zwraca kod błędu, gdy choć jednej kontroli nie udało się potwierdzić. Polecenie `apply` bez `--commit` pokazuje plan.
+The JSON audit lists each expected value, observation and result. A missing measurement appears as `null`. With `--strict` the command fails if any scored control lacks confirmation. The [score](docs/opsec-score.md) covers kernel and boot settings. Check the TPM, network and monitoring fields separately.
 
-## Profile
+## Choose a profile
 
-| Profil | Izolacja | RAM / zadania | Bezczynność BT | Próg WIDS w 10 s |
-| --- | --- | --- | --- | --- |
-| `balanced` | Bubblewrap, Landlock ABI 6, seccomp | 2048 MiB / 128 | 60 s | 10 |
+| Profile | Isolation | RAM / tasks | Bluetooth idle | WIDS threshold in 10 s |
+| --- | --- | ---: | ---: | ---: |
+| `balanced` (default) | Bubblewrap, Landlock ABI 6, seccomp | 2048 MiB / 128 | 60 s | 10 |
 | `developer` | gVisor | 4096 MiB / 256 | 60 s | 10 |
 | `tinfoil-max` | gVisor | 1024 MiB / 64 | 20 s | 4 |
 
-Domyślny profil to `balanced`. Profile dotyczą programów uruchomionych przez Tungral i progów opcjonalnych monitorów. Instalacja nie zmienia połączeń Wi-Fi, sparowanych urządzeń ani ustawień rozruchu. Wymuszenie WPA3 dla wybranego połączenia, filtracja ruchu i nasłuch WIDS wymagają osobnego wdrożenia.
-
 ```sh
-target/release/tungral sandbox run --profile balanced -- /usr/bin/echo gotowe
+target/release/tungral sandbox run --profile balanced -- /usr/bin/echo ready
 target/release/tungral sandbox run --project ./docs -- /usr/bin/ls /work
 target/release/tungral grid setup
 ```
 
-Oba warianty izolacji działają bez zewnętrznej sieci. Natywny wariant ma małą listę wywołań systemowych dla pojedynczego procesu. Przy braku wymaganych mechanizmów uruchomienie kończy się błędem. Wariant gVisor wymaga `runsc` i obsługi cgroup przez środowisko wykonawcze. Szczegóły instalacji, weryfikacji i wycofania zmian zawiera [przewodnik wdrożenia](docs/hardening-guide.md).
+Both backends isolate applications from external networks. The native backend supports a small set of system calls for a single process. gVisor requires `runsc` and a working cgroup setup. Launch fails if the requested backend cannot enforce isolation.
 
-## Dokumentacja
+## What changes the host
 
-- [Spis plików](docs/files.md) i [architektura wraz z D-Bus](docs/architecture.md)
-- [Model zagrożeń](docs/threat-model.md) oraz [zgłaszanie podatności](SECURITY.md)
-- [Metoda pomiaru](docs/opsec-score.md) i [porównanie systemów](docs/comparison.md)
-- [Kontrole lokalne](CONTRIBUTING.md) i [procedura wydania](docs/release.md)
-- [Historia zmian](CHANGELOG.md) i [licencja](LICENSE)
+- `apply --profile NAME` previews the selection. Adding `--commit` saves the default for new launches and monitor thresholds. Add `--sysctl` to include reversible, system-wide runtime settings. The two reboot-only restrictions require a separate flag. `--prepare-uki` builds a local signed image. Boot entries stay unchanged.
+- **Wi-Fi scope is one saved NetworkManager profile.** `tungral wifi --uuid UUID --commit` requests SAE and required PMF, then checks the saved settings. Other profiles and the current association remain outside that check. Reconnect and verify negotiated security. WPA3 is not enforced globally.
+- `sudo tungral firewall` validates the nftables policy. `--commit` loads it and can interrupt remote access. WIDS is an optional passive service that requires a configured monitor interface.
+- `tungral panic` and `tungral panic --wipe` request a logind lock and ask this user's active Grid prompts to clear their locked passphrase buffers. `--lock-only` skips Grid. Check the reported acknowledgments. Other applications, disk keys and physical RAM are outside its scope.
+- `tungral grid decoy on|off|status` controls an experimental, visible synthetic workload. It is off by default, independent of user input and limited to 15 minutes. It provides no guarantee against timing analysis.
+- `sudo tungral recovery --reason "restore local defaults"` restores `balanced` and attempts to undo the last runtime deployment. `bypass --reason` resets only the profile. Both log the reason and preserve login, lockdown and TPM checks.
+
+Read the [hardening and recovery guide](docs/hardening-guide.md) before installation. It covers prerequisites, failure states, signed boot, hardware attestation and separate `swtpm` tests.
+
+## Documentation
+
+- [Repository map](docs/files.md) and [architecture and D-Bus](docs/architecture.md)
+- [Threat model](docs/threat-model.md) and [private security reports](SECURITY.md)
+- [Score calculation](docs/opsec-score.md) and [system comparison](docs/comparison.md)
+- [Local checks](CONTRIBUTING.md) and [release procedure](docs/release.md)
+- [Change history](CHANGELOG.md) and [MIT license](LICENSE)

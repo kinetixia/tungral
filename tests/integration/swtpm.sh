@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Wyłącznie test. Każde polecenie TPM trafia do osobnego emulatora.
+# For testing only. Send every TPM command to a dedicated emulator.
 set -euo pipefail
-bin=$(realpath "${1:?podaj ścieżkę do tungral}")
+bin=$(realpath "${1:?specify the path to tungral}")
 work=$(mktemp -d)
 export GNUPGHOME=$work/gnupg
 export TPM2TOOLS_TCTI="swtpm:path=$work/test.sock"
@@ -29,10 +29,10 @@ gpg --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Test 
 gpg --export > trusted.gpg
 sha256sum ak.pem pcr.bin > manifest
 gpg --batch --detach-sign manifest
-"$bin" attest --trust "$work"
+"$bin" attest --swtpm "$work/test.sock" --trust "$work" | grep -qw simulated
 reject() {
-    if "$bin" attest --trust "$work" > /dev/null 2>&1; then
-        echo 'Błędna akceptacja atestacji' >&2
+    if "$bin" attest --swtpm "$work/test.sock" --trust "$work" > /dev/null 2>&1; then
+        echo 'Unexpected attestation success' >&2
         exit 1
     fi
 }
@@ -42,7 +42,7 @@ sha256sum ak.pem pcr.bin > manifest
 printf '\n' >> ak.pem
 reject
 tpm2_readpublic -Q -c 0x81010002 -f pem -o ak.pem
-"$bin" attest --trust "$work"
+"$bin" attest --swtpm "$work/test.sock" --trust "$work"
 tpm2_pcrextend "11:sha256=$(printf test | sha256sum | cut -d' ' -f1)"
 reject
-echo 'swtpm OK (tylko test)'
+echo 'swtpm OK (test only)'

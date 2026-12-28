@@ -1,11 +1,11 @@
-# Praca nad kodem
+# Contributing
 
-Zmianę zabezpieczenia opisz w modelu zagrożeń. Dodaj przypadek pozytywny, odmowę i zachowanie bez sprzętu. Kod Rust korzysta z bezpiecznych interfejsów bibliotek. Sprawdź zmianę wersji i sum w obu plikach Cargo.lock.
+Explain changes to security controls in the threat model. Cover success, refusal and missing hardware in tests. Use safe Rust interfaces. Review dependency versions and checksums in both lockfiles.
 
-## Lokalne kontrole
+## Local checks
 
 ```sh
-cargo fmt --all --check
+cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo build --locked --workspace
@@ -20,9 +20,9 @@ tests/integration/firewall.sh
 tests/integration/swtpm.sh target/debug/tungral
 ```
 
-Testy wymagają odpowiednio python3-pexpect, dbus, libglib2.0-bin, GTK4 z PyGObject, Xvfb, xauth, nftables, unshare, swtpm, tpm2-tools, GnuPG oraz gpgv. Test zapory tworzy własną przestrzeń nazw. Test TPM tworzy nowy emulator i jednorazowe klucze.
+Integration dependencies include Python 3.11+, pexpect, D-Bus, libglib2.0-bin, GTK4 with PyGObject, Xvfb, xauth, nftables, unshare, swtpm, tpm2-tools, GnuPG and gpgv. Grid requires a pseudo-terminal, Unix sockets and permission to lock one page of memory. The firewall test creates a private network namespace. The TPM test provisions a disposable emulator and temporary signing keys.
 
-Na maszynie z aktualnym jądrem, sesją użytkownika systemd i obsługą izolacji wykonaj także poniższe kontrole. Wskaż lokalne pliki jądra i initrd. Skrypt UKI wykorzystuje tymczasowy certyfikat i pliki testowe.
+Use a test system with a current kernel, a systemd user session and the required isolation facilities for the following checks. Supply local kernel and initrd paths. The UKI test creates a temporary certificate and test images.
 
 ```sh
 tests/integration/boot.sh "$KERNEL" "$INITRD"
@@ -34,7 +34,7 @@ cargo test --locked -p tungral-sandbox runsc_smoke -- --ignored
 
 ## Fuzzing
 
-Użyj narzędzia cargo-fuzz i Rust nightly. Korpus roboczy przechowuj poza drzewem źródłowym.
+Use cargo-fuzz with nightly Rust and a working corpus outside the source tree.
 
 ```sh
 work=$(mktemp -d)
@@ -45,4 +45,4 @@ cargo +nightly fuzz run --fuzz-dir tests/fuzz policy "$work/policy" -- -max_tota
 cargo +nightly fuzz run --fuzz-dir tests/fuzz observations "$work/observations" -- -max_total_time=60
 ```
 
-Pierwszy cel parsuje TOML i kompiluje filtr seccomp. Landlock i seccomp otrzymują typowane wartości z jednego profilu, bez dodatkowego języka reguł. Drugi cel przetwarza wzorzec WIDS, pola ramek oraz obserwacje modemu. Nie zapisuj prawdziwych danych ruchu w korpusie. Zminimalizowany przypadek awarii dodaj jako test regresji.
+The policy target parses TOML and compiles seccomp filters. Landlock and seccomp share typed profile data. The observations target processes WIDS baselines, frame fields and modem observations. Use synthetic traffic. Turn minimized failures into regression tests.

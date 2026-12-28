@@ -1,13 +1,13 @@
-# Zakres ochrony
+# Scope of protection
 
-| System | Główny mechanizm | Znaczenie wyniku 0–100 |
+| System | Main mechanism | Interpretation of a score out of 100 |
 | --- | --- | --- |
-| Tungral | Lokalne profile procesów, pomiary rozruchu, kontrola stanu hosta | Wynik konkretnej instalacji zwraca `tungral audit`. |
-| Tails | Sesja live, ograniczanie trwałości danych, Tor | Brak pomiaru na porównywalnym sprzęcie. Kryteria nie mierzą anonimowości. |
-| Tinfoil Hat Linux | Historyczny system do pracy offline z GPG | Wzorzec wymaga współczesnych mechanizmów jądra. Brak porównywalnego pomiaru. |
-| Tinfoil.sh | Atestacja poufnego środowiska obliczeniowego | Inna granica zaufania. Testy stacji roboczej nie mierzą poufności maszyny gościa. |
-| macOS | Secure Boot, SIP, Gatekeeper, podpisy aplikacji i sandbox | Brak interfejsów Linuksa wymaganych przez audyt. Wynik nieporównywalny. |
+| Tungral | Local process isolation, boot measurements and host configuration checks | Run `tungral audit` on each installation. |
+| Tails | Live session, limited persistence and Tor | No comparable hardware measurement. The score does not measure anonymity. |
+| Tinfoil Hat Linux | Historical offline GPG environment | The baseline assumes modern kernel features. No comparable measurement is available. |
+| Tinfoil.sh | Confidential computing attestation | This uses a different trust boundary. Workstation checks cannot establish guest confidentiality. |
+| macOS | Secure Boot, SIP, Gatekeeper, signed applications and sandboxing | The audit depends on Linux interfaces, so the scores are incomparable. |
 
-Do porównania dwóch instalacji Linuksa odnotuj obraz, kernel, sprzęt, poziom uprawnień i wersję narzędzia. Dołącz oba raporty wraz z liczbą nieznanych kontroli. Bez tych pomiarów nie ma podstaw do rankingu.
+When comparing Linux installations, record the image, kernel, hardware, privileges and tool version. Include both reports and count unknown controls. A ranking requires comparable measurements.
 
-Dokumentacja projektów obejmuje [Tails](https://tails.net/about/), [Tinfoil](https://docs.tinfoil.sh/) oraz [Apple Platform Security](https://support.apple.com/guide/security/welcome/web).
+See [Tails](https://tails.net/about/), [Tinfoil](https://docs.tinfoil.sh/) and [Apple Platform Security](https://support.apple.com/guide/security/welcome/web).

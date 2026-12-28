@@ -1,8 +1,12 @@
-# Historia zmian
+# Changelog
 
-## W przygotowaniu
+## Unreleased
 
-- Dodano audyt jądra i rozruchu, profile TOML, interfejs CLI, panel GTK4 i monitor D-Bus.
-- Dodano izolację procesów, reguły sieciowe, analizę zdarzeń radiowych i liczniki BPF LSM.
-- Dodano losową siatkę wprowadzania hasła GPG i blokadę sesji przez logind.
-- Dodano narzędzia UKI, dm-verity, weryfikację pomiarów TPM oraz testy lokalne.
+- Added Linux boot and kernel audits, three embedded profiles, the CLI, GTK4 panel and read-only D-Bus monitor.
+- Added per-process isolation, network policies, passive radio checks and BPF LSM activity counters.
+- Added signed UKI and dm-verity tooling, local TPM quote verification and integration tests.
+- Locked Grid passphrase memory, excluded it from core dumps and added acknowledged clearing to `panic`. The previous behavior is available with `--lock-only`.
+- Added an optional, resource-limited synthetic workload with status and energy reporting.
+- Added audited profile recovery, reversible sysctl deployment and separate confirmation for reboot-only settings.
+- Distinguished hardware measurements from explicit simulator tests, exposed WIDS freshness and added NetworkManager profile readback.
+- Published English documentation, interface text and a terminal banner.

@@ -35,7 +35,7 @@ pub fn radio(kind: &str, on: bool) -> Result<()> {
         "nfc" | "uwb" => execute(
             Command::new("/usr/sbin/rfkill").args([if on { "unblock" } else { "block" }, kind]),
         ),
-        _ => anyhow::bail!("Nieznane radio"),
+        _ => anyhow::bail!("Unknown radio"),
     }
 }
 
@@ -45,6 +45,23 @@ fn recent(path: &str, ttl: u64) -> Option<Value> {
         return None;
     }
     serde_json::from_str(&read(path)?).ok()
+}
+
+fn attestation(device: Option<&str>, record: Option<&Value>) -> &'static str {
+    match (device, record) {
+        (Some(path), Some(r)) if r["device"] == path && r["state"] == "valid" => "valid",
+        (Some(path), Some(r)) if r["device"] == path && r["state"] == "failed" => "failed",
+        _ => "unavailable",
+    }
+}
+
+fn wids_state(configured: bool, running: bool, fresh: bool) -> &'static str {
+    match (configured, running, fresh) {
+        (false, _, _) => "unconfigured",
+        (true, false, _) => "inactive",
+        (true, true, false) => "no_recent_frames",
+        (true, true, true) => "monitoring",
+    }
 }
 
 pub fn status() -> Result<Value> {
@@ -66,8 +83,46 @@ pub fn status() -> Result<Value> {
     }
     report["radios"] = Value::Object(radios);
     report["wg0"] = json!(Path::new("/sys/class/net/wg0").exists());
-    report["wids"] = json!(recent("/run/tungral-wids/status.json", 30));
+    let wids = recent("/run/tungral-wids/status.json", 30);
+    let running = Path::new("/run/tungral-wids").is_dir();
+    report["wids_status"] = json!(wids_state(
+        Path::new("/etc/tungral/wids.json").is_file(),
+        running,
+        wids.is_some()
+    ));
+    report["wids"] = json!(wids);
     report["lsm"] = json!(recent("/run/tungral-lsm/status.json", 15));
-    report["attestation"] = json!(recent("/run/tungral-attest/status.json", 3900));
+    let state = attestation(
+        tungral_kernel::tpm_device(),
+        recent("/run/tungral-attest/status.json", 3900).as_ref(),
+    );
+    report["attestation_status"] = json!(state);
+    report["attestation"] = match state {
+        "valid" => json!(true),
+        "failed" => json!(false),
+        _ => Value::Null,
+    };
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hardware_cache_is_bound_to_device() {
+        let r = json!({"device":"/dev/tpmrm0","state":"valid"});
+        let sim = json!({"device":"/dev/tpmrm0","state":"simulated"});
+        assert_eq!(attestation(Some("/dev/tpmrm0"), Some(&r)), "valid");
+        assert_eq!(attestation(None, Some(&r)), "unavailable");
+        assert_eq!(attestation(Some("/dev/tpm0"), Some(&r)), "unavailable");
+        assert_eq!(attestation(Some("/dev/tpmrm0"), Some(&sim)), "unavailable");
+        assert_eq!(attestation(Some("/dev/tpm0"), None), "unavailable");
+    }
+    #[test]
+    fn monitor_states() {
+        assert_eq!(wids_state(false, false, false), "unconfigured");
+        assert_eq!(wids_state(true, false, false), "inactive");
+        assert_eq!(wids_state(true, true, false), "no_recent_frames");
+        assert_eq!(wids_state(true, true, true), "monitoring");
+    }
 }

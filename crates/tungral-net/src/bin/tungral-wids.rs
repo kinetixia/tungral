@@ -19,12 +19,13 @@ fn main() -> Result<()> {
     loop {
         line.clear();
         let n = input.by_ref().take(4097).read_line(&mut line)?;
-        ensure!(
-            n > 0 && n <= 4096,
-            "Koniec lub błędny format strumienia WIDS"
-        );
+        ensure!(n > 0 && n <= 4096, "End of WIDS stream or invalid input");
         let before = d.alerts;
+        let frames = d.frames;
         d.observe(&cfg, &line, start.elapsed(), threshold);
+        if d.frames == frames {
+            continue;
+        }
         if published.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(2))
             || (d.alerts != before
                 && (before == 0

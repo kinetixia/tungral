@@ -9,7 +9,7 @@ struct {
     __type(value, __u64);
 } counts SEC(".maps");
 
-// Loader sprawdza liczbę argumentów w BTF. Zachowujemy wynik poprzedniego programu.
+// The loader checks the BTF argument count. Preserve the previous program's result.
 static __always_inline int record(__u32 key, int prior)
 {
     __u64 *count = bpf_map_lookup_elem(&counts, &key);

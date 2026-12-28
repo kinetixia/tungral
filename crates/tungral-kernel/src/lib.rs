@@ -3,12 +3,8 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{ErrorKind, Write},
-    os::unix::fs::PermissionsExt,
-    path::Path,
-};
+use std::{fs, io::ErrorKind, path::Path};
+pub mod deployment;
 
 const ACTIVE: &str = "/etc/tungral/active";
 pub const SYSCTL: &str = include_str!("../../../configs/sysctl/99-tungral.conf");
@@ -34,23 +30,23 @@ pub struct Profile {
 }
 
 pub fn parse(input: &str) -> Result<Profile> {
-    ensure!(input.len() <= 4096, "Za duży profil");
+    ensure!(input.len() <= 4096, "Profile too large");
     let p: Profile = toml::from_str(input)?;
     ensure!(
         matches!(p.name.as_str(), "balanced" | "developer" | "tinfoil-max"),
-        "Nieznana nazwa"
+        "Unknown profile name"
     );
     ensure!(
         (128..=8192).contains(&p.memory_mib) && (1..=512).contains(&p.tasks),
-        "Błędny limit cgroup"
+        "Invalid cgroup limit"
     );
     ensure!(
         (5..=600).contains(&p.bluetooth_idle_s) && (2..=100).contains(&p.deauth_per_10s),
-        "Błędny próg"
+        "Invalid threshold"
     );
     ensure!(
         p.tcp_connect.len() <= 16 && !p.tcp_connect.contains(&0),
-        "Błędna lista portów"
+        "Invalid port list"
     );
     Ok(p)
 }
@@ -60,10 +56,10 @@ pub fn profile(name: &str) -> Result<Profile> {
         "balanced" => include_str!("../../../profiles/balanced.toml"),
         "developer" => include_str!("../../../profiles/developer.toml"),
         "tinfoil-max" => include_str!("../../../profiles/tinfoil-max.toml"),
-        _ => bail!("Nieznany profil"),
+        _ => bail!("Unknown profile"),
     };
     let p = parse(source)?;
-    ensure!(p.name == name, "Niezgodna nazwa profilu");
+    ensure!(p.name == name, "Profile name mismatch");
     Ok(p)
 }
 
@@ -76,20 +72,6 @@ pub fn selected(name: Option<&str>) -> Result<Profile> {
         Err(e) if e.kind() == ErrorKind::NotFound => profile("balanced"),
         Err(e) => Err(e.into()),
     }
-}
-
-pub fn activate(name: &str) -> Result<()> {
-    let next = profile(name)?;
-    let dir = Path::new(ACTIVE).parent().unwrap();
-    fs::create_dir_all(dir)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(tmp, "{}", next.name)?;
-    tmp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o644))?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(ACTIVE)?;
-    fs::File::open(dir)?.sync_all()?;
-    Ok(())
 }
 
 pub fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -138,10 +120,17 @@ pub fn score(checks: &[Check]) -> usize {
         .unwrap_or_default()
 }
 
+pub fn tpm_device() -> Option<&'static str> {
+    use std::os::unix::fs::FileTypeExt;
+    ["/dev/tpmrm0", "/dev/tpm0"]
+        .into_iter()
+        .find(|p| fs::metadata(p).is_ok_and(|m| m.file_type().is_char_device()))
+}
+
 pub fn audit() -> Result<Value> {
     let mut checks = vec![];
     for line in SYSCTL.lines() {
-        let (key, value) = line.split_once('=').context("Błędny sysctl")?;
+        let (key, value) = line.split_once('=').context("Invalid sysctl")?;
         let key = key.trim();
         let actual = read(format!("/proc/sys/{}", key.replace('.', "/")));
         checks.push(check(key, value.trim(), actual));
@@ -181,7 +170,7 @@ pub fn audit() -> Result<Value> {
     checks.push(check("secure-boot", "1", secure));
     Ok(
         json!({"schema":1,"profile": selected(None)?, "checks":checks,"score":score(&checks),
-    "tpm_device": Path::new("/dev/tpmrm0").try_exists().ok()}),
+    "tpm_device": tpm_device().is_some()}),
     )
 }
 

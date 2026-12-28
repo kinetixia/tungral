@@ -47,7 +47,7 @@ int main(int argc, char **argv)
         arguments(btf, "bpf_lsm_ptrace_access_check") != 2 ||
         arguments(btf, "bpf_lsm_sb_mount") != 5 ||
         arguments(btf, "bpf_lsm_kernel_read_file") != 3) {
-        fputs("Nieobsługiwane BTF lub brak BPF LSM\n", stderr);
+        fputs("Unsupported BTF or missing BPF LSM\n", stderr);
         return EXIT_FAILURE;
     }
     btf__free(btf);
@@ -59,7 +59,7 @@ int main(int argc, char **argv)
         if (prog != skip && !bpf_program__attach_lsm(prog))
             return EXIT_FAILURE;
     }
-    // Linki wygasają z deskryptorami procesu, bez przypinania w bpffs.
+    // Links expire with the process descriptors. Nothing is pinned in bpffs.
     int fd = bpf_object__find_map_fd_by_name(obj, "counts");
     while (fd >= 0 && !publish(fd))
         sleep(5);

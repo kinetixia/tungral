@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kontrole CLI działające bez uprawnień administratora."""
+"""CLI checks that require no administrator privileges."""
 import json
 from pathlib import Path
 import subprocess
@@ -33,4 +33,12 @@ invoke("wifi", "--uuid", "not-a-uuid", "--commit", ok=False)
 invoke("radio", "other", "on", ok=False)
 invoke("sandbox", "run", "--profile", "invalid", "--", "/usr/bin/true", ok=False)
 invoke("attest", "--trust", "/nonexistent", ok=False)
+assert state["attestation_status"] in {"valid", "failed", "unavailable"}
+assert (state["attestation"] is True) == (state["attestation_status"] == "valid")
+assert state["wids_status"] in {"unconfigured", "inactive", "no_recent_frames", "monitoring"}
+banner = invoke("banner")
+assert (ROOT / "README.md").read_text().startswith("`" * 3 + "text\n" + banner + "`" * 3)
+assert max(map(len, banner.splitlines())) <= 80
+invoke("attest", "--swtpm", "relative.sock", "--trust", "/tmp", ok=False)
+invoke("grid", "decoy", "invalid", ok=False)
 print("CLI OK")

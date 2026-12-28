@@ -1,42 +1,50 @@
-# Przepływ danych i decyzji
+# Data flow and decisions
 
 ```text
-UEFI → podpisany UKI → initrd → dm-verity → system plików
-           ↓ pomiary TPM                   ↓ /proc, /sys
-       tpm2_quote → tpm2_checkquote       audyt w Rust
+UEFI → signed UKI → initrd → dm-verity → root filesystem
+           ↓ TPM measurements                ↓ /proc, /sys
+       tpm2_quote → tpm2_checkquote        kernel audit
              ↓                                ↓
-         wynik w /run ───────────────────→ tungrald ← liczniki LSM
+         status in /run ─────────────────→ tungrald ← BPF LSM counters
                                               ↑
     dumpcap → tshark → tungral-wids → status.json
                                               ↓
-                         D-Bus → panel GTK4 i lokalni klienci
+                         D-Bus → GTK4 panel and local clients
 
-    CLI → profil → systemd-run → Bubblewrap → Landlock → seccomp → exec
-                               ↘ runsc → proces w gVisor
+    CLI → profile → systemd-run → Bubblewrap → Landlock → seccomp → exec
+                               ↘ runsc → sandboxed gVisor process
 ```
 
-Klient odczytuje stan lokalnie. Panel preferuje systemową usługę D-Bus, a w razie braku magistrali uruchamia `tungral status --json`. Polecenia zmieniające stan wykonuje użytkownik ze swoimi uprawnieniami. Demon udostępnia wyłącznie odczyt. Każdy lokalny użytkownik może poznać podsumowanie, w tym dostępność radia i rodzaj ostatniej anomalii.
+The CLI reads local state. The panel first tries the system bus, then `tungral status --json` if the bus call fails. It queries the optional workload separately through the user's service manager. Changes run with the caller's permissions. The system daemon exposes read-only methods. Any local user can see the summary, including radio availability and the latest anomaly type.
 
-## Interfejs D-Bus
+## D-Bus
 
-Nazwa i interfejs to `io.github.kinetixia.Tungral1`. Obiekt znajduje się pod `/io/github/kinetixia/Tungral1`. Metody zwracają ciągi JSON.
+The name and interface are `io.github.kinetixia.Tungral1`. The object path is `/io/github/kinetixia/Tungral1`. Methods return JSON strings.
 
-| Wywołanie | Znaczenie |
+| Call | Result |
 | --- | --- |
-| `Status() → s` | Ostatni pomiar wersji 1 lub pole `error`. Odświeżanie co trzy sekundy. |
-| `Profile(s) → s` | Rozwinięty profil wbudowany. Nieznana nazwa zwraca InvalidArgs. |
-| sygnał `Changed()` | Zmienił się pomiar. Pobierz ponownie Status. |
+| `Status() → s` | Latest schema 1 measurement or an `error` field. Refreshed every three seconds. |
+| `Profile(s) → s` | Expanded embedded profile. Unknown names return InvalidArgs. |
+| `Changed()` signal | A measurement changed. Read Status again. |
 
 ```sh
 busctl call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 io.github.kinetixia.Tungral1 Profile s balanced
 ```
 
-Stunttux może zapisać Status przed wdrożeniem na kopii systemu, a po restarcie porównać kontrole i wykonać `tungral attest`. Backtrack korzysta z dziennika `/var/lib/tungral/changes.jsonl`. Klienci bugrook, fpsfit, getaway, looplynx, npcbit i playermind mogą użyć `sandbox run --project KATALOG -- PROGRAM`. To lokalny kontrakt integracji. Projekt nie instaluje rozszerzeń w tych aplikacjach.
+Stunttux can save Status on a staging system before deployment, compare results after reboot and run `tungral attest`. Backtrack records single-rule changes in `/var/lib/tungral/changes.jsonl`. Clients such as bugrook, fpsfit, getaway, looplynx, npcbit and playermind can call `sandbox run --project DIR -- PROGRAM`. Integrations use local commands without application extensions.
 
-## Granice procesów
+## Process boundaries
 
-- Katalog projektu jest udostępniony w całości do odczytu pod `/work`. Wybierz kopię bez sekretów. Widoczne jest też `/usr`. Proces może wypisywać dane na odziedziczone stdout i stderr. Unikaj przekazywania wrażliwych deskryptorów jako standardowych strumieni.
-- Bubblewrap tworzy przestrzenie użytkownika, montowań, PID, IPC, UTS i sieci. Prywatne `/tmp` jest zapisywalne. Landlock wymaga pełnej obsługi ABI 6, ogranicza TCP, sygnały i abstrakcyjne gniazda Unix. UDP i tworzenie gniazd Unix odrzuca seccomp. Filtr blokuje też tworzenie procesów, mount, ptrace, bpf, userfaultfd, io_uring i zmianę przestrzeni nazw. To ogranicza zgodność z przeglądarkami i programami wielowątkowymi.
-- gVisor używa oddzielnego pakietu OCI z systemem plików tylko do odczytu, prywatnym tmpfs, UID 65534 i wyłączoną siecią. Wymaga działającego runtime i dostępu do obsługi cgroup. Brak automatycznego przejścia na słabszy profil.
-- W obu przypadkach systemd ustawia limity pamięci, swapu i liczby zadań. Procesy uruchomione poza Tungralem pozostają poza tymi regułami.
-- BPF LSM liczy wywołania sześciu hooków i przekazuje poprzedni wynik decyzji. Loader sprawdza liczbę argumentów w BTF. Oddzielna usługa weryfikuje zawartość plików względem podpisanego wykazu. Pomiary WIDS wygasają po 30 s, LSM po 15 s, atestacja po 65 min.
+- A project appears in full at `/work`, read-only. Choose a copy free of secrets. Programs can read `/usr` and use inherited standard streams. Keep those streams away from sensitive descriptors.
+- Bubblewrap creates user, mount, PID, IPC, UTS and network namespaces. The private `/tmp` is writable. Landlock ABI 6 restricts filesystem access, TCP ports, signals and abstract Unix sockets. Seccomp denies UDP and Unix socket creation, process creation, mount, ptrace, bpf, userfaultfd, io_uring and namespace changes. Browsers and multithreaded programs may fail.
+- gVisor uses a separate OCI bundle, read-only root, private tmpfs, UID 65534 and disabled networking. A runtime or cgroup failure aborts launch. Neither backend silently falls back.
+- Both launch paths request memory, swap and task limits from systemd. These limits apply only to the launched unit. Kernel controls explicitly applied through `--sysctl` affect the system.
+- BPF LSM counts six hooks and preserves the previous decision. The loader checks argument counts against kernel BTF. A separate service verifies files against a signed inventory. WIDS observations expire after 30 seconds, LSM after 15 seconds and the last TPM result after 65 minutes.
+
+## Privileged state and recovery
+
+The CLI embeds profile TOML and the sysctl allowlist at compile time. Profile selection replaces `/etc/tungral/active` atomically. Administrative operations serialize on `/var/lib/tungral/audit.jsonl`. Each begin and outcome record includes an operation ID, boot ID, Unix timestamp, user identifiers where available, reason, profiles and proposed changes. Runtime writes use a boot-specific snapshot in `last-sysctl.json` in the same directory. Check for an incomplete operation after a power failure. Separate files and kernel writes cannot form one atomic transaction.
+
+## Grid and session lock
+
+Grid stores two entries in a dedicated locked mapping excluded from core dumps. A private Unix socket under `$XDG_RUNTIME_DIR/tungral` accepts cancellation from the same UID. Panic checks the peer UID and PID. A waiting prompt clears the mapping before acknowledging cancellation. No passphrase travels over the socket. Only the GPG process receives the completed passphrase through a pipe. The synthetic workload runs in its own user unit without input from Grid or the daemon.

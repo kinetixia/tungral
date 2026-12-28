@@ -29,7 +29,7 @@ fn snapshot() -> String {
     match tungral_net::status() {
         Ok(report) => report.to_string(),
         Err(e) => {
-            eprintln!("Błąd pomiaru: {e}");
+            eprintln!("Measurement failed: {e}");
             r#"{"schema":1,"error":"status-unavailable"}"#.into()
         }
     }

@@ -16,7 +16,7 @@ pub struct Baseline {
 
 impl Baseline {
     pub fn parse(data: &str) -> Result<Self> {
-        ensure!(data.len() <= 4096, "Za duża konfiguracja");
+        ensure!(data.len() <= 4096, "Configuration too large");
         let b: Self = serde_json::from_str(data)?;
         let mac = |s: &str| {
             s.len() == 17
@@ -35,7 +35,7 @@ impl Baseline {
                 && b.dhcp.parse::<std::net::Ipv4Addr>().is_ok()
                 && b.akm.parse::<u8>().is_ok()
                 && b.frequency_mhz > 0,
-            "Błędny wzorzec radiowy"
+            "Invalid radio baseline"
         );
         ensure!(
             !b.bssids.is_empty()
@@ -43,7 +43,7 @@ impl Baseline {
                 && b.ssid_hex.len() <= 64
                 && b.ssid_hex.len().is_multiple_of(2)
                 && b.ssid_hex.bytes().all(|v| v.is_ascii_hexdigit()),
-            "Brak poprawnego wzorca sieci"
+            "Missing or invalid network baseline"
         );
         Ok(b)
     }
@@ -59,7 +59,7 @@ pub struct Detector {
 }
 
 impl Detector {
-    // Pola TSV pochodzą z tshark. Nie zapisujemy identyfikatorów ani ramek.
+    // TSV fields come from tshark. Discard identifiers and raw frames.
     pub fn observe(&mut self, base: &Baseline, line: &str, now: Duration, threshold: usize) {
         let cols: Vec<_> = line.trim_end_matches(['\n', '\r']).split('\t').collect();
         let [kind, ssid, bssid, akm, freq, ip, mac, dhcp] = cols.as_slice() else {

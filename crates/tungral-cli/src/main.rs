@@ -1,12 +1,20 @@
 #![forbid(unsafe_code)]
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
-use std::path::PathBuf;
-use tungral_kernel as kernel;
+use std::{
+    io::{self, IsTerminal, Read},
+    path::PathBuf,
+    process::Command,
+};
+use tungral_attest::tpm;
+use tungral_kernel::{
+    self as kernel,
+    deployment::{self, Action as Operation},
+};
 use tungral_net as net;
 
 #[derive(Parser)]
-#[command(version, about = "Lokalna ochrona i diagnostyka Linuksa")]
+#[command(version, about = "Local Linux hardening and diagnostics")]
 struct Cli {
     #[command(subcommand)]
     action: Action,
@@ -14,116 +22,211 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Stan warstw i ostatnie pomiary.
+    /// Print the Tungral wordmark.
+    Banner,
+    /// Inspect local controls and the latest measurements.
     Status {
         #[arg(long)]
         json: bool,
     },
-    /// Raport JSON. --strict zwraca błąd przy niepełnej zgodności.
+    /// Print JSON. Fail on incomplete compliance with --strict.
     Audit {
         #[arg(long)]
         strict: bool,
     },
-    /// Pokaż profil. --commit ustawia domyślną politykę kolejnych uruchomień.
+    /// Preview or select the default profile. Kernel settings are opt-in.
     Apply {
         #[arg(long)]
         profile: String,
+        /// Confirm profile selection and any requested sysctl writes.
         #[arg(long)]
         commit: bool,
+        /// Include reversible, system-wide runtime settings.
+        #[arg(long)]
+        sysctl: bool,
+        /// Include ptrace and BPF restrictions that require a reboot to undo.
+        #[arg(long, requires = "sysctl")]
+        sysctl_irreversible: bool,
+        /// Build a signed image only. No installation or profile changes.
+        #[arg(long,num_args=6,value_names=["KERNEL","INITRD","ROOT_CMDLINE","KEY","CERT","OUTPUT"],conflicts_with_all=["commit","sysctl"])]
+        prepare_uki: Option<Vec<PathBuf>>,
     },
-    /// Sprawdź reguły nftables. --commit aktywuje tabelę.
+    /// Restore balanced and undo the last runtime deployment where possible (admin).
+    Recovery {
+        #[arg(long)]
+        reason: String,
+    },
+    /// Reset only the profile to balanced and log why (admin). Trust checks stay in force.
+    Bypass {
+        #[arg(long)]
+        reason: String,
+    },
+    /// Check nftables rules or load them with --commit.
     Firewall {
         #[arg(long)]
         commit: bool,
         #[arg(long)]
         tunnel: bool,
     },
-    /// Zmień wskazany profil NetworkManager na WPA3 Personal.
+    /// Require SAE and PMF on one saved NetworkManager profile. Reconnect separately.
     Wifi {
         #[arg(long)]
         uuid: String,
         #[arg(long, required = true)]
         commit: bool,
     },
-    /// Oceń pojedynczą obserwację modemu JSON ze stdin.
+    /// Evaluate one JSON modem observation from stdin.
     CellCheck,
-    /// Zmień stan radia przez systemową usługę.
+    /// Change a radio through its system service.
     Radio {
         kind: String,
         #[arg(value_parser=["on","off"])]
         state: String,
     },
-    /// Ostrzegaj o nieznanych połączeniach i wyłącz bezczynny kontroler.
+    /// Report unknown devices and switch off an idle controller.
     BluetoothWatch {
         #[arg(long, default_value = "/etc/tungral/bluetooth.allow")]
         allow: PathBuf,
     },
+    /// Launch an isolated application.
     #[command(subcommand)]
     Sandbox(Sandbox),
-    /// Zleć logind blokadę sesji.
-    Panic,
+    /// Request a session lock and clear this user's pending Grid entries.
+    Panic {
+        /// Explicitly request the default lock and wipe operation.
+        #[arg(long, conflicts_with = "lock_only")]
+        wipe: bool,
+        /// Request only the logind lock.
+        #[arg(long)]
+        lock_only: bool,
+    },
+    /// Enter a passphrase or control the experimental workload.
     #[command(subcommand)]
     Grid(Grid),
-    /// Sprawdź świeży cytat TPM względem podpisanych pomiarów.
+    /// Verify a fresh TPM quote against a signed baseline.
     Attest {
-        #[arg(long, default_value = "/etc/tungral/trust")]
-        trust: PathBuf,
+        /// Baseline directory. Defaults to /etc/tungral/trust on hardware.
+        #[arg(long)]
+        trust: Option<PathBuf>,
+        /// Test only. Supply an absolute socket and a separate test baseline.
+        #[arg(long, requires = "trust")]
+        swtpm: Option<PathBuf>,
+        #[arg(long,hide=true,conflicts_with_all=["trust","swtpm"])]
+        record: bool,
     },
 }
 
 #[derive(Subcommand)]
 enum Sandbox {
+    /// Require the selected backend and resource limits.
     Run(tungral_sandbox::Run),
 }
 #[derive(Subcommand)]
 enum Grid {
-    /// Sprawdź dwukrotny wpis bez zapisu.
+    /// Confirm two entries without saving them.
     Setup,
-    /// Odszyfruj plik do stdout.
+    /// Decrypt a GPG file to stdout.
     Decrypt { file: PathBuf },
+    /// Control a visible, time-limited synthetic workload in the user service manager.
+    Decoy {
+        #[arg(value_parser=["on","off","status"])]
+        action: String,
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(hide = true)]
+    Worker,
+}
+
+fn recover(op: Operation<'_>, reason: &str) -> Result<()> {
+    let issues = deployment::execute(op, reason)?;
+    println!(
+        "Selected balanced. Use normal sign-in to unlock. Boot policy and TPM checks are unchanged."
+    );
+    ensure!(issues.is_empty(), "Partial recovery: {}", issues.join(", "));
+    Ok(())
 }
 
 fn main() -> Result<()> {
     match Cli::parse().action {
+        Action::Banner => {
+            let banner = include_str!("banner.txt");
+            if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+                print!("\x1b[96m{banner}\x1b[0m");
+            } else {
+                print!("{banner}");
+            }
+        }
         Action::Status { json } => {
             let r = net::status()?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             } else {
                 println!("TUNGRAL   {}   {}/100", r["profile"]["name"], r["score"]);
-                for k in ["radios", "wg0", "tpm_device", "attestation", "wids", "lsm"] {
-                    println!("{k:<14} {}", r[k]);
+                for k in [
+                    "radios",
+                    "wg0",
+                    "tpm_device",
+                    "attestation_status",
+                    "wids_status",
+                    "wids",
+                    "lsm",
+                ] {
+                    println!("{k:<20} {}", r[k]);
                 }
             }
         }
         Action::Audit { strict } => {
             let r = net::status()?;
             println!("{}", serde_json::to_string_pretty(&r)?);
-            ensure!(!strict || r["score"] == 100, "Niepełna zgodność w audycie");
+            ensure!(!strict || r["score"] == 100, "Incomplete audit compliance");
         }
-        Action::Apply { profile, commit } => {
+        Action::Apply {
+            profile,
+            commit,
+            sysctl,
+            sysctl_irreversible,
+            prepare_uki,
+        } => {
             let new = kernel::profile(&profile)?;
+            if let Some(paths) = prepare_uki {
+                net::execute(Command::new("/usr/local/libexec/tungral/build-uki.sh").args(paths))?;
+                println!("Image prepared. Boot entries and the active profile are unchanged.");
+                return Ok(());
+            }
             println!("{}", serde_json::to_string_pretty(&new)?);
-            if commit {
-                let old = kernel::selected(None)?;
-                kernel::activate(&profile)?;
+            if sysctl_irreversible {
+                eprintln!("Warning: ptrace and BPF restrictions require a reboot to undo.");
+            }
+            if sysctl {
                 eprintln!(
-                    "{} → {}. Zmiana dotyczy nowych procesów i progów monitorowania.",
-                    old.name, new.name
+                    "System-wide sysctl changes: {}",
+                    serde_json::to_string_pretty(&deployment::preview(sysctl_irreversible)?)?
+                );
+            }
+            if commit {
+                deployment::execute(
+                    Operation::Apply(&profile, sysctl.then_some(sysctl_irreversible)),
+                    "Explicit apply --commit",
+                )?;
+                eprintln!(
+                    "Selected {} for new launches. Boot parameters are unchanged.",
+                    new.name
                 );
             } else {
-                eprintln!("Podgląd. Użyj --commit, aby ustawić domyślny profil.");
+                eprintln!("Preview only. Use --commit to apply the selected changes.");
             }
         }
+        Action::Recovery { reason } => recover(Operation::Recovery, &reason)?,
+        Action::Bypass { reason } => recover(Operation::Reset, &reason)?,
         Action::Firewall { commit, tunnel } => net::firewall(commit, tunnel)?,
         Action::Wifi { uuid, commit } => {
-            ensure!(commit, "Wymagane --commit");
+            ensure!(commit, "--commit is required");
             net::wifi::harden(&uuid)?;
         }
         Action::CellCheck => {
-            use std::io::Read;
             let mut input = String::new();
-            std::io::stdin().take(1025).read_to_string(&mut input)?;
+            io::stdin().take(1025).read_to_string(&mut input)?;
             println!(
                 "{}",
                 serde_json::to_string(&net::cellular::inspect(&input)?)?
@@ -134,13 +237,60 @@ fn main() -> Result<()> {
             net::bluetooth::watch(&std::fs::read_to_string(allow)?)?
         }
         Action::Sandbox(Sandbox::Run(args)) => tungral_sandbox::run(args)?,
-        Action::Panic => tungral_amnesia::panic::lock()?,
+        Action::Panic { lock_only, .. } => tungral_amnesia::panic::run(lock_only)?,
         Action::Grid(Grid::Setup) => tungral_grid::setup()?,
         Action::Grid(Grid::Decrypt { file }) => tungral_grid::decrypt(&file)?,
-        Action::Attest { trust } => {
-            tungral_attest::tpm::verify(&trust)?;
-            println!("TPM OK. Podpis, wyzwanie i pomiary PCR są zgodne z manifestem.");
+        Action::Grid(Grid::Decoy { action, json }) => {
+            let result = tungral_grid::decoy::control(&action)
+                .context("Workload state unavailable. energy_measured=false")?;
+            if json {
+                println!("{result}");
+            } else {
+                println!(
+                    "Synthetic workload {} energy_measured={} package_energy_uj={}",
+                    result["state"], result["energy_measured"], result["package_energy_uj"]
+                );
+            }
+        }
+        Action::Grid(Grid::Worker) => tungral_grid::decoy::worker()?,
+        Action::Attest {
+            trust,
+            swtpm,
+            record,
+        } => {
+            if let Some(socket) = swtpm {
+                tpm::simulated(&socket, &trust.context("Missing test baseline")?)
+                    .context("simulated: quote verification failed")?;
+                println!("simulated: test quote verified. No hardware status was recorded.");
+            } else {
+                let device = kernel::tpm_device().context("unavailable: no hardware TPM device")?;
+                let result = tpm::hardware(device, &trust.unwrap_or_else(|| tpm::TRUST.into()));
+                if record {
+                    tpm::record(device, result.is_ok())?;
+                }
+                result.context("failed: hardware quote verification failed")?;
+                println!("valid: hardware quote, nonce and PCR baseline verified.");
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn explicit_options() {
+        Cli::try_parse_from(["tungral", "panic", "--wipe"]).unwrap();
+        for args in [
+            vec!["panic", "--wipe", "--lock-only"],
+            vec!["apply", "--profile", "balanced", "--sysctl-irreversible"],
+            vec!["bypass"],
+            vec!["recovery"],
+            vec!["attest", "--swtpm", "/tmp/test.sock"],
+            vec!["attest", "--record", "--trust", "/tmp/test"],
+        ] {
+            assert!(Cli::try_parse_from(std::iter::once("tungral").chain(args)).is_err());
+        }
+    }
 }

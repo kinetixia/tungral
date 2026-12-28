@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-device=${1:?podaj interfejs monitorujący}
+device=${1:?specify a monitor interface}
 [[ $device =~ ^[a-zA-Z0-9._-]{1,15}$ ]]
 /usr/bin/dumpcap -q -i "$device" -s 1500 -w - |
     /usr/bin/setpriv --ambient-caps=-all --inh-caps=-all /usr/bin/tshark -n -l -r - -T fields -E occurrence=f \

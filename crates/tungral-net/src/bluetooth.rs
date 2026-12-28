@@ -19,7 +19,7 @@ pub fn watch(allowed: &str) -> Result<()> {
         let result = Command::new(BLUEZ)
             .args(["--timeout", "5", "devices", "Connected"])
             .output()?;
-        ensure!(result.status.success(), "Błąd odczytu BlueZ");
+        ensure!(result.status.success(), "Cannot read BlueZ state");
         let text = String::from_utf8(result.stdout)?;
         for address in text
             .lines()
@@ -29,7 +29,7 @@ pub fn watch(allowed: &str) -> Result<()> {
                 .lines()
                 .any(|a| a.trim().eq_ignore_ascii_case(address))
             {
-                eprintln!("BlueZ: połączenie spoza listy zaufanych urządzeń");
+                eprintln!("BlueZ connection from an untrusted device");
             }
             last = Instant::now();
         }

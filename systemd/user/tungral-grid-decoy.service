@@ -1,0 +1,19 @@
+[Unit]
+Description=Tungral experimental synthetic cryptographic workload
+
+[Service]
+Type=notify
+TimeoutStartSec=10
+ExecStart=/usr/local/bin/tungral grid worker
+CPUQuota=5%
+MemoryMax=64M
+MemorySwapMax=0
+TasksMax=4
+RuntimeMaxSec=900
+TimeoutStopSec=2
+Nice=15
+NoNewPrivileges=yes
+RuntimeDirectory=tungral-grid-decoy
+RuntimeDirectoryMode=0700
+UMask=0077
+Restart=no

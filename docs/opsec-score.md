@@ -1,19 +1,19 @@
 # OpSec Score
 
-Wynik jest wskaźnikiem zgodności z lokalnym wzorcem jądra i rozruchu. Jedna kontrola ma wagę jednego punktu surowego. Obliczenie to część całkowita z `100 × liczba potwierdzeń / liczba kontroli`. Przy pustej liście wynik to 0. Nieudana próba odczytu pozostaje w mianowniku. Raport JSON przechowuje przyczynę braku punktu jako wartość odczytaną lub `null`.
+The score measures compliance with the local kernel and boot baseline. Every check has equal weight. The calculation rounds `100 × passed / total` down to an integer and returns zero for an empty list. Missing readings stay in the denominator. The JSON report includes the expected value, the observation or `null` and the pass flag.
 
-| Zakres | Liczba | Warunek |
+| Scope | Checks | Pass condition |
 | --- | ---: | --- |
-| sysctl | 9 | Wartość odczytana z /proc/sys odpowiada wzorcowi. |
-| Parametry rozruchu | 13 | Klucz występuje dokładnie raz z oczekiwaną wartością. |
-| Lockdown | 1 | Aktywny tryb confidentiality. |
-| Root | 1 | Bezpośrednie montowanie tylko do odczytu na urządzeniu o UUID CRYPT-VERITY. |
-| LSM | 3 | Landlock, BPF i AppArmor są na aktywnej liście LSM. |
-| DMA | 1 | Widoczne grupy IOMMU. |
-| UEFI | 1 | Zmienna SecureBoot ma wartość 1. |
+| sysctl | 9 | The value under `/proc/sys` equals the baseline. |
+| Boot parameters | 13 | Each key occurs exactly once with the required value. |
+| Lockdown | 1 | The active mode is confidentiality. |
+| Root | 1 | The root filesystem is mounted directly, read-only, on a device with a CRYPT-VERITY UUID prefix. |
+| LSM | 3 | Landlock, BPF and AppArmor appear on the active LSM list. |
+| DMA | 1 | At least one IOMMU group is visible. |
+| UEFI | 1 | SecureBoot has value 1. |
 
-Przy 20 potwierdzeniach na 29 wynik wynosi 68/100. Parametry i UUID są poszlakami konfiguracji. Sprawdź również rzeczywisty stan mitygacji CPU, aktywność dm-verity, zawartość podpisu UKI i działanie izolacji. Obecność LSM nie dowodzi objęcia konkretnej aplikacji regułami.
+For example, 20 passes out of 29 give 68/100. Boot flags and device UUIDs provide configuration evidence. Verify CPU mitigations, the running verity mapping, UKI signature and actual confinement separately. An active LSM may have no rules for a particular program. Exact comparison may flag a stricter setting, such as a higher `vm.mmap_min_addr`, which deployment preserves.
 
-Na wynik wpływają uprawnienia procesu, kontener i dostęp do securityfs. Porównuj odczyty z tej samej wersji i z tymi samymi uprawnieniami. Raport przedstawia osobno radio, interfejs wg0, ostatnią atestację, WIDS oraz liczniki LSM. Brak sprzętu i brak uprawnień nie dają dodatkowych punktów. Wynik nie wyraża prawdopodobieństwa odparcia ataku.
+Privileges, containers and securityfs visibility affect results. Compare runs with the same version and privileges. Radios, `wg0`, attestation, WIDS and LSM counters appear separately and carry no points. A perfect score can coexist with an unavailable TPM. The score cannot estimate the probability of stopping an attack.
 
-[Porównanie systemów](comparison.md) omawia, kiedy porównanie liczbowe jest uzasadnione.
+See [system comparison](comparison.md) for limits on numerical comparisons.

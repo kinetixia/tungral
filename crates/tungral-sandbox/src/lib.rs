@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-compile_error!("Obsługiwany jest Linux x86_64");
+compile_error!("Linux x86_64 is required");
 
 use anyhow::{Context, Result, ensure};
 use landlock::{
@@ -24,7 +24,7 @@ use tungral_kernel::{Backend, Profile, selected};
 pub struct Run {
     #[arg(long)]
     profile: Option<String>,
-    /// Udostępnij katalog tylko do odczytu jako /work.
+    /// Mount a read-only directory at /work.
     #[arg(long)]
     project: Option<PathBuf>,
     #[arg(last=true,required=true,num_args=1..)]
@@ -138,7 +138,7 @@ pub fn filter(tcp: bool) -> Result<BpfProgram> {
 }
 
 pub fn confine(profile: &Profile, cmd: &[String]) -> Result<()> {
-    ensure!(!cmd.is_empty(), "Brak programu");
+    ensure!(!cmd.is_empty(), "Missing program");
     let abi = ABI::V6;
     let fs = AccessFs::from_all(abi);
     let mut rules = Ruleset::default()
@@ -168,7 +168,7 @@ pub fn confine(profile: &Profile, cmd: &[String]) -> Result<()> {
     let status = rules.restrict_self()?;
     ensure!(
         status.ruleset == RulesetStatus::FullyEnforced && status.no_new_privs,
-        "Brak pełnego Landlock ABI 6"
+        "Full Landlock ABI 6 support is required"
     );
     seccompiler::apply_filter(&bpf)?;
     Err(Command::new(&cmd[0]).args(&cmd[1..]).exec().into())
@@ -293,14 +293,14 @@ fn gvisor(p: &Profile, project: Option<&Path>, cmd: &[String], bundle: &Path) ->
 pub fn run(args: Run) -> Result<()> {
     ensure!(
         Path::new("/sys/fs/cgroup/cgroup.controllers").exists(),
-        "Wymagane cgroup v2"
+        "cgroup v2 is required"
     );
     let p = selected(args.profile.as_deref())?;
     let dir = args.project.map(fs::canonicalize).transpose()?;
     if let Some(path) = &dir {
         ensure!(
             path.is_dir() && path.parent().is_some(),
-            "Nieprawidłowy katalog projektu"
+            "Invalid project directory"
         );
     }
     let bundle = tempfile::tempdir()?;
@@ -308,10 +308,11 @@ pub fn run(args: Run) -> Result<()> {
         Backend::Native => native(&p, dir.as_deref(), &args.command)?,
         Backend::Gvisor => gvisor(&p, dir.as_deref(), &args.command, bundle.path())?,
     };
-    let status = command
-        .status()
-        .context("Nie udało się uruchomić izolacji")?;
-    ensure!(status.success(), "Błąd sandboxa lub procesu ({status})");
+    let status = command.status().context("Cannot launch the sandbox")?;
+    ensure!(
+        status.success(),
+        "Sandbox or child process failed ({status})"
+    );
     Ok(())
 }
 
@@ -328,7 +329,7 @@ mod tests {
         assert!(filter(true).unwrap().len() > filter(false).unwrap().len());
     }
     #[test]
-    #[ignore = "Wymaga runsc i przestrzeni użytkownika"]
+    #[ignore = "Requires runsc and user namespaces"]
     fn runsc_smoke() {
         let dir = tempfile::tempdir().unwrap();
         let p = selected(Some("developer")).unwrap();

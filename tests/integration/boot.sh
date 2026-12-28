@@ -7,7 +7,7 @@ truncate -s 4M "$work/root.img"
 scripts/build-verity.sh "$work/root.img" "$work/meta"
 printf 'test' | dd of="$work/root.img" conv=notrunc status=none
 if veritysetup verify --root-hash-file="$work/meta/roothash" "$work/root.img" "$work/meta/root.verity" 2>/dev/null; then
-    echo 'Nie wykryto zmiany danych' >&2
+    echo 'Failed to detect modified data' >&2
     exit 1
 fi
 openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Tungral Test/' \
@@ -16,4 +16,4 @@ scripts/build-uki.sh "${1:?kernel}" "${2:?initrd}" "$work/meta/cmdline-root" "$w
 objcopy --dump-section .cmdline="$work/flags" "$work/test.efi" "$work/copy.efi"
 grep -aFq "$(<"$work/meta/roothash")" "$work/flags"
 grep -aFq lockdown=confidentiality "$work/flags"
-echo 'UKI i dm-verity OK (obraz testowy)'
+echo 'UKI and dm-verity OK (test image)'
