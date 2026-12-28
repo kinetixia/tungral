@@ -1,0 +1,6 @@
+/target/
+/tests/fuzz/target/
+/tests/fuzz/artifacts/
+/tests/fuzz/corpus/
+/ebpf/build/
+__pycache__/

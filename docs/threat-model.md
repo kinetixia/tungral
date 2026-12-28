@@ -1,0 +1,22 @@
+# Model zagrożeń
+
+Chronione zasoby obejmują integralność rozruchu, tajemnice użytkownika, dostęp do sieci i granice procesu. Zaufane są administrator, klucze wzorców, firmware, jądro, dostawca aktualizacji i narzędzia systemowe. Przejęcie aktywnego jądra umożliwia fałszowanie lokalnych odczytów. Do takiego incydentu potrzebny jest niezależny weryfikator i procedura odzyskiwania.
+
+| Zagrożenie | Mechanizm i uzasadnienie | Ograniczenia |
+| --- | --- | --- |
+| Modyfikacja rozruchu | Secure Boot, podpis UKI i umieszczony w nim roothash wiążą kod startowy z obrazem dm-verity. Losowe wyzwanie TPM ogranicza powtórzenie starego cytatu. | Zaufanie do AK i klucza GPG trzeba ustanowić oddzielnie. Pomiar PCR 11 wymaga właściwego stubu. Zmiana wzorca może ukryć incydent. |
+| Odczyt pamięci, cold boot | init_on_alloc i init_on_free ograniczają dane pozostałe po przydziale. Wyłączony swap sandboxa i zerowanie lokalnego bufora siatki zmniejszają liczbę kopii. | Blokada sesji nie usuwa aktywnych kluczy. Pamięć sprzętowa, swap hosta i kopie bibliotek pozostają poza gwarancją. |
+| Ujawnienie danych jądra | kptr_restrict i dmesg_restrict ograniczają wycieki. Lockdown, wymuszenie podpisów modułów, ograniczenia BPF i hartowanie JIT zmniejszają powierzchnię dostępu. | Lockdown może wykluczyć część monitoringu lub diagnostyki. |
+| Błędy pamięci i wykonanie spekulacyjne | slab_nomerge, losowanie stron i stosu, mmap_min_addr, PTI, ochrona Spectre, SSB, L1TF i MDS ograniczają przewidywalność układu i kanały boczne. | Wsparcie zależy od architektury i mikrokodu. Obecność opcji nie dowodzi jej skuteczności. |
+| Niezaufany proces | Landlock ogranicza pliki, porty, sygnały i IPC. Lista seccomp wyklucza m.in. ptrace, bpf, montowania i nowe przestrzenie. Prywatna sieć ogranicza wyjście, a cgroup zużycie zasobów. gVisor oddziela obsługę wywołań. | Wspólne jądro, jawnie udostępniony projekt i standardowe strumienie pozostają powierzchnią ryzyka. |
+| Przechwycenie sesji i plików | Yama ogranicza śledzenie. protected_hardlinks, protected_symlinks i suid_dumpable ograniczają ataki na ścieżki oraz wycieki przez zrzuty. AppArmor blokuje wskazanym usługom dostęp do TPM i krytycznych nastaw. | Profile default_allow zawierają tylko opisane zakazy. |
+| DMA i nieznane urządzenia | IOMMU w trybie ścisłym z wyłączonym passthrough ogranicza DMA. USBGuard przyjmuje wyłącznie zatwierdzone urządzenia. | Identyfikator USB można podrobić. Wymagane wsparcie platformy i audyt Thunderbolt. |
+| MITM i śledzenie Wi-Fi | Losowy MAC ogranicza korelację. SAE i PMF chronią negocjację oraz wybrane ramki zarządzania. Wyłączone WPS, mDNS i LLMNR ograniczają niepotrzebne protokoły. | Adresy sieciowe i konto mogą identyfikować użytkownika. Ruch radiowy da się zagłuszyć. |
+| Podstawiony AP, DHCP lub ARP | WIDS porównuje BSSID, AKM, częstotliwość, bramę i serwer DHCP ze wzorcem. Liczy też serie deauth i disassoc. | Alert wymaga sprawdzenia. Roaming, zmiana kanału lub serwera mogą być prawidłowe. |
+| Wyjście poza tunel | nftables filtruje IPv4 i IPv6. Dopuszcza ruch lokalny, konfigurację adresów, niezbędne ICMPv6, HTTPS, DoT oraz wybrany transport VPN. DNSSEC i nazwa TLS służą walidacji odpowiedzi. | Wyjątki DHCP i ND są potrzebne do łączności. Port 443 nie gwarantuje zawartości protokołu. Obecność wg0 nie potwierdza handshake. |
+| Niechciane parowanie | BlueZ wymaga Secure Connections i ogranicza wykrywalność, ponowne parowanie i cache. Monitor rozpoznaje adresy spoza listy oraz bezczynność. | Secure Connections bez uwierzytelnienia użytkownika nie gwarantuje ochrony przed MITM. |
+| Fałszywa stacja bazowa | Zmiana na 2G, brak szyfrowania, wczesne żądanie identyfikacji i obcy PLMN to sygnały ostrzegawcze. | Brak wiarygodnych danych z modemu uniemożliwia ocenę. Heurystyka nie potwierdza obecności IMSI catchera. |
+| Rejestrator klawiszy | Siatka tasuje pozycje po każdym wyborze. GPG dostaje hasło przez potok. | Nagranie ekranu i klawiatury, złośliwy terminal lub proces z odczytem pamięci ujawnią sekret. |
+| Łańcuch dostaw | Blokady wersji, kontrola podpisów, SBOM, sprawdzanie sum i obserwacja aktywności LSM ułatwiają wykrywanie zmian. | Liczniki nie ustalają autora ani zawartości pliku. Odstępy między pomiarami pozostawiają okno ryzyka. |
+
+Po niezgodności atestacji wstrzymaj operacje na sekretach, zabezpiecz logi i zweryfikuj podpisane obrazy z zaufanego nośnika. Po alarmie radiowym porównaj wzorzec z konfiguracją administratora sieci. Żadna pojedyncza kontrola nie stanowi gwarancji przeciw przeciwnikowi z dostępem fizycznym lub zasobami państwa.

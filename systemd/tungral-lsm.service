@@ -1,0 +1,17 @@
+[Unit]
+Description=Tungral BPF LSM activity counters
+ConditionPathExists=/sys/kernel/btf/vmlinux
+
+[Service]
+RuntimeDirectory=tungral-lsm
+WorkingDirectory=/run/tungral-lsm
+ExecStart=/usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o
+CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateNetwork=yes
+LimitMEMLOCK=infinity
+
+[Install]
+WantedBy=multi-user.target

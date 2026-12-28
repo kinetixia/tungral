@@ -1,0 +1,18 @@
+window { background: linear-gradient(140deg, #16322f, #10171e 50%, #171a28); color: #eef4f4; }
+.page { padding: 24px; }
+.title { font-size: 26px; font-weight: 800; letter-spacing: -0.8px; }
+.profile, .value, .notice { font-family: monospace; font-size: 13px; }
+.profile { padding: 5px 12px; border-radius: 20px; color: #83efd2; background: alpha(#74dfc9, 0.1); }
+.card { padding: 18px; border: 1px solid alpha(white, 0.1); border-radius: 18px; background: alpha(#c4dbed, 0.055); }
+.score { font-size: 44px; font-weight: 700; }
+.subtle, .notice { color: #b6c7d2; }
+progressbar trough, progressbar progress { min-height: 7px; border-radius: 6px; border: 0; }
+progressbar trough { background: #394451; }
+progressbar progress { min-width: 4px; background: #67e9cb; }
+button { padding: 11px 9px; border-radius: 13px; font-weight: 600; background: #293743; border: 1px solid #42505d; color: #f2f6fb; text-shadow: none; }
+button:hover { background: #334858; }
+button:disabled { opacity: 0.53; }
+button.on { color: #a4ffdf; background: #1d4943; border-color: #458574; }
+button.lock { background: #542833; color: #ffd2d4; border-color: #8d4651; }
+button.lock:hover { background: #803945; }
+textview text { background: #121b22; color: #b7f5e1; }

@@ -1,0 +1,21 @@
+[Unit]
+Description=Verify TPM measurements against signed baseline
+ConditionPathExists=/dev/tpmrm0
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+SupplementaryGroups=tss
+RuntimeDirectory=tungral-attest
+RuntimeDirectoryPreserve=yes
+WorkingDirectory=/run/tungral-attest
+ExecStartPre=/usr/bin/rm -f status.json
+ExecStart=/usr/local/bin/tungral attest
+ExecStartPost=/usr/bin/sh -c 'echo true > status.json'
+Environment=TPM2TOOLS_TCTI=device:/dev/tpmrm0
+CapabilityBoundingSet=
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX

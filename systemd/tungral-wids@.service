@@ -1,0 +1,20 @@
+[Unit]
+Description=Passive radio monitor on %I
+ConditionPathExists=/etc/tungral/wids.json
+
+[Service]
+ExecStart=/usr/local/libexec/tungral/wids.sh %I
+DynamicUser=yes
+RuntimeDirectory=tungral-wids
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_PACKET AF_NETLINK AF_INET AF_INET6
+MemoryMax=256M
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

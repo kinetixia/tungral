@@ -1,0 +1,30 @@
+[package]
+name = "tungral-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tungral-kernel = { path = "../../crates/tungral-kernel" }
+tungral-sandbox = { path = "../../crates/tungral-sandbox" }
+tungral-net = { path = "../../crates/tungral-net" }
+
+[[bin]]
+name = "policy"
+path = "fuzz_targets/policy.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "observations"
+path = "fuzz_targets/observations.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

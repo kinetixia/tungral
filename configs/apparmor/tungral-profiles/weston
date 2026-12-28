@@ -1,0 +1,11 @@
+abi <abi/4.0>,
+profile tungral-weston /usr/bin/weston flags=(default_allow) {
+    deny /etc/tungral/{,**} rwklx,
+    deny /usr/local/bin/tungral* wkl,
+    deny /dev/{mem,kmem,port,tpm*,tpmrm*} rw,
+    deny capability sys_module,
+    deny capability sys_boot,
+    deny capability sys_ptrace,
+    deny /proc/sys/kernel/{kptr_restrict,dmesg_restrict,unprivileged_bpf_disabled} w,
+    deny /sys/kernel/debug/** rw,
+}

@@ -1,0 +1,7 @@
+name = "balanced"
+backend = "native"
+memory_mib = 2048
+tasks = 128
+tcp_connect = [443, 853]
+bluetooth_idle_s = 60
+deauth_per_10s = 10

@@ -1,0 +1,13 @@
+[Unit]
+Description=Verify signed local file inventory
+ConditionPathExists=/etc/tungral/integrity/files.sha256
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+ExecStart=/usr/local/libexec/tungral/integrity.sh
+ProtectHome=yes
+PrivateNetwork=yes
+ProtectSystem=strict
+NoNewPrivileges=yes
+CapabilityBoundingSet=

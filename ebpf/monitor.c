@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+#include <bpf/bpf.h>
+#include <bpf/libbpf.h>
+#include <bpf/btf.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+static int arguments(const struct btf *btf, const char *name)
+{
+    int id = btf__find_by_name_kind(btf, name, BTF_KIND_FUNC);
+    if (id < 0)
+        return -1;
+    const struct btf_type *fn = btf__type_by_id(btf, id);
+    const struct btf_type *proto = btf__type_by_id(btf, fn->type);
+    return proto && btf_is_func_proto(proto) ? btf_vlen(proto) : -1;
+}
+
+static int publish(int map)
+{
+    unsigned long long v[6];
+    for (unsigned int i = 0; i < 6; i++)
+        if (bpf_map_lookup_elem(map, &i, &v[i]))
+            return -1;
+    FILE *f = fopen("next", "w");
+    if (!f)
+        return -1;
+    int n = fprintf(f, "{\"file\":%llu,\"socket\":%llu,\"bpf\":%llu,"
+                    "\"ptrace\":%llu,\"mount\":%llu,\"kernel_read\":%llu}\n",
+                    v[0], v[1], v[2], v[3], v[4], v[5]);
+    if (fclose(f) || n < 0)
+        return -1;
+    return rename("next", "status.json");
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2)
+        return EXIT_FAILURE;
+    struct bpf_object *obj = bpf_object__open_file(argv[1], NULL);
+    struct btf *btf = btf__load_vmlinux_btf();
+    if (!obj || !btf)
+        return EXIT_FAILURE;
+    int n = arguments(btf, "bpf_lsm_bpf");
+    if ((n != 3 && n != 4) || arguments(btf, "bpf_lsm_file_open") != 1 ||
+        arguments(btf, "bpf_lsm_socket_post_create") != 5 ||
+        arguments(btf, "bpf_lsm_ptrace_access_check") != 2 ||
+        arguments(btf, "bpf_lsm_sb_mount") != 5 ||
+        arguments(btf, "bpf_lsm_kernel_read_file") != 3) {
+        fputs("Nieobsługiwane BTF lub brak BPF LSM\n", stderr);
+        return EXIT_FAILURE;
+    }
+    btf__free(btf);
+    struct bpf_program *skip = bpf_object__find_program_by_name(obj, n == 3 ? "bpf4" : "bpf3");
+    if (!skip || bpf_program__set_autoload(skip, false) || bpf_object__load(obj))
+        return EXIT_FAILURE;
+    struct bpf_program *prog;
+    bpf_object__for_each_program(prog, obj) {
+        if (prog != skip && !bpf_program__attach_lsm(prog))
+            return EXIT_FAILURE;
+    }
+    // Linki wygasają z deskryptorami procesu, bez przypinania w bpffs.
+    int fd = bpf_object__find_map_fd_by_name(obj, "counts");
+    while (fd >= 0 && !publish(fd))
+        sleep(5);
+    return EXIT_FAILURE;
+}

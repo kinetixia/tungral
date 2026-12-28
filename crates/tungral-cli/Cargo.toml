@@ -1,0 +1,21 @@
+[package]
+name = "tungral-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+tungral-kernel.workspace = true
+tungral-sandbox.workspace = true
+tungral-net.workspace = true
+tungral-grid.workspace = true
+tungral-amnesia.workspace = true
+tungral-attest.workspace = true
+serde_json.workspace = true
+
+[[bin]]
+name = "tungral"
+path = "src/main.rs"

@@ -1,0 +1,26 @@
+[Unit]
+Description=Tungral status and alerts
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=io.github.kinetixia.Tungral1
+ExecStart=/usr/local/bin/tungrald
+User=tungral
+Restart=on-failure
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

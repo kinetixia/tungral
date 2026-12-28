@@ -1,0 +1,80 @@
+#!/usr/bin/python3
+"""Zmiana pojedynczej reguły z kontrolą bieżącej wartości."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import time
+
+CONFIG = Path("/usr/local/share/tungral/configs/sysctl/99-tungral.conf")
+LOG = Path("/var/lib/tungral/changes.jsonl")
+NFT = "/usr/sbin/nft"
+
+
+def settings():
+    return dict(tuple(map(str.strip, line.split("=", 1))) for line in CONFIG.read_text().splitlines())
+
+
+def change(key, undo, entries):
+    if key.startswith("uid/"):
+        uid = int(key[4:])
+        if not 0 < uid < 2**32 - 1 or key != f"uid/{uid}":
+            raise ValueError("Nieprawidłowy UID")
+        result = subprocess.check_output(
+            [NFT, "-j", "list", "set", "inet", "tungral", "offline_uids"], text=True
+        )
+        rules = next(item["set"] for item in json.loads(result)["nftables"] if "set" in item)
+        old = uid in rules.get("elem", [])
+        new = True
+
+        def write(value):
+            verb = "add" if value else "delete"
+            subprocess.run(
+                [NFT, verb, "element", "inet", "tungral", "offline_uids", "{", str(uid), "}"],
+                check=True,
+            )
+    else:
+        new = settings()[key]
+        if key in {"kernel.yama.ptrace_scope", "kernel.unprivileged_bpf_disabled"}:
+            raise ValueError("Reguła nieodwracalna do restartu")
+        path = Path("/proc/sys") / key.replace(".", "/")
+        old = path.read_text().strip()
+        if key == "vm.mmap_min_addr" and int(old) > int(new) and not undo:
+            raise ValueError("Aktywna polityka jest ostrzejsza")
+
+        def write(value):
+            path.write_text(value + "\n")
+
+    if undo:
+        last = next((e for e in reversed(entries) if e["key"] == key), None)
+        if not last or last["undo"] or last["new"] != old:
+            raise ValueError("Brak zgodnego wpisu do cofnięcia")
+        new = last["old"]
+    if new == old:
+        raise ValueError("Reguła już aktywna")
+    write(new)
+    return dict(key=key, old=old, new=new, undo=undo, time=int(time.time()))
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("key", help="klucz sysctl lub uid/NUMER")
+    parser.add_argument("--undo", action="store_true")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        parser.error("Wymagane uprawnienia administratora")
+    os.umask(0o077)
+    LOG.parent.mkdir(mode=0o700, exist_ok=True)
+    with LOG.open("a+") as log:
+        fcntl.flock(log, fcntl.LOCK_EX)
+        log.seek(0)
+        entry = change(args.key, args.undo, [json.loads(row) for row in log])
+        print(json.dumps(entry), file=log, flush=True)
+        os.fsync(log.fileno())
+        print(json.dumps(entry))
+
+
+if __name__ == "__main__":
+    main()

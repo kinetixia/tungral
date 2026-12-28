@@ -1,0 +1,31 @@
+add table inet tungral
+flush table inet tungral
+table inet tungral {
+    set offline_uids {
+        type uid
+    }
+
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        ct state invalid drop
+        ct state established,related accept
+        udp sport 67 udp dport 68 accept
+        udp sport 547 udp dport 546 accept
+        icmpv6 type { nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
+        icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem } accept
+    }
+
+    chain output {
+        type filter hook output priority filter; policy drop;
+        meta skuid @offline_uids drop
+        oifname "lo" accept
+        udp sport 68 udp dport 67 accept
+        udp sport 546 udp dport 547 accept
+        icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
+        udp dport 53 drop
+        tcp dport 53 drop
+        tcp dport { 443, 853 } accept
+        udp dport { 443, 51820 } accept
+    }
+}

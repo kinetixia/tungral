@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Tungral
+Exec=/usr/local/bin/tungral-panel
+Icon=security-high
+Categories=System;Security;
+Terminal=false
