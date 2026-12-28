@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 pub mod bluetooth;
 pub mod cellular;
@@ -48,6 +49,9 @@ fn recent(path: &str, ttl: u64) -> Option<Value> {
 }
 
 fn attestation(device: Option<&str>, record: Option<&Value>) -> &'static str {
+    if !matches!(device, Some("/dev/tpmrm0" | "/dev/tpm0")) {
+        return "unavailable";
+    }
     match (device, record) {
         (Some(path), Some(r)) if r["device"] == path && r["state"] == "valid" => "valid",
         (Some(path), Some(r)) if r["device"] == path && r["state"] == "failed" => "failed",
@@ -92,8 +96,16 @@ pub fn status() -> Result<Value> {
     ));
     report["wids"] = json!(wids);
     report["lsm"] = json!(recent("/run/tungral-lsm/status.json", 15));
+    refresh_attestation(&mut report);
+    Ok(report)
+}
+
+// The device and cache lifetime must be checked even on a cached D-Bus read.
+pub fn refresh_attestation(report: &mut Value) {
+    let device = tungral_kernel::tpm_device();
+    report["tpm_device"] = json!(device.is_some());
     let state = attestation(
-        tungral_kernel::tpm_device(),
+        device,
         recent("/run/tungral-attest/status.json", 3900).as_ref(),
     );
     report["attestation_status"] = json!(state);
@@ -102,7 +114,6 @@ pub fn status() -> Result<Value> {
         "failed" => json!(false),
         _ => Value::Null,
     };
-    Ok(report)
 }
 
 #[cfg(test)]
@@ -113,6 +124,10 @@ mod tests {
         let r = json!({"device":"/dev/tpmrm0","state":"valid"});
         let sim = json!({"device":"/dev/tpmrm0","state":"simulated"});
         assert_eq!(attestation(Some("/dev/tpmrm0"), Some(&r)), "valid");
+        for fake in ["/tmp/test.sock", "/dev/null", "/dev/tpm1", "swtpm"] {
+            let record = json!({"device":fake,"state":"valid"});
+            assert_eq!(attestation(Some(fake), Some(&record)), "unavailable");
+        }
         assert_eq!(attestation(None, Some(&r)), "unavailable");
         assert_eq!(attestation(Some("/dev/tpm0"), Some(&r)), "unavailable");
         assert_eq!(attestation(Some("/dev/tpmrm0"), Some(&sim)), "unavailable");

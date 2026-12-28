@@ -3,6 +3,11 @@ Description=Request immediate session lock
 After=systemd-logind.service
 
 [Service]
+LimitCORE=0
+RestrictSUIDSGID=yes
+LockPersonality=yes
+PrivateTmp=yes
+MemoryDenyWriteExecute=yes
 Type=oneshot
 ExecStart=/usr/local/bin/tungral panic --lock-only
 ProtectHome=yes

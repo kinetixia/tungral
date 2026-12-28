@@ -11,9 +11,10 @@ Paths are relative to the repository root. See the [hardening guide](hardening-g
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | Local checks and fuzzing |
 | [`Cargo.lock`](../Cargo.lock) | Locked versions and checksums |
 | [`Cargo.toml`](../Cargo.toml) | Workspace or package manifest |
-| [`LICENSE`](../LICENSE) | MIT license |
+| [`LICENSE`](../LICENSE) | Mozilla Public License 2.0 |
 | [`README.md`](../README.md) | First run and profiles |
 | [`SECURITY.md`](../SECURITY.md) | Private vulnerability reporting |
+| [`TRADEMARK.md`](../TRADEMARK.md) | Branding rules and attribution |
 
 ## configs
 
@@ -26,6 +27,9 @@ Deployment templates. Review each policy before activation.
 | [`configs/apparmor/tungral-profiles/Xorg`](../configs/apparmor/tungral-profiles/Xorg) | Additional AppArmor restrictions |
 | [`configs/apparmor/tungral-profiles/bluetoothd`](../configs/apparmor/tungral-profiles/bluetoothd) | Additional AppArmor restrictions |
 | [`configs/apparmor/tungral-profiles/pipewire`](../configs/apparmor/tungral-profiles/pipewire) | Additional AppArmor restrictions |
+| [`configs/apparmor/tungral-profiles/tungral-panel`](../configs/apparmor/tungral-profiles/tungral-panel) | Additional AppArmor restrictions |
+| [`configs/apparmor/tungral-profiles/tungral-wids`](../configs/apparmor/tungral-profiles/tungral-wids) | Additional AppArmor restrictions |
+| [`configs/apparmor/tungral-profiles/tungrald`](../configs/apparmor/tungral-profiles/tungrald) | Additional AppArmor restrictions |
 | [`configs/apparmor/tungral-profiles/weston`](../configs/apparmor/tungral-profiles/weston) | Additional AppArmor restrictions |
 | [`configs/bluetooth/bluetooth.allow`](../configs/bluetooth/bluetooth.allow) | Trusted Bluetooth addresses |
 | [`configs/bluetooth/main.conf.d/99-tungral.conf`](../configs/bluetooth/main.conf.d/99-tungral.conf) | BlueZ defaults |
@@ -35,8 +39,10 @@ Deployment templates. Review each policy before activation.
 | [`configs/nftables/tungral.nft`](../configs/nftables/tungral.nft) | Host firewall |
 | [`configs/nftables/tunnel.nft`](../configs/nftables/tunnel.nft) | WireGuard egress rules |
 | [`configs/resolved/99-tungral.conf`](../configs/resolved/99-tungral.conf) | Encrypted DNS and DNSSEC |
+| [`configs/security/limits.d/60-tungral.conf`](../configs/security/limits.d/60-tungral.conf) | Optional session core file limits |
 | [`configs/sudoers.d/99-tungral`](../configs/sudoers.d/99-tungral) | Authenticated profile selection |
 | [`configs/sysctl/99-tungral.conf`](../configs/sysctl/99-tungral.conf) | Kernel runtime baseline |
+| [`configs/systemd/user@.service.d/60-tungral.conf`](../configs/systemd/user@.service.d/60-tungral.conf) | Optional session core file limits |
 | [`configs/sysusers/tungral.conf`](../configs/sysusers/tungral.conf) | Service account |
 | [`configs/usbguard/rules.conf`](../configs/usbguard/rules.conf) | USBGuard final block rule |
 | [`configs/wids.json`](../configs/wids.json) | Synthetic wireless baseline |
@@ -121,7 +127,10 @@ Local build, deployment and maintenance utilities.
 | [`scripts/build-verity.sh`](../scripts/build-verity.sh) | Root hash and verity tree |
 | [`scripts/install.sh`](../scripts/install.sh) | Staged or local installation |
 | [`scripts/integrity.sh`](../scripts/integrity.sh) | Signed inventory verification |
+| [`scripts/recovery-login.sh`](../scripts/recovery-login.sh) | Local recovery authentication |
+| [`scripts/recovery-session.sh`](../scripts/recovery-session.sh) | Authenticated recovery prompt |
 | [`scripts/release.sh`](../scripts/release.sh) | Release archive, inventories and signatures |
+| [`scripts/tungral-isolated.sh`](../scripts/tungral-isolated.sh) | Managed offline launcher |
 | [`scripts/wids.sh`](../scripts/wids.sh) | Passive capture and decoding pipeline |
 
 ## systemd
@@ -136,9 +145,13 @@ System services and timers, plus a separate user service.
 | [`systemd/tungral-integrity.timer`](../systemd/tungral-integrity.timer) | File verification schedule |
 | [`systemd/tungral-lsm.service`](../systemd/tungral-lsm.service) | LSM monitor |
 | [`systemd/tungral-panic.service`](../systemd/tungral-panic.service) | System session lock only |
+| [`systemd/tungral-recovery.service`](../systemd/tungral-recovery.service) | Recovery console |
+| [`systemd/tungral-recovery.target`](../systemd/tungral-recovery.target) | Signed recovery boot target |
 | [`systemd/tungral-wids@.service`](../systemd/tungral-wids@.service) | Passive monitor for one interface |
 | [`systemd/tungrald.service`](../systemd/tungrald.service) | Read-only D-Bus service |
 | [`systemd/user/tungral-grid-decoy.service`](../systemd/user/tungral-grid-decoy.service) | Optional resource-limited user workload |
+| [`systemd/user/tungral-panel.service`](../systemd/user/tungral-panel.service) | Optional hardened panel |
+| [`systemd/user/tungral.slice`](../systemd/user/tungral.slice) | Resource accounting for session services |
 
 ## tests
 

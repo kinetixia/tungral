@@ -3,6 +3,10 @@ Description=Verify signed local file inventory
 ConditionPathExists=/etc/tungral/integrity/files.sha256
 
 [Service]
+LimitCORE=0
+RestrictSUIDSGID=yes
+LockPersonality=yes
+PrivateTmp=yes
 Type=oneshot
 DynamicUser=yes
 ExecStart=/usr/local/libexec/tungral/integrity.sh

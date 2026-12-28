@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -51,6 +52,8 @@ enum Action {
         #[arg(long,num_args=6,value_names=["KERNEL","INITRD","ROOT_CMDLINE","KEY","CERT","OUTPUT"],conflicts_with_all=["commit","sysctl"])]
         prepare_uki: Option<Vec<PathBuf>>,
     },
+    #[command(hide = true)]
+    RecoveryBoot,
     /// Restore balanced and undo the last runtime deployment where possible (admin).
     Recovery {
         #[arg(long)]
@@ -91,9 +94,9 @@ enum Action {
     /// Launch an isolated application.
     #[command(subcommand)]
     Sandbox(Sandbox),
-    /// Request a session lock and clear this user's pending Grid entries.
+    /// Request a session lock and Grid cancellation. Print a JSON report.
     Panic {
-        /// Explicitly request the default lock and wipe operation.
+        /// Wait up to five seconds in total for Grid wipe confirmations.
         #[arg(long, conflicts_with = "lock_only")]
         wipe: bool,
         /// Request only the logind lock.
@@ -148,6 +151,7 @@ fn recover(op: Operation<'_>, reason: &str) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    tungral_kernel::disable_core_dumps()?;
     match Cli::parse().action {
         Action::Banner => {
             let banner = include_str!("banner.txt");
@@ -217,6 +221,7 @@ fn main() -> Result<()> {
                 eprintln!("Preview only. Use --commit to apply the selected changes.");
             }
         }
+        Action::RecoveryBoot => deployment::log_recovery_boot()?,
         Action::Recovery { reason } => recover(Operation::Recovery, &reason)?,
         Action::Bypass { reason } => recover(Operation::Reset, &reason)?,
         Action::Firewall { commit, tunnel } => net::firewall(commit, tunnel)?,
@@ -237,7 +242,16 @@ fn main() -> Result<()> {
             net::bluetooth::watch(&std::fs::read_to_string(allow)?)?
         }
         Action::Sandbox(Sandbox::Run(args)) => tungral_sandbox::run(args)?,
-        Action::Panic { lock_only, .. } => tungral_amnesia::panic::run(lock_only)?,
+        Action::Panic { lock_only, wipe } => {
+            use tungral_amnesia::panic::{Mode, run};
+            run(if lock_only {
+                Mode::LockOnly
+            } else if wipe {
+                Mode::Wipe
+            } else {
+                Mode::Request
+            })?;
+        }
         Action::Grid(Grid::Setup) => tungral_grid::setup()?,
         Action::Grid(Grid::Decrypt { file }) => tungral_grid::decrypt(&file)?,
         Action::Grid(Grid::Decoy { action, json }) => {
@@ -264,11 +278,8 @@ fn main() -> Result<()> {
                 println!("simulated: test quote verified. No hardware status was recorded.");
             } else {
                 let device = kernel::tpm_device().context("unavailable: no hardware TPM device")?;
-                let result = tpm::hardware(device, &trust.unwrap_or_else(|| tpm::TRUST.into()));
-                if record {
-                    tpm::record(device, result.is_ok())?;
-                }
-                result.context("failed: hardware quote verification failed")?;
+                tpm::hardware(device, &trust.unwrap_or_else(|| tpm::TRUST.into()), record)
+                    .context("failed: hardware quote verification failed")?;
                 println!("valid: hardware quote, nonce and PCR baseline verified.");
             }
         }
@@ -279,6 +290,28 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn advertised_commands_parse() {
+        for command in [
+            "panic",
+            "panic --wipe",
+            "panic --lock-only",
+            "bypass --reason repair",
+            "recovery --reason repair",
+            "grid decoy on",
+            "grid decoy off",
+            "grid decoy status",
+            "apply --profile balanced --commit --sysctl",
+            "apply --profile developer --commit --sysctl --sysctl-irreversible",
+            "apply --profile balanced --prepare-uki kernel initrd cmdline key cert output",
+            "attest",
+            "attest --trust /test --swtpm /tmp/test.sock",
+            "audit --strict",
+        ] {
+            Cli::try_parse_from(std::iter::once("tungral").chain(command.split_whitespace()))
+                .unwrap();
+        }
+    }
     #[test]
     fn explicit_options() {
         Cli::try_parse_from(["tungral", "panic", "--wipe"]).unwrap();

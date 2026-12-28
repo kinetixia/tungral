@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Check a synthetic entry and cancellation in private terminals."""
 import os
 import re
@@ -37,6 +38,9 @@ with tempfile.TemporaryDirectory() as runtime:
     process = start()
     enter(process, "x7!")
     endpoint = Path(runtime) / "tungral" / f"grid-{process.pid}.sock"
+    assert endpoint.parent.stat().st_mode & 0o777 == 0o700
+    limits = Path(f"/proc/{process.pid}/limits").read_text()
+    assert re.search(r"Max core file size\s+0\s+0\s+bytes", limits)
     with socket.socket(socket.AF_UNIX) as peer:
         peer.settimeout(5)
         peer.connect(str(endpoint))

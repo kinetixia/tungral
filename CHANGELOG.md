@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- License changed from MIT to MPL-2.0 starting from this commit.
+- Added per-process panic reports, hardware-only TPM status and a separate simulator result file.
+- Added a password-protected recovery image option, session service restrictions and audited recovery outcomes.
+
 - Added Linux boot and kernel audits, three embedded profiles, the CLI, GTK4 panel and read-only D-Bus monitor.
 - Added per-process isolation, network policies, passive radio checks and BPF LSM activity counters.
 - Added signed UKI and dm-verity tooling, local TPM quote verification and integration tests.

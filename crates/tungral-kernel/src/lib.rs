@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 
 use anyhow::{Context, Result, bail, ensure};
@@ -124,7 +125,7 @@ pub fn tpm_device() -> Option<&'static str> {
     use std::os::unix::fs::FileTypeExt;
     ["/dev/tpmrm0", "/dev/tpm0"]
         .into_iter()
-        .find(|p| fs::metadata(p).is_ok_and(|m| m.file_type().is_char_device()))
+        .find(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_char_device()))
 }
 
 pub fn audit() -> Result<Value> {
@@ -172,6 +173,19 @@ pub fn audit() -> Result<Value> {
         json!({"schema":1,"profile": selected(None)?, "checks":checks,"score":score(&checks),
     "tpm_device": tpm_device().is_some()}),
     )
+}
+
+/// Suppress conventional core files in the process and its descendants.
+pub fn disable_core_dumps() -> Result<()> {
+    use rustix::process::{Resource, Rlimit, setrlimit};
+    setrlimit(
+        Resource::Core,
+        Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        },
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

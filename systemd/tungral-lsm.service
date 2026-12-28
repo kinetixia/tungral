@@ -3,6 +3,11 @@ Description=Tungral BPF LSM activity counters
 ConditionPathExists=/sys/kernel/btf/vmlinux
 
 [Service]
+LimitCORE=0
+RestrictSUIDSGID=yes
+LockPersonality=yes
+PrivateTmp=yes
+MemoryDenyWriteExecute=yes
 RuntimeDirectory=tungral-lsm
 WorkingDirectory=/run/tungral-lsm
 ExecStart=/usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o

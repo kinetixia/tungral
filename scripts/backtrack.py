@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0
 """Change one rule after checking its current value."""
 import argparse
 import fcntl
@@ -7,6 +8,8 @@ import os
 from pathlib import Path
 import subprocess
 import time
+import stat
+import resource
 
 CONFIG = Path("/usr/local/share/tungral/configs/sysctl/99-tungral.conf")
 LOG = Path("/var/lib/tungral/changes.jsonl")
@@ -59,6 +62,7 @@ def change(key, undo, entries):
 
 
 def main():
+    resource.setrlimit(4, (0, 0))  # Linux x86_64 core file size
     parser = argparse.ArgumentParser()
     parser.add_argument("key", help="sysctl key or uid/NUMBER")
     parser.add_argument("--undo", action="store_true")
@@ -67,7 +71,22 @@ def main():
         parser.error("Administrator privileges required")
     os.umask(0o077)
     LOG.parent.mkdir(mode=0o700, exist_ok=True)
-    with LOG.with_name("audit.jsonl").open("a") as audit, LOG.open("a+") as log:
+    folder = LOG.parent.lstat()
+    if not stat.S_ISDIR(folder.st_mode) or folder.st_uid != 0 or folder.st_mode & 0o022:
+        parser.error("Unsafe state directory")
+
+    def private_file(path, flags):
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != 0:
+            os.close(fd)
+            raise ValueError("Unsafe log file")
+        if info.st_gid:
+            os.fchown(fd, 0, 0)
+        os.fchmod(fd, 0o600)
+        return fd
+
+    with open(LOG.with_name("audit.jsonl"), "a", opener=private_file) as audit, open(LOG, "a+", opener=private_file) as log:
         fcntl.flock(audit, fcntl.LOCK_EX)
         fcntl.flock(log, fcntl.LOCK_EX)
         log.seek(0)

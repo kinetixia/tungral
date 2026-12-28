@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
     event::{PollFd, PollFlags, poll},
@@ -12,7 +13,7 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -22,7 +23,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 fn private(path: &Path) -> Result<()> {
     let m = fs::symlink_metadata(path)?;
     ensure!(
-        m.is_dir() && m.uid() == geteuid().as_raw() && m.mode() & 0o077 == 0,
+        m.is_dir() && m.uid() == geteuid().as_raw() && m.mode() & 0o777 == 0o700,
         "Unsafe runtime directory: {}",
         path.display()
     );
@@ -72,22 +73,25 @@ impl Endpoint {
             PollFd::new(&self.listener, PollFlags::IN),
             PollFd::new(tty, PollFlags::IN),
         ];
-        poll(&mut fds, None)?;
-        if !fds[0].revents().is_empty() {
-            let (mut peer, _) = self.listener.accept()?;
+        loop {
+            poll(&mut fds, None)?;
+            if fds[0].revents().contains(PollFlags::IN) {
+                let (mut peer, _) = self.listener.accept()?;
+                // An unauthorized connection must not cancel an active prompt.
+                if !socket_peercred(&peer).is_ok_and(|cred| cred.uid == geteuid()) {
+                    continue;
+                }
+                wipe();
+                // A request without confirmation may have disconnected already.
+                let _ = peer.write_all(&[ACK]);
+                bail!("Grid entry cancelled and cleared");
+            }
             ensure!(
-                socket_peercred(&peer)?.uid == geteuid(),
-                "Grid peer UID mismatch"
+                fds[1].revents().contains(PollFlags::IN),
+                "Terminal disconnected"
             );
-            wipe();
-            peer.write_all(&[ACK])?;
-            bail!("Grid entry cancelled and cleared");
+            return Ok(());
         }
-        ensure!(
-            fds[1].revents().contains(PollFlags::IN),
-            "Terminal disconnected"
-        );
-        Ok(())
     }
 }
 impl Drop for Endpoint {
@@ -114,13 +118,14 @@ fn connect(path: &Path, pid: u32) -> Result<UnixStream> {
 
 #[derive(Default, Debug)]
 struct Report {
+    requested: Vec<u32>,
     acknowledged: Vec<u32>,
     failed: Vec<u32>,
 }
 
-fn request(dir: &Path, deadline: Instant) -> Result<Report> {
+fn request(dir: &Path, deadline: Instant, confirm: bool, report: &mut Report) -> Result<()> {
     private(dir)?;
-    let mut report = Report::default();
+
     let mut pending = Vec::new();
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -137,7 +142,12 @@ fn request(dir: &Path, deadline: Instant) -> Result<Report> {
             continue;
         }
         match connect(&entry.path(), pid) {
-            Ok(peer) => pending.push((pid, peer)),
+            Ok(peer) => {
+                report.requested.push(pid);
+                if confirm {
+                    pending.push((pid, peer));
+                }
+            }
             Err(e) => {
                 eprintln!("Grid {pid}: {e}");
                 report.failed.push(pid);
@@ -160,38 +170,36 @@ fn request(dir: &Path, deadline: Instant) -> Result<Report> {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    Ok(report)
+    Ok(())
 }
 
-pub fn run(lock_only: bool) -> Result<()> {
-    let deadline = Instant::now() + TIMEOUT;
-    let lock = Command::new("/usr/bin/loginctl")
-        .arg("lock-sessions")
-        .spawn();
-    // A missing logind must not prevent cancellation, or vice versa.
-    let result = if lock_only {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mode {
+    Request,
+    Wipe,
+    LockOnly,
+}
+
+fn perform(
+    mode: Mode,
+    mut login: Command,
+    directory: impl FnOnce() -> Result<PathBuf>,
+    timeout: Duration,
+) -> serde_json::Value {
+    let deadline = Instant::now() + timeout;
+    let lock = login.arg("lock-sessions").stdout(Stdio::null()).spawn();
+    let mut report = Report::default();
+    let grid = if mode == Mode::LockOnly {
         Ok(())
     } else {
-        runtime()
-            .and_then(|dir| request(&dir, deadline))
-            .and_then(|r| {
-                println!(
-                    "Grid cleared PIDs: {:?}. Unconfirmed PIDs: {:?}.",
-                    r.acknowledged, r.failed
-                );
-                ensure!(
-                    r.failed.is_empty(),
-                    "Grid wipe not confirmed by every process"
-                );
-                Ok(())
-            })
+        directory().and_then(|path| request(&path, deadline, mode == Mode::Wipe, &mut report))
     };
     let locked = (|| -> Result<()> {
         let mut child = lock.context("Cannot contact logind")?;
         loop {
             if let Some(rc) = child.try_wait()? {
                 ensure!(rc.success(), "logind rejected the lock request");
-                break;
+                return Ok(());
             }
             if Instant::now() >= deadline {
                 let _ = child.kill();
@@ -200,15 +208,29 @@ pub fn run(lock_only: bool) -> Result<()> {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        println!("logind accepted the lock request.");
-        Ok(())
     })();
-    match (locked, result) {
-        (Err(lock), Err(wipe)) => bail!("{lock:#}. Grid cleanup failed: {wipe:#}"),
-        (lock, wipe) => lock.and(wipe),
-    }
+    report.requested.sort_unstable();
+    report.acknowledged.sort_unstable();
+    report.failed.sort_unstable();
+    serde_json::json!({
+        "ok":locked.is_ok() && grid.is_ok() && report.failed.is_empty(),
+        "lock_accepted":locked.is_ok(),
+        "lock_error":locked.err().map(|e|format!("{e:#}")),
+        "grid_error":grid.err().map(|e|format!("{e:#}")),
+        "mode":match mode {Mode::LockOnly=>"lock-only",Mode::Request=>"request",Mode::Wipe=>"wipe"},
+        "requested":report.requested, "confirmed":report.acknowledged, "unconfirmed":report.failed
+    })
 }
 
+pub fn run(mode: Mode) -> Result<()> {
+    let report = perform(mode, Command::new("/usr/bin/loginctl"), runtime, TIMEOUT);
+    println!("{report}");
+    ensure!(
+        report["ok"] == true,
+        "Panic operation incomplete. See the JSON report."
+    );
+    Ok(())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -222,8 +244,16 @@ mod tests {
     fn missing_ack_is_failure() {
         let dir = private_dir();
         let _endpoint = Endpoint::bind(dir.path()).unwrap();
-        let r = request(dir.path(), Instant::now() + Duration::from_millis(20)).unwrap();
-        assert_eq!(r.failed, [std::process::id()]);
+        let r = perform(
+            Mode::Wipe,
+            Command::new("/usr/bin/true"),
+            || Ok(dir.path().into()),
+            Duration::from_millis(80),
+        );
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["lock_accepted"], true);
+        assert_eq!(r["unconfirmed"], serde_json::json!([std::process::id()]));
+        assert_eq!(r["confirmed"], serde_json::json!([]));
     }
     #[test]
     fn ack_follows_zeroization() {
@@ -237,8 +267,15 @@ mod tests {
             assert!(endpoint.wait_input(&tty, || secret.fill(0)).is_err());
             assert_eq!(secret, [0; 32]);
         });
-        let r = request(dir.path(), Instant::now() + TIMEOUT).unwrap();
-        assert_eq!(r.acknowledged, [std::process::id()]);
+        let r = perform(
+            Mode::Wipe,
+            Command::new("/usr/bin/false"),
+            || Ok(dir.path().into()),
+            TIMEOUT,
+        );
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["lock_accepted"], false);
+        assert_eq!(r["confirmed"], serde_json::json!([std::process::id()]));
         thread.join().unwrap();
     }
     #[test]
@@ -246,6 +283,52 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();
         fs::set_permissions(d.path(), fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(request(d.path(), Instant::now()).is_err());
+        assert!(private(d.path()).is_err());
+    }
+
+    #[test]
+    fn lock_only_never_opens_grid() {
+        let mut mock = Command::new("/bin/sh");
+        mock.args(["-c", r#"test "$0" = lock-sessions"#]);
+        let r = perform(
+            Mode::LockOnly,
+            mock,
+            || panic!("unexpected Grid request"),
+            TIMEOUT,
+        );
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["requested"], serde_json::json!([]));
+    }
+    #[test]
+    fn request_does_not_claim_confirmation() {
+        let d = private_dir();
+        let _endpoint = Endpoint::bind(d.path()).unwrap();
+        let r = perform(
+            Mode::Request,
+            Command::new("/usr/bin/true"),
+            || Ok(d.path().into()),
+            TIMEOUT,
+        );
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["requested"], serde_json::json!([std::process::id()]));
+        assert_eq!(r["confirmed"], serde_json::json!([]));
+    }
+    #[test]
+    fn eof_is_not_an_acknowledgment() {
+        let d = private_dir();
+        let ep = Endpoint::bind(d.path()).unwrap();
+        ep.listener.set_nonblocking(false).unwrap();
+        let peer = std::thread::spawn(move || {
+            drop(ep.listener.accept().unwrap());
+        });
+        let r = perform(
+            Mode::Wipe,
+            Command::new("/usr/bin/true"),
+            || Ok(d.path().into()),
+            TIMEOUT,
+        );
+        peer.join().unwrap();
+        assert_eq!(r["ok"], false);
+        assert_eq!(r["unconfirmed"], serde_json::json!([std::process::id()]));
     }
 }

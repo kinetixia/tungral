@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0
 """Run GTK4 on a private Xvfb display."""
 import importlib.util
 from pathlib import Path

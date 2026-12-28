@@ -1,0 +1,7 @@
+[Unit]
+Description=Tungral session services
+
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+TasksAccounting=yes

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use anyhow::{Context, Result, ensure};
 use rand::TryRngCore;
 use sha2::{Digest, Sha256};
@@ -22,12 +23,39 @@ fn check(c: &mut Command) -> Result<()> {
 // Hardware and simulation have distinct transports and trust roots.
 pub const TRUST: &str = "/etc/tungral/trust";
 
-pub fn hardware(device: &str, trust: &Path) -> Result<()> {
+enum Source<'a> {
+    Hardware(&'a str),
+    Simulator(&'a Path),
+}
+
+impl Source<'_> {
+    fn report(&self, verified: bool) -> serde_json::Value {
+        match self {
+            Self::Hardware(device) => {
+                serde_json::json!({"state":if verified {"valid"} else {"failed"},"device":device})
+            }
+            Self::Simulator(socket) => {
+                serde_json::json!({"state":"simulated","verified":verified,"socket":socket})
+            }
+        }
+    }
+}
+
+pub fn hardware(device: &str, trust: &Path, cache: bool) -> Result<()> {
     ensure!(
-        matches!(device, "/dev/tpmrm0" | "/dev/tpm0"),
+        matches!(device, "/dev/tpmrm0" | "/dev/tpm0")
+            && fs::symlink_metadata(device)?.file_type().is_char_device(),
         "Invalid hardware device"
     );
-    verify(trust, &format!("device:{device}"))
+    ensure!(
+        !cache || trust == Path::new(TRUST),
+        "Only the installed baseline may update hardware status"
+    );
+    let result = verify(trust, &format!("device:{device}"));
+    if cache {
+        record(Source::Hardware(device), result.is_ok())?;
+    }
+    result
 }
 
 pub fn simulated(socket: &Path, trust: &Path) -> Result<()> {
@@ -43,16 +71,29 @@ pub fn simulated(socket: &Path, trust: &Path) -> Result<()> {
             && !fs::canonicalize(TRUST).is_ok_and(|root| trust.starts_with(root)),
         "Use a separate test baseline"
     );
-    verify(&trust, &format!("swtpm:path={path}"))
+    let result = verify(&trust, &format!("swtpm:path={path}"));
+    record(Source::Simulator(socket), result.is_ok())?;
+    result
 }
 
-pub fn record(device: &str, verified: bool) -> Result<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in("/run/tungral-attest")?;
-    let data = serde_json::json!({"device":device,"state":if verified{"valid"}else{"failed"}});
-    serde_json::to_writer(&mut tmp, &data)?;
+fn record(source: Source<'_>, verified: bool) -> Result<()> {
+    let (path, mode) = match source {
+        Source::Hardware(_) => (
+            std::path::PathBuf::from("/run/tungral-attest/status.json"),
+            0o644,
+        ),
+        Source::Simulator(socket) => {
+            let mut name = socket.as_os_str().to_owned();
+            name.push(".tungral.json");
+            (name.into(), 0o600)
+        }
+    };
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(path.parent().context("Missing status directory")?)?;
+    serde_json::to_writer(&mut tmp, &source.report(verified))?;
     tmp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o644))?;
-    tmp.persist("/run/tungral-attest/status.json")?;
+        .set_permissions(fs::Permissions::from_mode(mode))?;
+    tmp.persist(path)?;
     Ok(())
 }
 
@@ -118,4 +159,24 @@ fn verify(trust: &Path, tcti: &str) -> Result<()> {
                 "pcr.bin", "-l", PCRS,
             ]),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn simulation_cannot_mint_hardware_status() {
+        let d = tempfile::tempdir().unwrap();
+        let socket = d.path().join("test.sock");
+        for verified in [true, false] {
+            record(Source::Simulator(&socket), verified).unwrap();
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read(d.path().join("test.sock.tungral.json")).unwrap())
+                    .unwrap();
+            assert_eq!(report["state"], "simulated");
+            assert_eq!(report["verified"], verified);
+            assert!(report.get("device").is_none());
+        }
+        assert!(hardware("/dev/null", Path::new(TRUST), false).is_err());
+    }
 }

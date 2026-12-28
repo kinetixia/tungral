@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 daemon=${1:?path to tungrald}
 bus=io.github.kinetixia.Tungral1

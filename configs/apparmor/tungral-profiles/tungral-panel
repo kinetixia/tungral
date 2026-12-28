@@ -1,0 +1,15 @@
+abi <abi/4.0>,
+profile tungral-panel /usr/local/bin/tungral-panel flags=(default_allow) {
+    deny capability sys_module,
+    deny capability sys_boot,
+    deny capability sys_ptrace,
+    deny /dev/{mem,kmem,port} rw,
+    deny /proc/sys/** w,
+    deny /sys/kernel/debug/** rw,
+    deny /etc/tungral/{,**} wkl,
+    deny /var/lib/tungral/{,**} rwkl,
+    deny /usr/local/{bin,libexec}/tungral** wkl,
+    deny /run/tungral-{attest,lsm}/** wkl,
+    deny /run/tungral-wids/** wkl,
+    deny /dev/tpm* rw,
+}

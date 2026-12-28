@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, time::Duration};

@@ -1,7 +1,9 @@
 #!/usr/bin/python3
+# SPDX-License-Identifier: MPL-2.0
 """Local GTK4 panel. Run D-Bus queries and commands outside the UI thread."""
 from concurrent.futures import ThreadPoolExecutor
 import json
+import resource
 from pathlib import Path
 import subprocess
 import sys
@@ -204,7 +206,7 @@ class Panel(Gtk.ApplicationWindow):
             self.run(["radio", kind, target])
 
     def lock(self, *_):
-        self.run(["panic"])
+        self.run(["panic", "--wipe"])
 
     def run(self, args):
         def done(f):
@@ -213,9 +215,14 @@ class Panel(Gtk.ApplicationWindow):
             try:
                 result = f.result()
                 details = " ".join(line.strip() for line in (result.stdout, result.stderr) if line.strip())
+                if args[0] == "panic" and result.stdout:
+                    report = json.loads(result.stdout)
+                    details = (f"Lock accepted: {report['lock_accepted']}. "
+                               f"Confirmed: {report['confirmed']}. Unconfirmed: {report['unconfirmed']}. "
+                               f"{report.get('lock_error') or ''} {report.get('grid_error') or ''}")
                 outcome = "Request accepted" if result.returncode == 0 else "Request failed"
                 self.notice.set_text(f"{outcome}. {details[:300]}")
-            except (OSError, subprocess.SubprocessError) as err:
+            except (OSError, KeyError, ValueError, subprocess.SubprocessError) as err:
                 self.notice.set_text(str(err))
             self.refresh()
             return False
@@ -236,6 +243,7 @@ class Panel(Gtk.ApplicationWindow):
 
 
 if __name__ == "__main__":
+    resource.setrlimit(4, (0, 0))  # Linux x86_64 core file size
     app = Gtk.Application(application_id="io.github.kinetixia.TungralPanel")
     app.connect("activate", lambda a: (a.get_active_window() or Panel(a)).present())
     app.set_accels_for_action("win.lock", ["<Ctrl><Alt><Shift>p"])

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """CLI checks that require no administrator privileges."""
 import json
 from pathlib import Path
@@ -41,4 +42,15 @@ assert (ROOT / "README.md").read_text().startswith("`" * 3 + "text\n" + banner +
 assert max(map(len, banner.splitlines())) <= 80
 invoke("attest", "--swtpm", "relative.sock", "--trust", "/tmp", ok=False)
 invoke("grid", "decoy", "invalid", ok=False)
+for args, expected in [
+    (["panic"], ["--lock-only", "--wipe"]),
+    (["apply"], ["--profile", "--sysctl", "--sysctl-irreversible", "--prepare-uki", "--commit"]),
+    (["grid", "decoy"], ["on", "off", "status"]),
+    (["recovery"], ["--reason"]),
+    (["bypass"], ["--reason"]),
+    (["attest"], ["--trust", "--swtpm"]),
+    (["audit"], ["--strict"]),
+]:
+    help_text = invoke(*args, "--help")
+    assert all(flag in help_text for flag in expected), help_text
 print("CLI OK")

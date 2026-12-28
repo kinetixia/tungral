@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 umask 077
 if [[ $# != 2 || ! -f $1 || -e $2 ]]; then

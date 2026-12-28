@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 use anyhow::Result;
 use std::{
@@ -14,7 +15,15 @@ struct Monitor(Arc<RwLock<String>>);
 #[interface(name = "io.github.kinetixia.Tungral1")]
 impl Monitor {
     fn status(&self) -> String {
-        self.0.read().unwrap().clone()
+        let cached = self.0.read().unwrap().clone();
+        let Ok(mut report) = serde_json::from_str::<serde_json::Value>(&cached) else {
+            return cached;
+        };
+        if report.get("error").is_some() {
+            return cached;
+        }
+        tungral_net::refresh_attestation(&mut report);
+        report.to_string()
     }
     fn profile(&self, name: &str) -> zbus::fdo::Result<String> {
         let p = tungral_kernel::profile(name)
@@ -37,6 +46,7 @@ fn snapshot() -> String {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    tungral_kernel::disable_core_dumps()?;
     let bus = match std::env::args().nth(1).as_deref() {
         Some("--session") => Builder::session()?,
         None => Builder::system()?,
@@ -57,7 +67,7 @@ async fn main() -> Result<()> {
             _=tokio::signal::ctrl_c()=>break,
             _=timer.tick()=>{
                 let next=tokio::task::spawn_blocking(snapshot).await?;
-                if next!=monitor.status(){
+                if next!=*monitor.0.read().unwrap(){
                     *monitor.0.write().unwrap()=next;
                     Monitor::changed(&emitter).await?;
                 }

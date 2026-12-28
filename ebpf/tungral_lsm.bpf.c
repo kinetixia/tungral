@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT OR GPL-2.0-only
+// SPDX-License-Identifier: MPL-2.0 OR GPL-2.0-only
 #include <linux/bpf.h>
 #include <bpf/bpf_helpers.h>
 
@@ -39,4 +39,4 @@ int mounts(__u64 *ctx) { return record(4, ctx[5]); }
 SEC("lsm/kernel_read_file")
 int kernel_files(__u64 *ctx) { return record(5, ctx[3]); }
 
-char LICENSE[] SEC("license") = "Dual MIT/GPL";
+char LICENSE[] SEC("license") = "GPL";

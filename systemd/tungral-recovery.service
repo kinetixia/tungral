@@ -1,0 +1,24 @@
+[Unit]
+Description=Authenticate at the local console before profile recovery
+DefaultDependencies=no
+After=sysinit.target local-fs.target plymouth-start.service
+RequiresMountsFor=/var/lib/tungral /etc/tungral /usr/local
+ConditionKernelCommandLine=tungral.recovery=1
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=idle
+ExecStartPre=/usr/local/bin/tungral recovery-boot
+ExecStart=/usr/local/libexec/tungral/recovery-login.sh
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+TTYReset=yes
+TTYVHangup=yes
+NoNewPrivileges=yes
+LimitCORE=0
+UMask=0077
+Restart=always
+RestartSec=5

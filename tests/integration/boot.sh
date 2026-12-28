@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 work=$(mktemp -d)
@@ -16,4 +17,9 @@ scripts/build-uki.sh "${1:?kernel}" "${2:?initrd}" "$work/meta/cmdline-root" "$w
 objcopy --dump-section .cmdline="$work/flags" "$work/test.efi" "$work/copy.efi"
 grep -aFq "$(<"$work/meta/roothash")" "$work/flags"
 grep -aFq lockdown=confidentiality "$work/flags"
-echo 'UKI and dm-verity OK (test image)'
+if grep -aq tungral.recovery= "$work/flags"; then exit 1; fi
+scripts/build-uki.sh --recovery "$1" "$2" "$work/meta/cmdline-root" "$work/key.pem" "$work/cert.pem" "$work/recovery.efi"
+objcopy --dump-section .cmdline="$work/recovery-flags" "$work/recovery.efi" "$work/recovery-copy.efi"
+grep -aFq 'tungral.recovery=1 systemd.unit=tungral-recovery.target' "$work/recovery-flags"
+grep -aFq "$(<"$work/meta/roothash")" "$work/recovery-flags"
+echo 'Normal and recovery UKIs and dm-verity OK (test images)'

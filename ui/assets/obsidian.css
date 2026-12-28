@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MPL-2.0 */
 window { background: linear-gradient(140deg, #16322f, #10171e 50%, #171a28); color: #eef4f4; }
 .page { padding: 24px; }
 .title { font-size: 26px; font-weight: 800; letter-spacing: -0.8px; }

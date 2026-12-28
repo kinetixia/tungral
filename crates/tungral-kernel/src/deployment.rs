@@ -1,16 +1,17 @@
+// SPDX-License-Identifier: MPL-2.0
 //! The installed policy is the only source of writable keys and target values.
 use super::{SYSCTL, profile};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
-    fs::{FlockOperation, flock},
-    process::geteuid,
+    fs::{FlockOperation, OFlags, fchown, flock},
+    process::{Gid, geteuid},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -118,12 +119,27 @@ impl Store {
             .mode(0o700)
             .recursive(true)
             .create(&self.state)?;
+        let dir = fs::symlink_metadata(&self.state)?;
+        ensure!(
+            dir.is_dir() && dir.uid() == geteuid().as_raw() && dir.mode() & 0o022 == 0,
+            "Unsafe administrative state directory"
+        );
         let log = OpenOptions::new()
             .append(true)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
             .create(true)
             .mode(0o600)
             .open(self.state.join("audit.jsonl"))?;
+        let meta = log.metadata()?;
+        ensure!(
+            meta.is_file() && meta.nlink() == 1 && meta.uid() == geteuid().as_raw(),
+            "Unsafe audit log"
+        );
         flock(&log, FlockOperation::LockExclusive)?;
+        if geteuid().is_root() && meta.gid() != 0 {
+            fchown(&log, None, Some(Gid::ROOT))?;
+        }
+        log.set_permissions(fs::Permissions::from_mode(0o600))?;
         Ok(log)
     }
     fn save(&self, s: &Snapshot) -> Result<()> {
@@ -206,14 +222,17 @@ impl Store {
                     },
                 )
             }
-            Action::Recovery => ("recovery", "balanced", self.load()?),
+            Action::Recovery => ("recovery", "balanced", Snapshot::default()),
             Action::Reset => ("bypass", "balanced", Snapshot::default()),
         };
         let mut event = json!({"id":id,"boot_id":self.boot,"source_deployment":snapshot.deployment,
             "uid":geteuid().as_raw(),"sudo_uid":std::env::var("SUDO_UID").ok().and_then(|v|v.parse::<u32>().ok()),
             "login_uid":super::read("/proc/self/loginuid"),"operation":op,"reason":reason,
             "profile_before":prior,"target_profile":target,"sysctl":snapshot.changes});
-        let mut record = |phase: &str, details: &[String]| -> Result<()> {
+        let mut record = |phase: &str, details: &[String], state: &Snapshot| -> Result<()> {
+            event["result"] = json!(phase);
+            event["sysctl"] = json!(state.changes);
+            event["source_deployment"] = json!(state.deployment);
             event["unix_time"] = json!(timestamp()?);
             event["phase"] = json!(phase);
             if phase != "begin" {
@@ -224,7 +243,7 @@ impl Store {
             log.sync_all()?;
             Ok(())
         };
-        record("begin", &[])?;
+        record("begin", &[], &snapshot)?;
         let mut issues = Vec::new();
         let mut previous = None;
         let mut written = 0;
@@ -248,12 +267,14 @@ impl Store {
                     atomic(&self.active, format!("{target}\n").as_bytes(), 0o644)?;
                 }
                 Action::Reset | Action::Recovery => {
+                    if matches!(action, Action::Recovery) {
+                        snapshot = self.load()?;
+                    }
                     atomic(&self.active, b"balanced\n", 0o644)?;
                     if matches!(action, Action::Recovery) {
                         issues = self.restore(&snapshot.changes);
                         // Never revisit a conflict after a later manual change.
-                        snapshot.changes.clear();
-                        self.save(&snapshot)?;
+                        self.save(&Snapshot::default())?;
                     }
                 }
             }
@@ -270,7 +291,7 @@ impl Store {
                 }
             }
             issues.push(format!("{e:#}"));
-            record("failed", &issues)?;
+            record("failed", &issues, &snapshot)?;
             bail!("Deployment failed: {}", issues.join(", "));
         }
         record(
@@ -280,6 +301,7 @@ impl Store {
                 "partial"
             },
             &issues,
+            &snapshot,
         )?;
         Ok(issues)
     }
@@ -291,6 +313,28 @@ pub enum Action<'a> {
     Apply(&'a str, Option<bool>),
     Recovery,
     Reset,
+}
+
+pub fn log_recovery_boot() -> Result<()> {
+    ensure!(geteuid().is_root(), "Administrator privileges required");
+    let cmdline = fs::read_to_string("/proc/cmdline")?;
+    for expected in ["tungral.recovery=1", "systemd.unit=tungral-recovery.target"] {
+        ensure!(
+            cmdline
+                .split_ascii_whitespace()
+                .any(|token| token == expected),
+            "Recovery boot required"
+        );
+    }
+    let store = Store::host()?;
+    let mut log = store.open_log()?;
+    let profile = super::read(&store.active).unwrap_or_else(|| "balanced".to_owned());
+    let event = json!({"operation":"recovery-boot","uid":0,"boot_id":store.boot,
+        "unix_time":timestamp()?,"reason":"Local recovery image selected",
+        "profile_before":profile,"profile_after":profile,"result":"authentication-required"});
+    writeln!(log, "{event}")?;
+    log.sync_all()?;
+    Ok(())
 }
 
 pub fn preview(include_locks: bool) -> Result<Vec<Change>> {
@@ -386,5 +430,54 @@ mod tests {
                 .is_err()
         );
         assert_eq!(s.plan(false).unwrap().len(), 7);
+    }
+
+    #[test]
+    fn protected_append_log_records_outcome() {
+        let d = tempfile::tempdir().unwrap();
+        let s = fixture(d.path());
+        let log = s.open_log().unwrap();
+        assert!(
+            rustix::fs::fcntl_getfl(&log)
+                .unwrap()
+                .contains(OFlags::APPEND)
+        );
+        log.set_permissions(fs::Permissions::from_mode(0o644))
+            .unwrap();
+        drop(log);
+        for (action, op) in [(Action::Recovery, "recovery"), (Action::Reset, "bypass")] {
+            s.execute(Action::Apply("developer", None), "prepare")
+                .unwrap();
+            s.execute(action, "test change").unwrap();
+            let path = s.state.join("audit.jsonl");
+            assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
+            let text = fs::read_to_string(&path).unwrap();
+            let row: serde_json::Value =
+                serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            assert_eq!(row["operation"], op);
+            assert_eq!(row["reason"], "test change");
+            assert_eq!(row["profile_before"], "developer");
+            assert_eq!(row["profile_after"], "balanced");
+            assert_eq!(row["result"], "complete");
+        }
+    }
+
+    #[test]
+    fn invalid_snapshot_is_audited_and_log_symlinks_are_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let s = fixture(d.path());
+        fs::create_dir(&s.state).unwrap();
+        fs::write(s.state.join("last-sysctl.json"), b"invalid").unwrap();
+        assert!(s.execute(Action::Recovery, "repair").is_err());
+        let log = s.state.join("audit.jsonl");
+        assert!(
+            fs::read_to_string(&log)
+                .unwrap()
+                .contains(r#""result":"failed""#)
+        );
+        fs::remove_file(&log).unwrap();
+        std::os::unix::fs::symlink(d.path().join("other"), &log).unwrap();
+        assert!(s.execute(Action::Reset, "restore").is_err());
+        assert!(!d.path().join("other").exists());
     }
 }

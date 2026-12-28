@@ -4,6 +4,9 @@ ConditionPathExists=|/dev/tpmrm0
 ConditionPathExists=|/dev/tpm0
 
 [Service]
+LimitCORE=0
+RestrictSUIDSGID=yes
+LockPersonality=yes
 Type=oneshot
 DynamicUser=yes
 SupplementaryGroups=tss

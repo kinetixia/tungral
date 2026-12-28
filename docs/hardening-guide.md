@@ -42,6 +42,29 @@ sudo tungral apply --profile balanced --commit
 
 The CLI atomically saves the default name in `/etc/tungral/active`. Changing the embedded TOML requires rebuilding. You can explicitly select a different profile for a new launch. Existing applications keep their isolation settings. Optional monitors re-read thresholds.
 
+## Session controls
+
+Systemd slices group processes and account for resources. Systemd applies execution restrictions to services. The installer places the optional panel and workload units in the user manager's search path. Both use `tungral.slice` with no new privileges, a private temporary directory, read-only home, strict system protection, SUID/SGID restrictions, a locked personality and zero core limits. The worker and selected system services also prohibit writable executable memory. The GTK panel leaves this setting off for graphics compatibility.
+
+```sh
+systemctl --user daemon-reload
+systemctl --user start tungral-panel.service
+systemctl --user status tungral-panel.service
+systemctl --user show tungral-panel.service -p Slice -p LimitCORE -p NoNewPrivileges
+```
+
+Run the panel in an existing graphical session with its display and D-Bus environment imported into the user manager. User-manager filesystem protections need support for unprivileged user namespaces. Check the journal on failure. Direct desktop launches do not inherit an optional service's mount restrictions. Do not copy these settings wholesale onto the desktop or its user manager.
+
+For wider core limits, review the optional `configs/systemd/user@.service.d/60-tungral.conf` and `configs/security/limits.d/60-tungral.conf` templates. The first belongs under `/etc/systemd/system/user@.service.d/`, the second under `/etc/security/limits.d/` on systems with pam_limits. Apply after testing, reload systemd and start a fresh login and user manager. Check `ulimit -c` in the new session. Remove these drop-ins and start a new session to revert. Core limits alone cannot prevent a kernel-configured piped core collector from receiving data. Review the system collector separately. Grid also excludes its locked mapping from dumps.
+
+Review the `tungrald`, `tungral-wids` and `tungral-panel` profiles under `configs/apparmor/tungral-profiles/`. These are additive deny rules for the installed executable paths. Check the paths and existing distro profiles, load reviewed rules with `apparmor_parser -r` and confirm with `aa-status` after restarting the services. WIDS capture helpers run separately from its frame reader.
+
+### Managed application launches
+
+For `tinfoil-max` workstations, route managed browser and automation agent launchers through `/usr/local/bin/tungral-isolated /usr/bin/program [arguments...]`. Replace the managed menu, protocol and service entries, including background auto-starts. The wrapper always selects `tinfoil-max` and passes arguments after the option delimiter. A failed runtime launch returns an error. Do not configure an unconfined retry.
+
+The existing gVisor profile has no external network, desktop socket or persistent browser state. Use compatible headless or offline programs. An interactive browser that needs a display or network may fail. Direct invocations outside managed launchers remain possible. Enforcing this requirement across all accounts requires separate administrator-controlled execution policy.
+
 ## Apply runtime kernel settings
 
 Profile selection alone saves a name. The following two commands preview and then confirm system-wide writes to `/proc/sys`. They use the same embedded policy for every profile. Compare the preview against the local defaults first.
@@ -79,11 +102,30 @@ sudo tungral bypass --reason "select balanced while repairing the runtime"
 
 `bypass` resets only the Tungral profile. Both operations preserve session authentication, TPM verification, encryption and kernel lockdown. Unlock through the usual login screen. Supply a single-line reason of 1–512 bytes without secrets. The reason is visible in command arguments and the administrator log. Check `/var/lib/tungral/audit.jsonl` for the initiating identity, timestamps, profile transition and outcome. Investigate any begin entry without a matching result. The log is local and writable by root.
 
+### Password-protected recovery image
+
+Use a second signed UKI for local recovery if hardware attestation fails or a TPM becomes unavailable. Selection is manual. A failed quote never causes an automatic switch to a different trust policy. Include the installed recovery units, CLI, scripts, Bash, util-linux `sulogin` and `passwd` in the verified root. Provision a strong root password through the distribution's approved account management procedure. A locked account or empty password cannot start this recovery path. Keep a separate authorized rescue medium for systems that prohibit password-based root login.
+
+Use the same reviewed root parameters as the normal image and a new output path. The signing key stays on the signing workstation.
+
+```sh
+scripts/build-uki.sh --recovery "$KERNEL" "$INITRD" verity/cmdline-root "$KEY" "$CERT" recovery.efi
+sbverify --cert "$CERT" recovery.efi
+```
+
+The builder embeds `tungral.recovery=1 systemd.unit=tungral-recovery.target` alongside the verity root hash and normal hardening flags. Install the verified file as a separate boot choice, for example `EFI/Linux/tungral-recovery.efi` on an ESP with systemd-boot Type #2 discovery. Verify the menu with `bootctl list` and keep the normal signed entry as the default. Test the recovery entry on a spare machine before relying on it.
+
+1. Select the recovery entry at the local console. If disk unlock requires a TPM that is unavailable, supply the provisioned disk recovery credential at the normal initrd prompt. A trusted writable mount for `/var/lib/tungral` and writable local configuration under `/etc/tungral` must be available. A failed verity check still requires independent trusted media.
+2. The service records `recovery-boot` with result `authentication-required` before starting `sulogin`. This record proves only that authentication was requested. The root password goes directly to `sulogin`. After authentication the recovery action asks for a nonsecret reason and invokes `tungral recovery`. The audit file is root-owned, mode 0600, opened for append. Check the outcome record with the same boot ID. A new boot cannot restore the preceding boot's runtime sysctl snapshot.
+3. Reboot into the approved signed entry and recheck hardware attestation. Investigate discrepancies independently before using secrets. The procedure leaves disk encryption, lockdown, TPM baselines and Secure Boot policy intact.
+
 ## Grid and session lock
 
 `tungral grid setup` checks two matching entries without saving them. At each prompt enter row and column from 00 to 94 and press Enter. The symbol ␣ denotes a space. Enter a minus sign to undo or an empty line to finish. `tungral grid decrypt file.gpg` writes plaintext to stdout. Direct it only to an intended, protected destination.
 
-Run `tungral panic` as the user who opened Grid. Its default `--wipe` operation requests a logind lock of all sessions and contacts that UID's active Grid prompts in the same private runtime directory. Each responding prompt clears its locked buffers and cancels input. Check confirmed and unconfirmed process IDs. A lock request or confirmation failure returns a nonzero exit after a shared five-second wait. A successful logind request still depends on desktop support. Test each desktop. Ctrl+Alt+Shift+P works inside the panel. Assign the command in desktop settings for a global shortcut.
+Run `tungral panic` as the user who opened Grid. It starts the logind request for all sessions in parallel with cancellation requests to active prompts under that UID's private runtime directory. The default mode reports dispatch without waiting for replies. `tungral panic --wipe` waits up to five seconds in total for confirmations. Each responding prompt zeroizes its buffers before acknowledging cancellation. No other user can send a valid request.
+
+Read the JSON on stdout even on a nonzero exit. The `requested` array lists contacted processes. Only `--wipe` waits for `confirmed` process IDs. Connection failures and missing or invalid required replies appear under `unconfirmed`. Any such failure, unsafe directory or rejected lock makes `ok` false and the exit code nonzero. A successful logind request still depends on desktop support. Test each desktop. Ctrl+Alt+Shift+P uses `--wipe` in the panel. Assign the command in desktop settings for a global shortcut.
 
 `--lock-only` and the system-level `tungral-panic.service` request only the session lock. A system service cannot acknowledge an individual user's buffers. Grid cannot retrieve data already passed to GPG or clear other processes, hibernation images, hardware keys or all RAM. The kernel flags `init_on_alloc=1` and `init_on_free=1` concern allocation and release. They provide no full-memory erasure guarantee on shutdown. Panic never reboots the machine.
 
@@ -141,7 +183,7 @@ gpg --export "$SIGNING_KEY" > trusted.gpg
 
 Install all five files in `/etc/tungral/trust` with administrative write access only. The service needs read access, the tss group, gpgv and tpm2-tools. It prefers `/dev/tpmrm0` and uses `/dev/tpm0` when the resource manager device is missing. Run `tungral attest`, then `sudo systemctl enable --now tungral-attest.timer`. The service replaces its runtime result on each check. Hardware status is `valid`, `failed` or `unavailable`. A missing device, a device path mismatch or a result older than 65 minutes yields `unavailable`. A manual check does not update the service cache.
 
-With no hardware TPM, developer sessions can still run. For an explicit simulator test, provision a separate swtpm socket and test trust directory. Use `tungral attest --swtpm /absolute/test.sock --trust /absolute/test-baseline` or run `tests/integration/swtpm.sh /usr/local/bin/tungral` for a disposable fixture. Successful simulation reports `simulated` and never updates hardware trust. Hardware verification never silently switches to the emulator.
+With no hardware TPM, developer sessions can still run. For an explicit simulator test, provision a separate swtpm socket and test trust directory. Use `tungral attest --swtpm /absolute/test.sock --trust /absolute/test-baseline` or run `tests/integration/swtpm.sh /usr/local/bin/tungral` for a disposable fixture. The socket directory must be writable. The separate `SOCKET.tungral.json` report always has state `simulated` and a boolean `verified` for the quote result. The hardware cache stays separate. CLI and D-Bus status check the current hardware device and result lifetime on every read. Hardware verification never silently switches to the emulator.
 
 Local attestation runs after boot. Enforcing PCR policy at boot requires separately configured disk unlocking. Firmware, UKI or initrd updates may require a new independently approved baseline.
 

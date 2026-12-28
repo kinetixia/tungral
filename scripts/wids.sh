@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 device=${1:?specify a monitor interface}
 [[ $device =~ ^[a-zA-Z0-9._-]{1,15}$ ]]

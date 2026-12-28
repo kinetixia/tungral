@@ -23,7 +23,7 @@ The name and interface are `io.github.kinetixia.Tungral1`. The object path is `/
 
 | Call | Result |
 | --- | --- |
-| `Status() → s` | Latest schema 1 measurement or an `error` field. Refreshed every three seconds. |
+| `Status() → s` | Latest schema 1 measurement or an `error` field. Refreshed every three seconds. Each read also rechecks TPM presence and cache age. |
 | `Profile(s) → s` | Expanded embedded profile. Unknown names return InvalidArgs. |
 | `Changed()` signal | A measurement changed. Read Status again. |
 
@@ -43,8 +43,8 @@ Stunttux can save Status on a staging system before deployment, compare results 
 
 ## Privileged state and recovery
 
-The CLI embeds profile TOML and the sysctl allowlist at compile time. Profile selection replaces `/etc/tungral/active` atomically. Administrative operations serialize on `/var/lib/tungral/audit.jsonl`. Each begin and outcome record includes an operation ID, boot ID, Unix timestamp, user identifiers where available, reason, profiles and proposed changes. Runtime writes use a boot-specific snapshot in `last-sysctl.json` in the same directory. Check for an incomplete operation after a power failure. Separate files and kernel writes cannot form one atomic transaction.
+The CLI embeds profile TOML and the sysctl allowlist at compile time. Profile selection replaces `/etc/tungral/active` atomically. Administrative operations serialize on `/var/lib/tungral/audit.jsonl`. Each profile operation records its start and outcome, including an operation ID, boot ID, Unix timestamp, user identifiers where available, reason, profiles and proposed changes. Runtime writes use a boot-specific snapshot in `last-sysctl.json` in the same directory. Check for an incomplete operation after a power failure. Separate files and kernel writes cannot form one atomic transaction.
 
 ## Grid and session lock
 
-Grid stores two entries in a dedicated locked mapping excluded from core dumps. A private Unix socket under `$XDG_RUNTIME_DIR/tungral` accepts cancellation from the same UID. Panic checks the peer UID and PID. A waiting prompt clears the mapping before acknowledging cancellation. No passphrase travels over the socket. Only the GPG process receives the completed passphrase through a pipe. The synthetic workload runs in its own user unit without input from Grid or the daemon.
+Grid disables core files and stores two entries in a dedicated locked mapping excluded from core dumps. A private Unix socket under `$XDG_RUNTIME_DIR/tungral` accepts cancellation from the same UID. Panic checks the peer UID and PID. A waiting prompt clears the mapping before acknowledging cancellation. The default client sends the request and disconnects. The panel and `panic --wipe` wait for acknowledgments within a shared five-second deadline. No passphrase travels over the socket. Only the GPG process receives the completed passphrase through a pipe. The synthetic workload runs in its own user unit without input from Grid or the daemon.

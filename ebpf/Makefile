@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MPL-2.0
 BUILD ?= build
 CLANG ?= clang
 CFLAGS ?= -O2 -Wall -Wextra -Werror

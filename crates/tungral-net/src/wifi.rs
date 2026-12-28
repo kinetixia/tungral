@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 use crate::execute;
 use anyhow::{Result, ensure};
 use std::process::Command;

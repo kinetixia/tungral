@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MPL-2.0
 """Exercise undo with a mock nftables set without changing the host."""
 import importlib.util
 from pathlib import Path

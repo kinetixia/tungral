@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Use a trusted release key and absolute paths in the signed manifest.
 set -euo pipefail
 cd /etc/tungral/integrity

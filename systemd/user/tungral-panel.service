@@ -1,0 +1,22 @@
+[Unit]
+Description=Tungral desktop security panel
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/tungral-panel
+Slice=tungral.slice
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%t
+PrivateTmp=yes
+BindReadOnlyPaths=-/tmp/.X11-unix
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target

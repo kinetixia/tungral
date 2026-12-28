@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 use anyhow::{Result, ensure};
 use std::{
@@ -9,6 +10,7 @@ use std::{
 use tungral_net::wids::{Baseline, Detector};
 
 fn main() -> Result<()> {
+    tungral_kernel::disable_core_dumps()?;
     let cfg = Baseline::parse(&fs::read_to_string("/etc/tungral/wids.json")?)?;
     let mut d = Detector::default();
     let start = Instant::now();

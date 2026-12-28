@@ -3,6 +3,8 @@ Description=Tungral status and alerts
 After=dbus.service
 
 [Service]
+LimitCORE=0
+RestrictSUIDSGID=yes
 Type=dbus
 BusName=io.github.kinetixia.Tungral1
 ExecStart=/usr/local/bin/tungrald

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("Linux x86_64 is required");
@@ -187,6 +188,10 @@ fn scope(p: &Profile) -> Command {
         "NoNewPrivileges=yes",
         "-p",
         "MemorySwapMax=0",
+        "-p",
+        "LimitCORE=0",
+        "-p",
+        "LockPersonality=yes",
         "-p",
         &format!("MemoryMax={}M", p.memory_mib),
         "-p",

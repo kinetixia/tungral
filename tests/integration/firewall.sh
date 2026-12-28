@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 # Use a private network namespace without host interfaces.
 set -euo pipefail
 cd "$(dirname "$0")/../.."

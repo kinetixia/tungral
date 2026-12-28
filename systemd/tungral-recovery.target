@@ -1,0 +1,7 @@
+[Unit]
+Description=Tungral authenticated recovery
+Requires=sysinit.target tungral-recovery.service
+After=sysinit.target tungral-recovery.service
+Conflicts=multi-user.target graphical.target shutdown.target
+Before=shutdown.target
+ConditionKernelCommandLine=tungral.recovery=1

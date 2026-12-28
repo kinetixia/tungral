@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 cd "$(dirname "$0")/.."
 dest=${DESTDIR:-}
@@ -10,7 +11,11 @@ for item in tungral tungrald tungral-sandbox tungral-wids; do
 done
 install -d "$dest/etc/tungral" "$dest/usr/local/bin" "$dest/usr/local/libexec/tungral"
 install -m 755 "$bin"/{tungral,tungrald,tungral-sandbox,tungral-wids} "$dest/usr/local/bin/"
-install -m 755 scripts/{build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh} "$dest/usr/local/libexec/tungral/"
+install -m 755 scripts/{recovery-login.sh,recovery-session.sh,build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh} "$dest/usr/local/libexec/tungral/"
+install -Dm755 scripts/tungral-isolated.sh "$dest/usr/local/bin/tungral-isolated"
+for item in LICENSE TRADEMARK.md; do
+    install -Dm644 "$item" "$dest/usr/local/share/doc/tungral/$item"
+done
 install -Dm755 ui/tungral-panel.py "$dest/usr/local/bin/tungral-panel"
 install -Dm644 ui/assets/obsidian.css "$dest/usr/local/share/tungral/obsidian.css"
 install -Dm644 ui/tungral.desktop "$dest/usr/local/share/applications/tungral.desktop"
@@ -18,8 +23,10 @@ for item in configs/dbus/*.conf; do
     install -Dm644 "$item" "$dest/etc/dbus-1/system.d/${item##*/}"
 done
 install -Dm644 configs/sysusers/tungral.conf "$dest/usr/lib/sysusers.d/tungral.conf"
-install -Dm644 systemd/user/tungral-grid-decoy.service "$dest/usr/local/lib/systemd/user/tungral-grid-decoy.service"
-for unit in systemd/*.service systemd/*.timer; do
+for unit in systemd/user/*.service systemd/user/*.slice; do
+    install -Dm644 "$unit" "$dest/usr/local/lib/systemd/user/${unit##*/}"
+done
+for unit in systemd/*.service systemd/*.timer systemd/*.target; do
     if [[ $unit = systemd/tungral-lsm.service ]]; then
         [[ -x $bpf/tungral-monitor ]] || continue
         install -m755 "$bpf/tungral-monitor" "$dest/usr/local/libexec/tungral/"

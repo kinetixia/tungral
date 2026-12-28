@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! A visible, opt-in workload. No input, keys or scheduling signals from Grid.
 use aes::{
     Aes256,

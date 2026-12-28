@@ -1,7 +1,8 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: MPL-2.0
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <bpf/btf.h>
+#include <sys/resource.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -35,6 +36,10 @@ static int publish(int map)
 
 int main(int argc, char **argv)
 {
+    const struct rlimit zero = {0, 0};
+    /* Core file size on Linux x86_64. */
+    if (setrlimit(4, &zero) != 0)
+        return EXIT_FAILURE;
     if (argc != 2)
         return EXIT_FAILURE;
     struct bpf_object *obj = bpf_object__open_file(argv[1], NULL);
