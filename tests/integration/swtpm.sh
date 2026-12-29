@@ -49,4 +49,42 @@ tpm2_readpublic -Q -c 0x81010002 -f pem -o ak.pem
 tpm2_pcrextend "11:sha256=$(printf test | sha256sum | cut -d' ' -f1)"
 reject
 grep -Fq '"verified":false' "$work/test.sock.tungral.json"
+
+# A baseline collected over two boots of the emulator covers PCR 13 and 15.
+reboot() {
+    tpm2_shutdown -c
+    kill "$pid"
+    wait "$pid" || true
+    rm -f test.sock test.sock.ctrl
+    swtpm socket --tpm2 --tpmstate dir="$work" --ctrl type=unixio,path="$work/test.sock.ctrl" \
+        --server type=unixio,path="$work/test.sock" --flags not-need-init 2>>swtpm.log &
+    pid=$!
+    for _ in {1..100}; do [[ -S test.sock ]] && break; sleep .03; done
+    tpm2_startup -c
+}
+collect() { "$bin" attest --swtpm "$work/test.sock" --baseline "$work/new"; }
+reboot
+collect | grep -q 'First reading'
+if collect >/dev/null 2>&1; then echo 'Second step accepted without a reboot' >&2; exit 1; fi
+reboot
+collect | grep -q 'Baseline ready'
+grep -qx 'sha256:0,2,4,7,11,12,13,15' new/pcr.list
+cp trusted.gpg new/
+gpg --batch --detach-sign new/manifest
+attest_new() { "$bin" attest --swtpm "$work/test.sock" --trust "$work/new" >/dev/null 2>&1; }
+attest_new
+cp new/pcr.list list
+# Narrowing or removing the selection, with or without matching values, breaks the signature binding.
+echo 'sha256:0,2,4,7,11,12' > new/pcr.list
+if attest_new; then echo 'Accepted a narrowed selection' >&2; exit 1; fi
+rm new/pcr.list
+if attest_new; then echo 'Accepted a removed selection' >&2; exit 1; fi
+cp list new/pcr.list
+attest_new
+for pcr in 13 15; do
+    reboot
+    attest_new
+    tpm2_pcrextend "$pcr:sha256=$(printf test | sha256sum | cut -d' ' -f1)"
+    if attest_new; then echo "Accepted a changed PCR $pcr" >&2; exit 1; fi
+done
 echo 'swtpm OK (test only)'
