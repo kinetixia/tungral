@@ -27,7 +27,9 @@
 [![License MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-16836b)](LICENSE)
 [![Build verified locally](https://img.shields.io/badge/build-verified%20locally-267149)](CONTRIBUTING.md)
 
-**v0.2.0 · OPSEC ∞** targets Debian 13 and compatible Linux x86_64 workstations. Measure boot integrity, inspect live protection and run selected programs offline. Start with a read-only audit. Use a disposable system and an independent recovery console for the first installation.
+**Tungral** is a hardening toolkit for Debian 13 and compatible x86_64 Linux workstations. It checks boot integrity, reports active security controls and runs selected applications in offline sandboxes.
+
+Start with a read-only audit. For the first installation, use a disposable system with an independent recovery console.
 
 **Installation changes security policy.** Build with `make -C ebpf` as well as Cargo. A live `sudo scripts/install.sh` enables and starts the BPF LSM service in enforce mode on a supported systemd host. It installs eight AppArmor policies and loads them when the parser is available. The system profiles can interrupt networking, graphics, audio and Bluetooth. Review the [rollback instructions](docs/hardening-guide.md#apparmor-profiles) first. Use `DESTDIR` for staging or `--no-system-profiles` to install only the three Tungral profiles on a fresh machine.
 

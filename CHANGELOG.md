@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.2.0 — OPSEC ∞
+## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.
 - Add audited user manager policy, rollback, volatile mounts, optional temporary home and a reboot path with a bounded shutdown scrub.
