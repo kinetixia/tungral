@@ -70,7 +70,8 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-grid/src/decoy.rs`](../crates/tungral-grid/src/decoy.rs) | Time-limited synthetic workload and telemetry |
 | [`crates/tungral-grid/src/lib.rs`](../crates/tungral-grid/src/lib.rs) | Locked entry buffers and GPG input |
 | [`crates/tungral-kernel/Cargo.toml`](../crates/tungral-kernel/Cargo.toml) | Workspace or package manifest |
-| [`crates/tungral-kernel/src/apparmor.rs`](../crates/tungral-kernel/src/apparmor.rs) | AppArmor profile inventory and reload checks |
+| [`crates/tungral-kernel/src/apparmor.rs`](../crates/tungral-kernel/src/apparmor.rs) | AppArmor profile, process and conflict checks |
+| [`crates/tungral-kernel/src/apparmor/attach.rs`](../crates/tungral-kernel/src/apparmor/attach.rs) | Attachment paths of declared and loaded profiles |
 | [`crates/tungral-kernel/src/deployment.rs`](../crates/tungral-kernel/src/deployment.rs) | Runtime changes, audit journal and recovery |
 | [`crates/tungral-kernel/src/deployment/managed.rs`](../crates/tungral-kernel/src/deployment/managed.rs) | Audited changes to managed files and session policy |
 | [`crates/tungral-kernel/src/deployment/storage.rs`](../crates/tungral-kernel/src/deployment/storage.rs) | Volatile storage requests and live state |
@@ -111,7 +112,7 @@ The BPF LSM service defaults to enforcement with an explicit monitoring override
 | File | Purpose |
 | --- | --- |
 | [`ebpf/Makefile`](../ebpf/Makefile) | BPF and loader build |
-| [`ebpf/monitor.c`](../ebpf/monitor.c) | BTF checks, LSM attachment and counter publication |
+| [`ebpf/monitor.c`](../ebpf/monitor.c) | Kernel checks, LSM attachment, self-test and counter publication |
 | [`ebpf/policy.h`](../ebpf/policy.h) | Shared policy modes and counter indices |
 | [`ebpf/tungral_lsm.bpf.c`](../ebpf/tungral_lsm.bpf.c) | Six hooks and two enforced restrictions |
 
@@ -194,7 +195,7 @@ Fuzz targets and local integration checks.
 | [`tests/integration/guest.sh`](../tests/integration/guest.sh) | Disposable guest checks |
 | [`tests/integration/isolation.c`](../tests/integration/isolation.c) | Landlock and seccomp probe |
 | [`tests/integration/lsm.c`](../tests/integration/lsm.c) | Guest checks for BPF and ptrace decisions |
-| [`tests/integration/packaging.py`](../tests/integration/packaging.py) | Staged install, AppArmor and recovery checks |
+| [`tests/integration/packaging.py`](../tests/integration/packaging.py) | Staged install, AppArmor, LSM unit and recovery checks |
 | [`tests/integration/panel.py`](../tests/integration/panel.py) | Headless GTK4 checks |
 | [`tests/integration/release.py`](../tests/integration/release.py) | Dry run inventory and signing checks |
 | [`tests/integration/swtpm.sh`](../tests/integration/swtpm.sh) | Disposable simulated TPM and negative tests |

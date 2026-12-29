@@ -3,10 +3,13 @@
 set -euo pipefail
 shopt -s nullglob
 cd "$(dirname "$0")/.."
-system_profiles=yes
-if [[ ${1:-} == --no-system-profiles ]]; then system_profiles=no; shift; fi
+system_profiles=installed
+case ${1:-} in
+    --system-profiles) system_profiles=all; shift ;;
+    --no-system-profiles) system_profiles=none; shift ;;
+esac
 if (( $# )); then
-    echo 'Usage: install.sh [--no-system-profiles]' >&2
+    echo 'Usage: install.sh [--system-profiles | --no-system-profiles]' >&2
     echo 'Set DESTDIR to an absolute staging directory to inspect files before a live install.' >&2
     exit 2
 fi
@@ -21,6 +24,42 @@ if [[ -z $dest && ( ! -x $bpf/tungral-monitor || ! -f $bpf/tungral_lsm.bpf.o ) ]
 fi
 for item in tungral tungrald tungral-sandbox tungral-wids; do
     [[ -x $bin/$item ]] || { echo "Missing $bin/$item" >&2; exit 1; }
+done
+# Profiles are chosen before anything is written, so a failed check changes nothing.
+label() { if [[ $1 == tungral* ]]; then echo "$1"; else echo "tungral-$1"; fi; }
+present() {
+    [[ -e $dest/etc/apparmor.d/tungral.$1 ]] && return 0
+    [[ -z $dest ]] && grep -qs "^$(label "$1") (" /sys/kernel/security/apparmor/profiles
+}
+profiles=(tungrald tungral-panel tungral-wids)
+kept=()
+remove=()
+for name in NetworkManager Xorg bluetoothd pipewire weston; do
+    if [[ $system_profiles == all ]]; then
+        profiles+=("$name")
+    elif present "$name"; then
+        if [[ $system_profiles == none ]]; then remove+=("$name"); else profiles+=("$name"); kept+=("$name"); fi
+    fi
+done
+conflicts=$("$bin/tungral" apparmor conflicts --root "${dest:-/}")
+selected=()
+for name in "${profiles[@]}"; do
+    src=configs/apparmor/tungral-profiles/$name
+    if [[ ! -f $src ]]; then
+        if [[ -z $dest ]]; then echo "Missing profile $src" >&2; exit 1; fi
+        continue
+    fi
+    line=$(grep "^$name"$'\t' <<<"$conflicts") || { echo "No conflict check for the $name profile" >&2; exit 1; }
+    case ${line#*$'\t'} in
+        free)
+            # By file name the parser would skip a source that shares its name with a disabled profile.
+            if [[ -z $dest ]] && command -v apparmor_parser >/dev/null; then apparmor_parser -Q -T <"$src"; fi
+            selected+=("$name") ;;
+        conflict$'\t'*)
+            echo "Skipping the $name profile: ${line##*$'\t'} attaches to the same program, and two matching profiles leave it unconfined." >&2
+            if present "$name"; then remove+=("$name"); fi ;;
+        *) echo "Unexpected conflict check result: $line" >&2; exit 1 ;;
+    esac
 done
 install -d "$dest/etc/tungral" "$dest/usr/local/bin" "$dest/usr/local/libexec/tungral"
 install -m 755 "$bin"/{tungral,tungrald,tungral-sandbox,tungral-wids} "$dest/usr/local/bin/"
@@ -69,23 +108,24 @@ for tree in configs profiles; do
         install -Dm644 "$item" "$dest/usr/local/share/tungral/$item"
     done < <(find "$tree" -type f -print0)
 done
-profiles=(tungrald tungral-panel tungral-wids)
-if [[ $system_profiles == yes ]]; then profiles+=(NetworkManager Xorg bluetoothd pipewire weston); fi
-selected=()
-for name in "${profiles[@]}"; do
-    src=configs/apparmor/tungral-profiles/$name
-    if [[ ! -f $src ]]; then
-        if [[ -z $dest ]]; then echo "Missing profile $src" >&2; exit 1; fi
-        continue
+for name in "${remove[@]}"; do
+    file=$dest/etc/apparmor.d/tungral.$name
+    if [[ -z $dest ]] && grep -qs "^$(label "$name") (" /sys/kernel/security/apparmor/profiles; then
+        if [[ -f $file ]]; then apparmor_parser -R "$file"; else apparmor_parser -R "configs/apparmor/tungral-profiles/$name"; fi
     fi
-    if [[ -z $dest ]] && command -v apparmor_parser >/dev/null; then
-        apparmor_parser -Q -T "$src"
-    fi
-    selected+=("$name")
+    rm -f "$file"
+    echo "Removed the tungral.$name profile."
 done
 for name in "${selected[@]}"; do
     install -Dm644 "configs/apparmor/tungral-profiles/$name" "$dest/etc/apparmor.d/tungral.$name"
 done
+updated=()
+for name in "${kept[@]}"; do
+    if [[ " ${selected[*]} " == *" $name "* ]]; then updated+=("$name"); fi
+done
+if (( ${#updated[@]} )); then
+    echo "Updated the system profiles that were already installed: ${updated[*]}. --no-system-profiles removes them."
+fi
 if [[ -n $dest ]]; then
     if [[ -f $dest/usr/local/lib/systemd/system/tungral-lsm.service ]]; then
         install -d "$dest/etc/systemd/system/multi-user.target.wants"
@@ -105,8 +145,10 @@ fi
 if [[ -x $bpf/tungral-monitor && -d /run/systemd/system ]]; then
     systemctl daemon-reload
     systemctl enable tungral-lsm.service
-    systemctl restart tungral-lsm.service
-    systemctl is-active --quiet tungral-lsm.service
+    if ! systemctl restart tungral-lsm.service || ! systemctl is-active --quiet tungral-lsm.service; then
+        echo 'BPF LSM enforcement did not start. See journalctl -u tungral-lsm.service.' >&2
+        exit 1
+    fi
 else
     echo 'LSM loader unavailable or systemd offline. Check tungral doctor before use.' >&2
 fi

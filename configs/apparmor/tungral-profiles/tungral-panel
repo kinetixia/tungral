@@ -1,11 +1,15 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-profile tungral-panel /usr/local/bin/tungral-panel {
+profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
     include <abstractions/base>
     /usr/local/bin/tungral-panel mr,
     include <abstractions/gtk>
     include <abstractions/fonts>
+    include <abstractions/freedesktop.org>
+    include <abstractions/mesa>
+    include <abstractions/vulkan>
+    include <abstractions/python>
     include <abstractions/dconf>
     include <abstractions/wayland>
     include <abstractions/dri-common>
@@ -27,8 +31,9 @@ profile tungral-panel /usr/local/bin/tungral-panel {
     /usr/share/{glib-2.0,icons,mime,gtk-4.0,X11}/** r,
     /etc/{passwd,group,nsswitch.conf} r,
     owner /run/user/@{uid}/tungral/ rw,
-    owner /run/user/@{uid}/tungral-panel/fontconfig/ rw,
-    owner /run/user/@{uid}/tungral-panel/fontconfig/** rwkl,
+    include <abstractions/dri-enumerate>
+    # XDG_CACHE_HOME of the panel unit: font and shader caches.
+    owner /run/user/@{uid}/tungral-panel/{,**} rwkl,
     owner /run/user/@{uid}/tungral/grid-*.sock rw,
     owner /run/user/@{uid}/tungral-grid-decoy/status.json r,
     owner /run/user/@{uid}/systemd/private rw,
@@ -53,13 +58,15 @@ profile tungral-panel /usr/local/bin/tungral-panel {
     /sys/class/rfkill/ r,
     /sys/devices/**/rfkill*/{type,soft,hard} r,
 
-    deny /dev/{mem,kmem,port,tpm*} rw,
-    deny /sys/kernel/debug{,/,/**} rw,
-    deny /proc/sys/** w,
-    deny /etc/tungral{,/,/**} wklx,
-    deny /var/lib/tungral{,/,/**} rwklx,
-    deny /usr/local/{bin,libexec}/tungral** wkl,
-    deny capability sys_module,
-    deny capability sys_boot,
-    deny capability sys_ptrace,
+    audit deny /dev/{mem,kmem,port,tpm*} rw,
+    audit deny /sys/kernel/debug{,/,/**} rw,
+    audit deny /proc/sys/** w,
+    audit deny /etc/tungral{,/,/**} wklx,
+    audit deny /var/lib/tungral{,/,/**} rwklx,
+    audit deny /usr/local/{bin,libexec}/tungral** wkl,
+    audit deny capability sys_module,
+    audit deny capability sys_boot,
+    audit deny capability sys_ptrace,
+
+    include if exists <local/tungral-panel>
 }

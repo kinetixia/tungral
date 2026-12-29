@@ -10,6 +10,10 @@
 - Mount per-user runtime directories with `noswap` while the storage policy is active.
 - Preserve a locally edited `/etc/tungral/amnesia.conf` when running `amnesia off`. Check kernel support for tmpfs `noswap` before saving a request.
 - Install the boot generator in `/etc/systemd/system-generators`, which is available when `/usr/local` is a separate file system.
+- Refuse to load the BPF LSM policy when `bpf` is missing from the active LSM list, test the hooks before reporting readiness and restart the loader after a failure. `doctor` and TG-LSM-01 no longer accept a status report alone as proof of enforcement.
+- Judge AppArmor confinement by the running processes. Add `tungral apparmor conflicts`, which lists profiles that attach to the same program.
+- Install three AppArmor profiles by default. `--system-profiles` adds the five profiles for system programs, `--no-system-profiles` removes them, and the installer skips a profile that conflicts with an existing attachment.
+- Correct the NetworkManager, Xorg, bluetoothd, PipeWire and Weston profiles for Debian 13 and add local include files.
 
 ## v0.2.0
 

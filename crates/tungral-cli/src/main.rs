@@ -26,10 +26,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Show or reload the installed AppArmor profiles.
+    /// Show or reload the installed AppArmor profiles, or list other profiles for their programs.
     Apparmor {
-        #[arg(value_parser=["status","reload"])]
+        #[arg(value_parser=["status","reload","conflicts"])]
         action: String,
+        /// Installation tree that `conflicts` reads.
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
     },
     /// Preview or manage the user manager policy. Changes take effect on a fresh login.
     SessionHarden {
@@ -184,10 +187,20 @@ fn recover(op: Operation<'_>, reason: &str) -> Result<()> {
 fn main() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
     match Cli::parse().action {
-        Action::Apparmor { action } => println!(
-            "{}",
-            serde_json::to_string_pretty(&kernel::apparmor::status(action == "reload")?)?
-        ),
+        Action::Apparmor { action, root } if action == "conflicts" => {
+            let (lines, notes) = kernel::apparmor::conflicts(&root)?;
+            for note in notes {
+                eprintln!("{note}");
+            }
+            println!("{}", lines.join("\n"));
+        }
+        Action::Apparmor { action, root } => {
+            ensure!(root.as_os_str() == "/", "--root applies to conflicts only");
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&kernel::apparmor::status(action == "reload")?)?
+            );
+        }
         Action::SessionHarden { commit, rollback } => {
             if commit || rollback {
                 deployment::managed::session(!rollback)?;
@@ -400,6 +413,7 @@ mod tests {
             "panic --wipe",
             "panic --full-wipe",
             "apparmor reload",
+            "apparmor conflicts --root /tmp/stage",
             "sandbox run --vm auto -- /usr/bin/true",
             "sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/true",
             "session-harden --commit",

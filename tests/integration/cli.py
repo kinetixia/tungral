@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 BIN = Path(sys.argv[1]).resolve()
@@ -115,7 +116,20 @@ for row in controls:
     assert {"control_id", "severity", "status", "evidence"} <= row.keys()
     assert len(row["mapping"]) == 2 and row["status"] in {"pass", "fail", "not_applicable"}
 assert "TG-AA-01" in invoke("audit", "--cis", "--markdown")
-assert len(json.loads(invoke("apparmor", "status"))) == 8
+evidence = {row["control_id"]: row["evidence"] for row in controls}
+assert evidence["TG-LSM-01"].keys() == {"report", "active_lsms", "unit_state"}
+entries = json.loads(invoke("apparmor", "status"))
+assert len(entries) == 8
+for entry in entries:
+    assert entry["state"] in {"confined", "unconfined", "no_process", "unknown"}, entry
+    assert isinstance(entry["passed"], bool) and entry["program"].startswith("/"), entry
+with tempfile.TemporaryDirectory() as tree:
+    profiles = Path(tree) / "etc/apparmor.d"
+    profiles.mkdir(parents=True)
+    (profiles / "Xorg").write_text("profile Xorg /usr/lib/xorg/Xorg flags=(complain) {\n}\n")
+    lines = invoke("apparmor", "conflicts", "--root", tree).splitlines()
+    assert "Xorg\tconflict\t/etc/apparmor.d/Xorg" in lines and "weston\tfree" in lines, lines
+    invoke("apparmor", "status", "--root", tree, ok=False)
 assert "NoNewPrivileges=yes" in invoke("session-harden")
 invoke("session-harden", "--commit", "--rollback", ok=False)
 check_saved_requests()
@@ -133,7 +147,9 @@ doctor = json.loads(invoke("doctor"))
 assert doctor["storage"].keys() == storage.keys()
 assert any("olatile storage" in s for s in doctor["warnings"]) == (
     doctor["storage"]["state"] in {"degraded", "pending_reboot", "recovery"})
-assert {"boot", "logind", "tpm", "apparmor", "lsm", "storage"} <= doctor.keys()
+assert {"boot", "logind", "tpm", "apparmor", "lsm", "lsm_unit", "active_lsms", "storage"} <= doctor.keys()
+if doctor["active_lsms"] is not None and "bpf" not in doctor["active_lsms"].split(","):
+    assert any("bpf is not in the active LSM list" in s for s in doctor["warnings"])
 assert len(doctor["tpm"]["devices"]) == 2
 if not doctor["boot"]["dm_verity_root"]:
     assert any("HIGH:" in s for s in doctor["warnings"])

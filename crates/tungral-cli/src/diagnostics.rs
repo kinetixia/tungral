@@ -30,6 +30,73 @@ fn passed(state: &Value, name: &str) -> bool {
     })
 }
 
+/// The three sources that must agree before BPF LSM counts as enforcing.
+pub fn lsm_evidence(state: &Value) -> Value {
+    json!({"report":state["lsm"],"active_lsms":read("/sys/kernel/security/lsm"),
+        "unit_state":command("/usr/bin/systemctl",
+            &["show", "-p", "ActiveState", "--value", "--", "tungral-lsm.service"])})
+}
+
+fn bpf_listed(evidence: &Value) -> Option<bool> {
+    evidence["active_lsms"]
+        .as_str()
+        .map(|list| list.split(',').any(|name| name.trim() == "bpf"))
+}
+
+pub fn lsm_enforcing(evidence: &Value) -> bool {
+    evidence["report"]["mode"] == "enforce"
+        && bpf_listed(evidence) == Some(true)
+        && evidence["unit_state"] == "active"
+}
+
+fn lsm_warnings(evidence: &Value, installed: bool) -> Vec<&'static str> {
+    let listed = bpf_listed(evidence);
+    let mut warnings = Vec::new();
+    if listed == Some(false) {
+        warnings.push("HIGH: bpf is not in the active LSM list, so no BPF LSM hook runs");
+    }
+    if !installed {
+        return warnings;
+    }
+    if listed.is_none() {
+        warnings.push("HIGH: the active LSM list cannot be read, BPF LSM is unconfirmed");
+    }
+    match evidence["report"]["mode"].as_str() {
+        Some("enforce") if evidence["unit_state"] != "active" => warnings
+            .push("HIGH: a BPF LSM report says enforce, but tungral-lsm.service is not active"),
+        Some("enforce") => {}
+        Some("monitor") => {
+            warnings.push("HIGH: BPF LSM is in monitor mode, no operation is denied");
+        }
+        _ => warnings.push("HIGH: no recent BPF LSM report, enforcement is unconfirmed"),
+    }
+    warnings
+}
+
+fn lsm_installed() -> bool {
+    ["/etc", "/usr/local/lib", "/usr/lib"].iter().any(|dir| {
+        fs::symlink_metadata(format!("{dir}/systemd/system/tungral-lsm.service")).is_ok()
+    })
+}
+
+fn apparmor_warning(status: &Value) -> Option<&'static str> {
+    let failing: Vec<_> = status
+        .as_array()?
+        .iter()
+        .filter(|entry| entry["passed"] != true)
+        .collect();
+    let any = |state: &str| failing.iter().any(|entry| entry["state"] == state);
+    if failing.is_empty() {
+        None
+    } else if any("unconfined") {
+        Some("HIGH: a program runs unconfined or in complain mode, restart it (see apparmor)")
+    } else if any("unknown") {
+        Some("AppArmor confinement cannot be fully read, run doctor as root")
+    } else {
+        Some("HIGH: an installed program has no enforcing AppArmor profile (see apparmor)")
+    }
+}
+
 fn hardware() -> Value {
     let devices = ["/dev/tpmrm0", "/dev/tpm0"].map(|p| {
         json!({
@@ -170,21 +237,70 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     }
     let storage = tungral_kernel::deployment::storage::status()?;
     warnings.extend(storage["state"].as_str().and_then(storage_warning));
+    let lsm = lsm_evidence(&state);
+    warnings.extend(lsm_warnings(&lsm, lsm_installed()));
+    let apparmor = apparmor::status(false)?;
+    warnings.extend(apparmor_warning(&apparmor));
     let report = json!({"boot":boot,"warnings":warnings,"tpm":hardware(),"attestation":state["attestation_status"],
-        "logind":sessions(),"apparmor":apparmor::status(false)?,"lsm":state["lsm"],"active_lsms":read("/sys/kernel/security/lsm"),
-        "runtimes":tungral_sandbox::runtimes(),"storage":storage});
+        "logind":sessions(),"apparmor":apparmor,"lsm":lsm["report"],"lsm_unit":lsm["unit_state"],
+        "active_lsms":lsm["active_lsms"],"runtimes":tungral_sandbox::runtimes(),"storage":storage});
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     #[test]
     fn storage_states_that_need_a_warning() {
         let warn = super::storage_warning;
         assert!(warn("degraded").is_some_and(|w| w.starts_with("HIGH:")));
         assert!(warn("pending_reboot").is_some() && warn("recovery").is_some());
         assert!(warn("off").is_none() && warn("active").is_none());
+    }
+
+    #[test]
+    fn lsm_needs_a_report_the_list_and_the_unit() {
+        let evidence = |mode: Option<&str>, list: Option<&str>, unit: Option<&str>| {
+            let report = mode.map(|mode| json!({"mode":mode}));
+            json!({"report":report,"active_lsms":list,"unit_state":unit})
+        };
+        let list = Some("lockdown,capability,apparmor,bpf");
+        let good = evidence(Some("enforce"), list, Some("active"));
+        assert!(super::lsm_enforcing(&good));
+        assert!(super::lsm_warnings(&good, true).is_empty());
+        for bad in [
+            evidence(None, list, Some("active")),
+            evidence(Some("monitor"), list, Some("active")),
+            evidence(Some("enforce"), Some("apparmor,bpfilter"), Some("active")),
+            evidence(Some("enforce"), None, Some("active")),
+            evidence(Some("enforce"), list, Some("failed")),
+            evidence(Some("enforce"), list, None),
+        ] {
+            assert!(!super::lsm_enforcing(&bad), "{bad}");
+            let warnings = super::lsm_warnings(&bad, true);
+            assert!(warnings.iter().any(|w| w.starts_with("HIGH:")), "{bad}");
+        }
+        let monitor = evidence(Some("monitor"), list, Some("active"));
+        assert!(super::lsm_warnings(&monitor, true)[0].contains("monitor mode"));
+        let absent = evidence(None, Some("apparmor"), Some("inactive"));
+        assert!(super::lsm_warnings(&absent, false)[0].contains("bpf is not"));
+        assert_eq!(
+            super::lsm_warnings(&evidence(None, list, None), false).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn apparmor_warnings_follow_the_failing_entries() {
+        let warn = |state: &str, passed: bool| {
+            super::apparmor_warning(&json!([{"state":state,"passed":passed}]))
+        };
+        assert_eq!(warn("confined", true), None);
+        assert!(warn("unconfined", false).is_some_and(|w| w.contains("unconfined")));
+        assert!(warn("unknown", false).is_some_and(|w| w.contains("root")));
+        assert!(warn("no_process", false).is_some_and(|w| w.contains("no enforcing")));
     }
 
     #[test]

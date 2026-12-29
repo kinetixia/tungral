@@ -1,17 +1,21 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-profile tungral-bluetoothd /usr/libexec/bluetooth/bluetoothd {
+profile tungral-bluetoothd /usr/libexec/bluetooth/bluetoothd flags=(attach_disconnected) {
     include <abstractions/base>
     /usr/libexec/bluetooth/bluetoothd mr,
     include <abstractions/dbus-strict>
     unix (connect, send, receive) type=stream peer=(addr=none),
     dbus (send, receive) bus=system,
     dbus bind bus=system name=org.bluez,
+    # Has no effect on a kernel without D-Bus mediation, which includes Debian 13.
+    audit deny dbus send bus=system path=/org/freedesktop/systemd1{,/**},
     capability net_admin,
     capability net_raw,
+    capability net_bind_service,
     network bluetooth,
     network netlink,
+    network alg seqpacket,
     /etc/{passwd,group,machine-id,nsswitch.conf} r,
     /etc/bluetooth/{,**} r,
     /usr/share/dbus-1/interfaces/org.bluez.* r,
@@ -20,15 +24,20 @@ profile tungral-bluetoothd /usr/libexec/bluetooth/bluetoothd {
     /run/bluetooth/{,**} rwk,
     /run/udev/data/** r,
     /dev/rfkill rw,
+    # Keyboards and mice, and remote control keys from audio devices.
+    /dev/{uhid,uinput} rw,
+    /proc/sys/kernel/hostname r,
     /sys/{class,devices}/** r,
 
-    deny /dev/{mem,kmem,port,tpm*} rw,
-    deny /sys/kernel/debug{,/,/**} rw,
-    deny /proc/sys/** w,
-    deny /etc/tungral{,/,/**} rwklx,
-    deny /var/lib/tungral{,/,/**} rwklx,
-    deny /usr/local/{bin,libexec}/tungral** wkl,
-    deny capability sys_module,
-    deny capability sys_boot,
-    deny capability sys_ptrace,
+    audit deny /dev/{mem,kmem,port,tpm*} rw,
+    audit deny /sys/kernel/debug{,/,/**} rw,
+    audit deny /proc/sys/** w,
+    audit deny /etc/tungral{,/,/**} rwklx,
+    audit deny /var/lib/tungral{,/,/**} rwklx,
+    audit deny /usr/local/{bin,libexec}/tungral** wkl,
+    audit deny capability sys_module,
+    audit deny capability sys_boot,
+    audit deny capability sys_ptrace,
+
+    include if exists <local/tungral-bluetoothd>
 }

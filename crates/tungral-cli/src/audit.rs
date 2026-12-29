@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use crate::diagnostics::command;
+use crate::diagnostics::{command, lsm_enforcing, lsm_evidence};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::MetadataExt, path::Path};
@@ -102,20 +102,17 @@ fn baseline(state: &Value, opts: &Audit) -> Vec<Value> {
         "Mandatory access controls",
         "AC-3",
         "high",
-        Some(
-            profiles
-                .as_array()
-                .is_some_and(|list| list.len() == 8 && list.iter().all(|p| p["mode"] == "enforce")),
-        ),
+        Some(apparmor::passed(&profiles)),
         profiles,
     );
+    let lsm = lsm_evidence(state);
     add(
         "TG-LSM-01",
         "Kernel hardening",
         "CM-6",
         "high",
-        Some(state["lsm"]["mode"] == "enforce"),
-        state["lsm"].clone(),
+        Some(lsm_enforcing(&lsm)),
+        lsm,
     );
     for (path, mask) in [
         ("/etc/passwd", 0o022),

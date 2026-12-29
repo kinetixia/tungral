@@ -42,11 +42,22 @@ case ${1:-} in
         old=$(cat /proc/sys/kernel/kptr_restrict)
         trap 'echo "$old" > /proc/sys/kernel/kptr_restrict' EXIT
         echo 0 > /proc/sys/kernel/kptr_restrict
+        # A daemon that starts before its profile is loaded stays unconfined.
+        if grep -q '^tungrald (' /sys/kernel/security/apparmor/profiles; then
+            apparmor_parser -R /etc/apparmor.d/tungral.tungrald
+        fi
+        systemctl restart tungrald.service
         tungral audit --cis --stig --markdown > /run/audit-before
         grep 'TG-kernel.kptr_restrict .* fail ' /run/audit-before
         grep -q 'TG-AA-01 .* fail ' /run/audit-before
         echo 2 > /proc/sys/kernel/kptr_restrict
         "$0" profiles
+        daemon=$(systemctl show -p MainPID --value tungrald.service)
+        tungral apparmor status | tr -d ' \n' > /run/apparmor-status
+        grep -q "\"unconfined\":\[$daemon\]" /run/apparmor-status
+        tungral audit --cis --stig --markdown > /run/audit-loaded
+        grep -q 'TG-AA-01 .* fail ' /run/audit-loaded
+        systemctl try-restart NetworkManager.service bluetooth.service tungrald.service
         tungral audit --cis --stig --markdown > /run/audit-after
         grep 'TG-kernel.kptr_restrict .* pass ' /run/audit-after
         grep -q 'TG-AA-01 .* pass ' /run/audit-after
@@ -140,23 +151,56 @@ case ${1:-} in
         tungral-isolated /usr/bin/echo AUTO_OK ;;
     profiles)
         tungral apparmor reload
-        for label in tungrald tungral-{wids,panel,NetworkManager,Xorg,bluetoothd,pipewire,weston}; do
+        for name in tungrald tungral-wids tungral-panel; do
+            [[ -f /etc/apparmor.d/tungral.$name ]] || fail "tungral.$name is not installed"
+        done
+        for file in /etc/apparmor.d/tungral.*; do
+            label=${file##*/tungral.}
+            [[ $label == tungral* ]] || label=tungral-$label
             grep -Fx "$label (enforce)" /sys/kernel/security/apparmor/profiles
         done
         echo PROFILES_OK ;;
     lsm)
-        # Each run needs a fresh loader in the given mode.
         mode=$2
-        # The service start must wait for the hooks and their first report.
-        grep -Fq "\"mode\":\"$mode\"" status.json
-        /usr/bin/probe "$mode"
-        setpriv --reuid=1000 --regid=1000 --clear-groups /usr/bin/probe "$mode"
-        sleep 6
-        count=0
-        if [[ $mode == enforce ]]; then count=1; fi
-        grep -F "\"mode\":\"$mode\",\"denied_bpf_load\":$count,\"denied_ptrace_attach\":$count" status.json
+        report=/run/tungral-lsm/status.json
+        unit=tungral-lsm.service
+        if [[ $mode == inactive ]]; then
+            # Boot this case with an lsm= list that has no bpf.
+            [[ ,$(< /sys/kernel/security/lsm), != *,bpf,* ]] || fail 'bpf is in the active LSM list'
+            [[ $(systemctl show -p ActiveState --value "$unit") == failed ]] || fail "$unit is not failed"
+            [[ $(systemctl show -p ExecMainStatus --value "$unit") == 78 ]] || fail 'the loader did not exit with 78'
+            [[ ! -e $report ]] || fail 'there is a status report without hooks'
+            tungral doctor > /run/diagnostics
+            grep -q 'HIGH: bpf is not in the active LSM list' /run/diagnostics
+            tungral audit --cis --stig --markdown > /run/audit-lsm
+            grep -q 'TG-LSM-01 .* fail ' /run/audit-lsm
+        else
+            # Each run needs a fresh loader in the given mode.
+            count=0
+            if [[ $mode == enforce ]]; then count=1; fi
+            probe_round() {
+                # The service start must wait for the hooks and their first report.
+                grep -Fq "\"mode\":\"$mode\"" "$report"
+                /usr/bin/probe "$mode"
+                setpriv --reuid=1000 --regid=1000 --clear-groups /usr/bin/probe "$mode"
+                sleep 6
+                grep -F "\"mode\":\"$mode\",\"denied_bpf_load\":$count,\"denied_ptrace_attach\":$count" "$report"
+            }
+            probe_round
+            # A killed loader comes back and applies the same mode.
+            first=$(systemctl show -p MainPID --value "$unit")
+            systemctl kill --kill-whom=main --signal=KILL "$unit"
+            for _ in {1..60}; do
+                sleep 1
+                second=$(systemctl show -p MainPID --value "$unit")
+                if [[ $second != 0 && $second != "$first" ]] && systemctl is-active --quiet "$unit"; then break; fi
+            done
+            [[ $second != 0 && $second != "$first" ]] || fail 'the loader did not come back'
+            systemctl is-active --quiet "$unit" || fail 'the restarted loader is not active'
+            probe_round
+        fi
         echo "LSM_OK $mode" ;;
     *)
-        echo 'Expected audit, session, mounts, restored, shutdown, gvisor, profiles or lsm MODE' >&2
+        echo 'Expected audit, session, mounts, restored, shutdown, gvisor, profiles or lsm monitor|enforce|inactive' >&2
         exit 2 ;;
 esac

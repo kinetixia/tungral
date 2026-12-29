@@ -1,22 +1,24 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-profile tungral-wids /usr/local/bin/tungral-wids {
+profile tungral-wids /usr/local/bin/tungral-wids flags=(attach_disconnected) {
     include <abstractions/base>
     /usr/local/bin/tungral-wids mr,
     # Only the frame reader runs here. dumpcap and TShark are separate processes.
     /etc/tungral/{active,wids.json} r,
     /run/tungral-wids/ r,
     /run/tungral-wids/{.tmp*,status.json} rw,
-    deny capability net_raw,
+    audit deny capability net_raw,
 
-    deny /dev/{mem,kmem,port,tpm*} rw,
-    deny /sys/kernel/debug{,/,/**} rw,
-    deny /proc/sys/** w,
-    deny /etc/tungral{,/,/**} wklx,
-    deny /var/lib/tungral{,/,/**} rwklx,
-    deny /usr/local/{bin,libexec}/tungral** wkl,
-    deny capability sys_module,
-    deny capability sys_boot,
-    deny capability sys_ptrace,
+    audit deny /dev/{mem,kmem,port,tpm*} rw,
+    audit deny /sys/kernel/debug{,/,/**} rw,
+    audit deny /proc/sys/** w,
+    audit deny /etc/tungral{,/,/**} wklx,
+    audit deny /var/lib/tungral{,/,/**} rwklx,
+    audit deny /usr/local/{bin,libexec}/tungral** wkl,
+    audit deny capability sys_module,
+    audit deny capability sys_boot,
+    audit deny capability sys_ptrace,
+
+    include if exists <local/tungral-wids>
 }

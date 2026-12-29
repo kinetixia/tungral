@@ -16,7 +16,7 @@ find "$stage" -type f
 
 Inspect the staged files in `$stage/usr/local/share/tungral`. The profile and configuration copies there serve as references. The CLI reads its built-in profiles and kernel baseline from the compiled binary. After changing the source templates, rebuild and reinstall before comparing `tungral apply --profile balanced` with the template.
 
-**Secure defaults change the running host.** Review the stage first. On a live installation the installer writes unit definitions, the D-Bus policy, sysusers entry and active AppArmor files. It preserves local settings under `/etc/tungral`. Inspect [AppArmor risks](#apparmor-profiles) and [BPF LSM requirements](#bpf-lsm-policy) before proceeding. Save any existing policies. Use `sudo scripts/install.sh --no-system-profiles` to omit the five distribution services on a fresh machine. A staging root never reloads the host.
+**Secure defaults change the running host.** Review the stage first. On a live installation the installer writes unit definitions, the D-Bus policy, sysusers entry and active AppArmor files. It preserves local settings under `/etc/tungral`. Inspect [AppArmor risks](#apparmor-profiles) and [BPF LSM requirements](#bpf-lsm-policy) before proceeding. Save any existing policies. Profiles for five distribution services are added only with `sudo scripts/install.sh --system-profiles`. A staging root never reloads the host.
 
 ```sh
 sudo scripts/install.sh
@@ -63,7 +63,15 @@ Start a fresh user manager after all sessions end. Check `systemctl show user@10
 
 ### AppArmor profiles
 
-All eight profiles use default deny. The live installer puts selected files in `/etc/apparmor.d/tungral.NAME` and runs `apparmor_parser -r -T` if available. A missing parser leaves installed files inactive until loaded. Loading can fail partway through. Review `sudo tungral apparmor status`, use `sudo tungral apparmor reload` to replace and verify the installed set, and restart affected services to attach new labels. A loaded label alone cannot prove process confinement. Reference copies under `/usr/local/share/tungral/configs` are inactive.
+All eight profiles use default deny. The installer adds the profiles for `tungrald`, `tungral-wids` and `tungral-panel`. `--system-profiles` adds NetworkManager, Xorg, bluetoothd, PipeWire and Weston. A later run without an option replaces the system profiles that are already installed with the current text and names them. `--no-system-profiles` unloads and removes them. The live installer puts selected files in `/etc/apparmor.d/tungral.NAME` and runs `apparmor_parser -r -T` if available. A missing parser leaves installed files inactive until loaded. Loading can fail partway through. Review `sudo tungral apparmor status`, use `sudo tungral apparmor reload` to replace and verify the installed set, and restart affected services to attach new labels. A loaded label alone cannot prove process confinement. Reference copies under `/usr/local/share/tungral/configs` are inactive.
+
+Two profiles that attach to the same path can leave the program unconfined. Before it writes anything the installer compares `/etc/apparmor.d` and the loaded profiles with the eight paths (`tungral apparmor conflicts`). Where another profile matches, the installer skips its own, removes an earlier `tungral.NAME` file for that program and names the other profile, which it leaves unchanged. Debian 13 ships `/etc/apparmor.d/Xorg` in complain mode, so the Tungral Xorg profile is skipped there. To use it instead, link the Debian file into `/etc/apparmor.d/disable/`, run `apparmor_parser -R /etc/apparmor.d/Xorg` and run the installer again. The kernel does not show where most loaded profiles attach. The command reports loaded profiles that it cannot compare because no file in `/etc/apparmor.d` declares them.
+
+`tungral apparmor status` and the `TG-AA-01` audit row judge running processes. Each of the eight programs that is installed needs an enforcing profile for its path, the Tungral one or another, and none of its processes may be unconfined or in complain mode. The default installation therefore fails the row on a system that has one of the five services without an enforcing profile. A process keeps the confinement it started with, so restart the service after loading a profile. Process data that cannot be read gives the state `unknown`, which does not pass. Run both as root. `tungral-panel` is a script: its profile attaches by the script path, and a copy started by naming the interpreter is reported as unconfined.
+
+Each profile includes `/etc/apparmor.d/local/LABEL`, such as `local/tungrald` or `local/tungral-NetworkManager`, for site rules that survive an upgrade.
+
+Debian 13's kernel does not mediate D-Bus messages or connections to Unix sockets. The `dbus` rules in these profiles have no effect there. A confined daemon that runs as root can still reach systemd through the system bus or `/run/systemd/private` and start a unit that runs unconfined. The `audit deny dbus` rules for systemd apply only on a kernel with D-Bus mediation.
 
 - `tungrald` reads the active profile, kernel measurements, radio state and runtime reports. The Debian base abstraction supplies the dynamic loader, cache and library rules. The daemon uses Unix sockets for D-Bus. Radio and interface status come from sysfs. It does not open a netlink socket.
 - `tungral-wids` reads the active profile and WIDS configuration, consumes the incoming stream and writes temporary files and `status.json` in its runtime directory. The capture pipeline runs dumpcap and TShark separately. This profile covers the reader only.
@@ -83,9 +91,9 @@ busctl call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 io.github
 sudo journalctl -k -g 'apparmor="DENIED"'
 ```
 
-For rollback from a local recovery console, use the actual installed filename. For example, run `sudo apparmor_parser -R /etc/apparmor.d/tungral.NetworkManager` and move that file outside `/etc/apparmor.d` to prevent reloading at boot. Restore the distribution profile if applicable, restart the affected service and inspect its label. Repeat only for affected profiles. Reinstalling with `--no-system-profiles` leaves any existing active files in place. If login fails use the [recovery procedure](#refusals-and-recovery) or trusted rescue media with administrative filesystem access.
+For rollback from a local recovery console, use the actual installed filename. For example, run `sudo apparmor_parser -R /etc/apparmor.d/tungral.NetworkManager` and move that file outside `/etc/apparmor.d` to prevent reloading at boot. Restore the distribution profile if applicable, restart the affected service and inspect its label. Repeat only for affected profiles. `sudo scripts/install.sh --no-system-profiles` unloads and removes all five system profiles. If login fails use the [recovery procedure](#refusals-and-recovery) or trusted rescue media with administrative filesystem access.
 
-**NetworkManager, Xorg, bluetoothd, PipeWire and Weston are included by default.** Their allowlists assume Debian paths and devices. Test network renewal, DNS updates, pairing, audio, graphics, login and suspend on the target hardware with an independent recovery console available. Additional plugins, display managers, network sysctl changes and devices may need narrow local rules. Resolve conflicting distribution policies before deployment.
+**The profiles for NetworkManager, Xorg, bluetoothd, PipeWire and Weston are optional.** Their allowlists assume Debian 13 paths and devices. Test network renewal, DNS updates, pairing, audio, graphics, login and suspend on the target hardware with an independent recovery console available. NetworkManager may write `/proc/sys/net` but not the kernel, memory, filesystem or user settings. Connection sharing, VPN plugins and other programs that NetworkManager would start are not allowed. Additional plugins, display managers and devices may need narrow local rules.
 
 ### Managed application launches
 
@@ -247,7 +255,7 @@ Local attestation runs after boot. Enforcing PCR policy at boot requires separat
 
 ## BPF LSM policy
 
-The default `tungral-lsm.service` needs a built object and loader, kernel BTF and an active BPF LSM. Live installation requires both BPF build products and enables and restarts the unit on a running systemd host. Otherwise protection can be absent. Verify `systemctl status tungral-lsm` and the current mode in `tungral doctor`. The service and loader both default to `enforce`. The loader checks hook signatures and freezes a read-only policy map before attachment. It signals systemd readiness only after attaching all hooks and writing the first report. Unknown modes fail startup. Every hook preserves an earlier refusal. Only operations reaching these hooks contribute to the counters.
+The default `tungral-lsm.service` needs a built object and loader, kernel BTF and an active BPF LSM. Live installation requires both BPF build products and enables and restarts the unit on a running systemd host. Otherwise protection can be absent. Verify `systemctl status tungral-lsm` and the current mode in `tungral doctor`. The service and loader both default to `enforce`. The loader requires `bpf` on the list in `/sys/kernel/security/lsm`, because hooks attach without it and never run. It checks hook signatures and freezes a read-only policy map before attachment. After attaching it opens a file, creates a socket, makes a BPF call and runs a ptrace access check against a child, and requires the four matching counters to rise. It signals systemd readiness only after this test. Every hook preserves an earlier refusal. Only operations reaching these hooks contribute to the counters.
 
 | Hook | Monitor | Enforce |
 | --- | --- | --- |
@@ -264,7 +272,11 @@ For deliberate diagnostic monitoring use `sudo systemctl edit tungral-lsm.servic
 Environment=TUNGRAL_LSM_MODE=monitor
 ```
 
-Restart with `sudo systemctl restart tungral-lsm.service` and inspect `/run/tungral-lsm/status.json` for `mode`, `denied_bpf_load` and `denied_ptrace_attach`. The loader publishes totals every five seconds. The daemon accepts reports up to 15 seconds old. If the loader stops, its unpinned links detach immediately. Remove the monitoring override and restart to restore enforcement. Each start resets counters.
+Restart with `sudo systemctl restart tungral-lsm.service` and inspect `/run/tungral-lsm/status.json` for `mode`, `denied_bpf_load` and `denied_ptrace_attach`. The loader publishes totals every five seconds. The daemon accepts reports up to 15 seconds old. A report that cannot be written leaves the hooks attached, and the journal records the failure and the recovery once. Remove the monitoring override and restart to restore enforcement. Each start resets counters.
+
+The links are not pinned, so they detach when the loader process ends. systemd restarts the unit after one second with no start limit. Nothing is enforced between the death of one loader and the readiness of the next. Exit status 78 marks a configuration error that a restart cannot clear: `bpf` missing from the active list, unsupported BTF, an unknown mode or wrong arguments. The unit then stays failed. Without `/sys/kernel/btf/vmlinux` systemd skips the unit. Add `bpf` to the `lsm=` kernel argument, keeping the other entries of the current list, if it is missing.
+
+`tungral doctor` reports the unit's `ActiveState` as `lsm_unit`. With the unit installed it warns when there is no recent enforce report, the mode is monitor, the unit is not active or `bpf` is missing from the active list. `TG-LSM-01` passes only with a recent enforce report, `bpf` active and the unit active.
 
 ## File integrity
 
@@ -281,7 +293,7 @@ TPM version comes from sysfs. A visible swtpm process does not prove a usable or
 | Controls | Evidence | Gaps |
 | --- | --- | --- |
 | TG-kernel.*, TG-net.*, TG-fs.*, TG-vm.* | Nine live sysctls compared to the compiled baseline | Persistence and stricter alternative settings require review |
-| TG-AA-01, TG-LSM-01, TG-SERVICE-01 | Eight enforced labels, recent loader report, active daemon and systemd properties | Test actual process labels, hooks and user services separately |
+| TG-AA-01, TG-LSM-01, TG-SERVICE-01 | Enforcing profiles and process labels of the installed programs, recent loader report with `bpf` and the unit active, active daemon and systemd properties | Profile contents, processes started later and hooks after the loader's own test |
 | TG-/etc/*, TG-mount-* | Owner, type and permission masks for three account files and nodev/nosuid on three temporary mounts | ACLs, other filesystems and mount namespaces |
 | TG-FW-01, TG-SSH-01 | Both live nftables chain policies and effective SSH root and empty-password settings | Rule order and SSH Match contexts require separate tests |
 | TG-TPM-01 and boot checks | Matching fresh hardware status, lockdown, UEFI flag, root mapping and active LSM list | Firmware ownership, enrollment and offline verification |

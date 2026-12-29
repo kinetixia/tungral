@@ -1,42 +1,74 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-profile tungral-Xorg /usr/lib/xorg/Xorg {
+profile tungral-Xorg /usr/lib/xorg/Xorg flags=(attach_disconnected) {
     include <abstractions/base>
     /usr/lib/xorg/Xorg mr,
     include <abstractions/dri-common>
+    include <abstractions/mesa>
     include <abstractions/fonts>
     include <abstractions/dbus-strict>
     include <abstractions/dbus-session-strict>
     dbus (send, receive) bus=system peer=(name=org.freedesktop.login1),
     dbus (send, receive) bus=session,
+    # Has no effect on a kernel without D-Bus mediation, which includes Debian 13.
+    audit deny dbus send bus=session path=/org/freedesktop/systemd1{,/**},
     network unix stream,
     network netlink raw,
     /etc/{passwd,group,nsswitch.conf} r,
     /run/udev/data/** r,
-    /sys/{class,devices,bus}/** r,
-    /dev/{tty[0-9]*,tty0,console} rw,
-    /dev/input/event* r,
+    /sys/{class,devices,bus}/{,**} r,
+    /dev/{tty,tty[0-9]*,console} rw,
+    /dev/input/event* rw,
+    /dev/fb[0-9]* rw,
+    /dev/{vga_arbiter,udmabuf} rw,
+    /{etc,usr/share}/glvnd/egl_vendor.d/{,*.json} r,
     /usr/share/X11/** r,
+    /usr/share/{drirc.d,libinput}/{,**} r,
+    /proc/cmdline r,
+    /proc/@{pid}/cmdline r,
     capability sys_tty_config,
     /usr/lib/xorg/modules/** mr,
     /etc/X11/{,**} r,
     /usr/share/xkeyboard-config/** r,
+    # The keyboard map compiler is started through the shell.
+    /usr/bin/dash rix,
     /usr/bin/xkbcomp rix,
-    /tmp/.X{11-unix/{,X*},*-lock} rwk,
+    /usr/lib/xorg/protocol.txt r,
+    owner /tmp/server-[0-9]*.xkm rw,
+    owner @{HOME}/.cache/mesa_shader_cache_db/marker rw,
+    # Tells xinit and display managers that the server is ready.
+    signal (send) set=(usr1),
+    /tmp/.X11-unix/{,X*} rwk,
+    # The server writes .tX<n>-lock and links it to .X<n>-lock.
+    owner /tmp/.{X,tX}[0-9]*-lock rwkl,
     owner @{HOME}/.Xauthority r,
+    owner @{HOME}/.local/{,share/} w,
     owner @{HOME}/.local/share/xorg/{,**} rw,
     owner /run/user/@{uid}/gdm/Xauthority r,
     /var/log/Xorg.* rw,
     /var/lib/xkb/{,**} rw,
 
-    deny /dev/{mem,kmem,port,tpm*} rw,
-    deny /sys/kernel/debug{,/,/**} rw,
-    deny /proc/sys/** w,
-    deny /etc/tungral{,/,/**} rwklx,
-    deny /var/lib/tungral{,/,/**} rwklx,
-    deny /usr/local/{bin,libexec}/tungral** wkl,
-    deny capability sys_module,
-    deny capability sys_boot,
-    deny capability sys_ptrace,
+    # Each of these is a check with a working fallback: the udev receive buffer,
+    # setuid before xkbcomp, legacy MTRR setup, the hard link test on the lock file,
+    # and DRM and PCI configuration reads that ask whether the caller is privileged.
+    deny capability net_admin,
+    deny capability setgid,
+    deny capability setuid,
+    deny capability dac_override,
+    deny capability sys_admin,
+    deny /proc/mtrr w,
+    # At exit the kernel signals the PAM helper of a unit that uses PAMName=.
+    deny signal (send) set=(term) peer=unconfined,
+    audit deny /dev/{mem,kmem,port,tpm*} rw,
+    audit deny /sys/kernel/debug{,/,/**} rw,
+    audit deny /proc/sys/** w,
+    audit deny /etc/tungral{,/,/**} rwklx,
+    audit deny /var/lib/tungral{,/,/**} rwklx,
+    audit deny /usr/local/{bin,libexec}/tungral** wkl,
+    audit deny capability sys_module,
+    audit deny capability sys_boot,
+    audit deny capability sys_ptrace,
+
+    include if exists <local/tungral-Xorg>
 }

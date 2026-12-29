@@ -1,7 +1,7 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-profile tungrald /usr/local/bin/tungrald {
+profile tungrald /usr/local/bin/tungrald flags=(attach_disconnected) {
     include <abstractions/base>
     /usr/local/bin/tungrald mr,
     include <abstractions/dbus-strict>
@@ -31,13 +31,15 @@ profile tungrald /usr/local/bin/tungrald {
     /sys/class/rfkill/ r,
     /sys/devices/**/rfkill*/{type,soft,hard} r,
 
-    deny /dev/{mem,kmem,port,tpm*} rw,
-    deny /sys/kernel/debug{,/,/**} rw,
-    deny /proc/sys/** w,
-    deny /etc/tungral{,/,/**} wklx,
-    deny /var/lib/tungral{,/,/**} rwklx,
-    deny /usr/local/{bin,libexec}/tungral** wkl,
-    deny capability sys_module,
-    deny capability sys_boot,
-    deny capability sys_ptrace,
+    audit deny /dev/{mem,kmem,port,tpm*} rw,
+    audit deny /sys/kernel/debug{,/,/**} rw,
+    audit deny /proc/sys/** w,
+    audit deny /etc/tungral{,/,/**} wklx,
+    audit deny /var/lib/tungral{,/,/**} rwklx,
+    audit deny /usr/local/{bin,libexec}/tungral** wkl,
+    audit deny capability sys_module,
+    audit deny capability sys_boot,
+    audit deny capability sys_ptrace,
+
+    include if exists <local/tungrald>
 }

@@ -1,39 +1,55 @@
 abi <abi/4.0>,
 include <tunables/global>
 
-profile tungral-NetworkManager /usr/sbin/NetworkManager {
+profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnected) {
     include <abstractions/base>
     /usr/sbin/NetworkManager mr,
     include <abstractions/dbus-strict>
     unix (connect, send, receive) type=stream peer=(addr=none),
     dbus (send, receive) bus=system,
     dbus bind bus=system name=org.freedesktop.NetworkManager,
+    # Has no effect on a kernel without D-Bus mediation, which includes Debian 13.
+    audit deny dbus send bus=system path=/org/freedesktop/systemd1{,/**},
     capability net_admin,
     capability net_raw,
     capability net_bind_service,
+    capability dac_override,
+    capability audit_write,
     network inet,
     network inet6,
     network netlink,
     network packet,
+    # Directory watches on the resolver and hosts files.
+    /{,etc/} r,
     /etc/{hosts,hostname,machine-id,os-release,passwd,group,nsswitch.conf} r,
     /etc/NetworkManager/{,**} r,
     /etc/NetworkManager/system-connections/{,**} rwk,
+    # A replacement file is written next to the target and renamed over it.
+    /etc/resolv.conf{,.*} rw,
     /usr/lib/NetworkManager/** mr,
     /run/NetworkManager/{,**} rwk,
     /var/lib/NetworkManager/{,**} rwk,
     /run/udev/data/** r,
     /dev/rfkill rw,
-    /proc/net/** r,
+    /proc/cmdline r,
+    /proc/sys/kernel/random/boot_id r,
+    /proc/@{pid}/stat r,
     /proc/@{pid}/net/** r,
+    /proc/sys/net/** rw,
+    /sys/{bus,class}/ r,
     /sys/{class,devices}/** r,
 
-    deny /dev/{mem,kmem,port,tpm*} rw,
-    deny /sys/kernel/debug{,/,/**} rw,
-    deny /proc/sys/** w,
-    deny /etc/tungral{,/,/**} rwklx,
-    deny /var/lib/tungral{,/,/**} rwklx,
-    deny /usr/local/{bin,libexec}/tungral** wkl,
-    deny capability sys_module,
-    deny capability sys_boot,
-    deny capability sys_ptrace,
+    # Reading a caller's /proc/PID/stat also asks for ptrace access, which the start time does not need.
+    deny ptrace (read),
+    audit deny /dev/{mem,kmem,port,tpm*} rw,
+    audit deny /sys/kernel/debug{,/,/**} rw,
+    audit deny /proc/sys/{kernel,vm,fs,user}/** w,
+    audit deny /etc/tungral{,/,/**} rwklx,
+    audit deny /var/lib/tungral{,/,/**} rwklx,
+    audit deny /usr/local/{bin,libexec}/tungral** wkl,
+    audit deny capability sys_module,
+    audit deny capability sys_boot,
+    audit deny capability sys_ptrace,
+
+    include if exists <local/tungral-NetworkManager>
 }
