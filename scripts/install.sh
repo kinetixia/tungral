@@ -3,7 +3,7 @@
 set -euo pipefail
 shopt -s nullglob
 cd "$(dirname "$0")/.."
-system_profiles=installed
+system_profiles=all
 case ${1:-} in
     --system-profiles) system_profiles=all; shift ;;
     --no-system-profiles) system_profiles=none; shift ;;
@@ -15,6 +15,65 @@ if (( $# )); then
 fi
 dest=${DESTDIR:-}
 if [[ -n $dest && $(realpath -m "$dest") == / ]]; then dest=; fi
+dest=${dest%/}
+# uninstall.sh removes what the manifest lists, so every file is written through this function
+# or added to `written`.
+written=() made=() accounts=()
+missing() {
+    local dir=$1
+    while [[ -n $dir && $dir != / && $dir != . && $dir != "$dest" && ! -d $dir ]]; do
+        made+=("$dir")
+        dir=$(dirname "$dir")
+    done
+}
+install() {
+    local args=() directories=no item target
+    local -a all=("$@")
+    while (( $# )); do
+        case $1 in
+            -d) directories=yes; shift ;;
+            -m) shift 2 ;;
+            -*) shift ;;
+            *) args+=("$1"); shift ;;
+        esac
+    done
+    target=${args[-1]}
+    if [[ $directories == yes ]]; then
+        for item in "${args[@]}"; do missing "$item"; done
+    else
+        if [[ $target == */ || -d $target ]]; then missing "${target%/}"; else missing "$(dirname "$target")"; fi
+    fi
+    command install "${all[@]}"
+    [[ $directories == no ]] || return 0
+    for item in "${args[@]:0:${#args[@]}-1}"; do
+        if [[ -d $target ]]; then written+=("${target%/}/${item##*/}"); else written+=("$target"); fi
+    done
+}
+# Entries of an earlier installation stay listed while their file exists.
+write_manifest() {
+    local manifest=$dest/usr/local/share/tungral/install.manifest item kind value path
+    local -A entries=()
+    missing "${manifest%/*}"
+    command install -d "${manifest%/*}"
+    if [[ -f $manifest ]]; then
+        while read -r kind value path; do
+            if [[ $kind == u || -e $dest$path || -L $dest$path ]]; then entries[$path]="$kind $value"; fi
+        done < "$manifest"
+    fi
+    for item in "${made[@]}"; do entries[${item#"$dest"}]='d -'; done
+    for item in "${written[@]}"; do
+        if [[ -L $item ]]; then
+            entries[${item#"$dest"}]="l $(readlink "$item")"
+        elif [[ -f $item ]]; then
+            value=$(sha256sum < "$item")
+            entries[${item#"$dest"}]="f ${value%% *}"
+        fi
+    done
+    for item in "${accounts[@]}"; do entries[$item]='u -'; done
+    for item in "${!entries[@]}"; do printf '%s %s\n' "${entries[$item]}" "$item"; done |
+        LC_ALL=C sort -k3 > "$manifest"
+    chmod 644 "$manifest"
+}
 bin=${CARGO_TARGET_DIR:-target}/release
 bpf=${BPF_BUILD:-ebpf/build}
 [[ -z $dest || $dest = /* ]] || { echo 'DESTDIR must be absolute' >&2; exit 2; }
@@ -32,15 +91,41 @@ present() {
     [[ -z $dest ]] && grep -qs "^$(label "$1") (" /sys/kernel/security/apparmor/profiles
 }
 profiles=(tungrald tungral-panel tungral-wids)
-kept=()
 remove=()
 for name in NetworkManager Xorg bluetoothd pipewire weston; do
     if [[ $system_profiles == all ]]; then
         profiles+=("$name")
     elif present "$name"; then
-        if [[ $system_profiles == none ]]; then remove+=("$name"); else profiles+=("$name"); kept+=("$name"); fi
+        remove+=("$name")
     fi
 done
+if [[ -n $dest ]]; then command install -d "$dest"; fi
+# Debian's Xorg profile only logs. If it is the unchanged package file it is disabled in favor of
+# tungral.Xorg, and --no-system-profiles brings it back.
+xorg=$dest/etc/apparmor.d/Xorg
+xorg_link=$dest/etc/apparmor.d/disable/Xorg
+xorg_record=$dest/etc/tungral/xorg-profile-disabled
+stock_xorg() {
+    local known
+    [[ -f $xorg && ! -L $xorg && ! -e $xorg_link && ! -L $xorg_link ]] || return 1
+    known=$(dpkg-query --admindir="$dest/var/lib/dpkg" -W -f='${Conffiles}\n' apparmor 2>/dev/null |
+        awk '$1 == "/etc/apparmor.d/Xorg" { print $2 }') || return 1
+    [[ -n $known && $(md5sum <"$xorg") == "$known  -" ]] &&
+        grep -Eq '^profile Xorg [^{]*flags=\([^)]*complain' "$xorg"
+}
+# The NetworkManager profile does not let it execute VPN plugin services or pppd.
+helper_rules() {
+    [[ " ${selected[*]} " == *" NetworkManager "* ]] || return 0
+    local rules rule
+    if ! rules=$("$bin/tungral" apparmor helpers --root "${dest:-/}"); then
+        echo 'Installed VPN plugins could not be checked: tungral apparmor helpers' >&2
+    elif [[ -n $rules ]]; then
+        echo 'The NetworkManager profile refuses an installed VPN plugin or pppd. To allow them, add to' >&2
+        echo '/etc/apparmor.d/local/tungral-NetworkManager and run: sudo tungral apparmor reload' >&2
+        while read -r rule; do echo "  $rule"; done <<<"$rules" >&2
+    fi
+}
+disable_xorg=
 conflicts=$("$bin/tungral" apparmor conflicts --root "${dest:-/}")
 selected=()
 for name in "${profiles[@]}"; do
@@ -50,6 +135,11 @@ for name in "${profiles[@]}"; do
         continue
     fi
     line=$(grep "^$name"$'\t' <<<"$conflicts") || { echo "No conflict check for the $name profile" >&2; exit 1; }
+    if [[ $name == Xorg && ${line#*$'\t'} == conflict$'\t'*/etc/apparmor.d/Xorg && ${line##*$'\t'} != *,* ]] &&
+        stock_xorg; then
+        disable_xorg=1
+        line=Xorg$'\tfree'
+    fi
     case ${line#*$'\t'} in
         free)
             # By file name the parser would skip a source that shares its name with a disabled profile.
@@ -62,8 +152,14 @@ for name in "${profiles[@]}"; do
     esac
 done
 install -d "$dest/etc/tungral" "$dest/usr/local/bin" "$dest/usr/local/libexec/tungral"
+# The tungral commands write here later. Listing missing ones now lets uninstall.sh remove them.
+install -d "$dest/etc/sysctl.d" "$dest/etc/modprobe.d" "$dest/etc/security/limits.d" \
+    "$dest/etc/systemd/system/user@.service.d"
+for item in systemd-resolved avahi-daemon nscd cups; do
+    install -d "$dest/etc/systemd/system/$item.service.d"
+done
 install -m 755 "$bin"/{tungral,tungrald,tungral-sandbox,tungral-wids} "$dest/usr/local/bin/"
-install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh,user-runtime.sh} "$dest/usr/local/libexec/tungral/"
+install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh,user-runtime.sh,uninstall.sh} "$dest/usr/local/libexec/tungral/"
 # /etc is available when generators run even if /usr/local is a separate file system.
 install -Dm755 scripts/tungral-amnesia-generator.sh "$dest/etc/systemd/system-generators/tungral-amnesia"
 rm -f "$dest/usr/local/lib/systemd/system-generators/tungral-amnesia"
@@ -87,6 +183,9 @@ install -Dm644 configs/sysusers/tungral.conf "$dest/usr/lib/sysusers.d/tungral.c
 # The attestation and monitor units name these accounts. The result directory left by a dynamic
 # user is a link, and after the change of account `nobody` could write to it. The next run recreates it.
 if [[ -z $dest ]]; then
+    for name in tungral tungral-attest; do
+        getent passwd "$name" >/dev/null || accounts+=("$name")
+    done
     systemd-sysusers /usr/lib/sysusers.d/tungral.conf
     if [[ -L /run/tungral-attest ]]; then rm -rf /run/tungral-attest /run/private/tungral-attest; fi
 fi
@@ -119,38 +218,65 @@ for name in "${remove[@]}"; do
     if [[ -z $dest ]] && grep -qs "^$(label "$name") (" /sys/kernel/security/apparmor/profiles; then
         if [[ -f $file ]]; then apparmor_parser -R "$file"; else apparmor_parser -R "configs/apparmor/tungral-profiles/$name"; fi
     fi
-    rm -f "$file"
+    rm -f "$file" "$dest/etc/apparmor.d/disable/tungral.$name"
     echo "Removed the tungral.$name profile."
 done
+if [[ $system_profiles == none && -e $xorg_record ]]; then
+    if [[ -L $xorg_link && $(readlink "$xorg_link") == ../Xorg ]]; then
+        rm -f "$xorg_link"
+        if [[ -z $dest && -f $xorg ]]; then apparmor_parser -r "$xorg"; fi
+        echo "Restored Debian's Xorg profile."
+    fi
+    rm -f "$xorg_record"
+fi
+# Debian's profile is unloaded before ours is loaded, so two never match at once.
+if [[ -n $disable_xorg ]]; then
+    install -d "${xorg_link%/*}"
+    ln -s ../Xorg "$xorg_link"
+    echo 'Disabled by install.sh in favor of tungral.Xorg' >"$xorg_record"
+    if [[ -z $dest ]] && grep -qs '^Xorg (' /sys/kernel/security/apparmor/profiles; then
+        apparmor_parser -R "$xorg"
+    fi
+    echo "Disabled Debian's Xorg profile, which only logs, in favor of tungral.Xorg. --no-system-profiles restores it."
+fi
 for name in "${selected[@]}"; do
     install -Dm644 "configs/apparmor/tungral-profiles/$name" "$dest/etc/apparmor.d/tungral.$name"
+    # A withdrawal by `apparmor activate` applied to the earlier text.
+    rm -f "$dest/etc/apparmor.d/disable/tungral.$name"
 done
-updated=()
-for name in "${kept[@]}"; do
-    if [[ " ${selected[*]} " == *" $name "* ]]; then updated+=("$name"); fi
-done
-if (( ${#updated[@]} )); then
-    echo "Updated the system profiles that were already installed: ${updated[*]}. --no-system-profiles removes them."
-fi
 if [[ -n $dest ]]; then
     if [[ -f $dest/usr/local/lib/systemd/system/tungral-lsm.service ]]; then
-        install -d "$dest/etc/systemd/system/multi-user.target.wants"
-        ln -sfn /usr/local/lib/systemd/system/tungral-lsm.service "$dest/etc/systemd/system/multi-user.target.wants/"
+        install -d "$dest/etc/systemd/system/sysinit.target.wants"
+        ln -sfn /usr/local/lib/systemd/system/tungral-lsm.service "$dest/etc/systemd/system/sysinit.target.wants/"
+        written+=("$dest/etc/systemd/system/sysinit.target.wants/tungral-lsm.service")
     fi
+    write_manifest
+    helper_rules
     echo "Staged ${#selected[@]} AppArmor profiles. The host was not changed."
     exit 0
 fi
+write_manifest
 if command -v apparmor_parser >/dev/null; then
     for name in "${selected[@]}"; do
         apparmor_parser -r -T "/etc/apparmor.d/tungral.$name"
     done
-    echo "Loaded ${#selected[@]} AppArmor profiles. Restart affected services to attach."
+    echo "Loaded ${#selected[@]} AppArmor profiles."
+    helper_rules
+    if [[ $system_profiles == all ]]; then
+        echo 'Running services stay unconfined until they restart: sudo tungral apparmor activate'
+        echo 'It restarts NetworkManager and bluetoothd, which interrupts the network for a short time.'
+    fi
 else
     echo 'AppArmor profiles installed but inactive. Install apparmor_parser and reload.' >&2
 fi
 if [[ -x $bpf/tungral-monitor && -d /run/systemd/system ]]; then
     systemctl daemon-reload
-    systemctl enable tungral-lsm.service
+    systemctl reenable tungral-lsm.service
+    # A loader that pinned nothing loses its links when it stops. Pin a set before the restart.
+    if [[ ! -e /sys/fs/bpf/tungral ]] && systemctl is-active --quiet tungral-lsm.service &&
+        grep -qs '"mode":"enforce"' /run/tungral-lsm/status.json; then
+        /usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o --handover
+    fi
     if ! systemctl restart tungral-lsm.service || ! systemctl is-active --quiet tungral-lsm.service; then
         echo 'BPF LSM enforcement did not start. See journalctl -u tungral-lsm.service.' >&2
         exit 1

@@ -2,14 +2,16 @@
 Description=Authenticate at the local console before profile recovery
 DefaultDependencies=no
 After=sysinit.target local-fs.target plymouth-start.service
-RequiresMountsFor=/var/lib/tungral /etc/tungral /usr/local
+# A broken state volume must not keep the console from asking for the password.
+RequiresMountsFor=/usr/local
+WantsMountsFor=/var/lib/tungral /etc/tungral
 ConditionKernelCommandLine=tungral.recovery=1
 Conflicts=shutdown.target
 Before=shutdown.target
 
 [Service]
 Type=idle
-ExecStartPre=/usr/local/bin/tungral recovery-boot
+ExecStartPre=-/usr/local/bin/tungral recovery-boot
 ExecStart=/usr/local/libexec/tungral/recovery-login.sh
 StandardInput=tty-force
 StandardOutput=tty
