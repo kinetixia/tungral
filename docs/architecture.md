@@ -51,7 +51,7 @@ A managed launch fails on missing runsc, missing limits or a runtime error. Syst
 
 ## Session and storage lifecycle
 
-A global user manager drop-in sets core and privilege limits for new managers and descendants. Only selected services receive private temporary directories and read-only home access. A separate boot generator reads root-managed amnesia configuration and requests volatile mounts and a shutdown unit. Recovery boot skips generation. The shutdown unit scrubs a bounded allocation on stop. Neither profile selection nor storage changes restart live sessions.
+A global user manager drop-in sets core and privilege limits for new managers and descendants. Only selected services receive private temporary directories and read-only home access. A separate boot generator reads root-managed amnesia configuration and requests volatile mounts and a shutdown unit. It writes to systemd's early directory, which outranks fstab and `/etc`. One symbolic link to `tungral-volatile.target` activates the set and is created last. A write error removes the partial set. The configuration records the boot ID in which it was saved and applies from the next boot. On a daemon reload the generator declares only the volatile mounts that already exist, which keeps their shutdown order without mounting over a running session. Recovery boot skips generation. At shutdown the volatile mounts are unmounted first. The shutdown unit then scrubs a bounded allocation. `amnesia status` reads the live mounts and unit state independently of the generator. Neither profile selection nor storage changes restart live sessions.
 
 ## Privileged state and recovery
 

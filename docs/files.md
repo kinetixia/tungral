@@ -72,7 +72,8 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-kernel/Cargo.toml`](../crates/tungral-kernel/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-kernel/src/apparmor.rs`](../crates/tungral-kernel/src/apparmor.rs) | AppArmor profile inventory and reload checks |
 | [`crates/tungral-kernel/src/deployment.rs`](../crates/tungral-kernel/src/deployment.rs) | Runtime changes, audit journal and recovery |
-| [`crates/tungral-kernel/src/deployment/managed.rs`](../crates/tungral-kernel/src/deployment/managed.rs) | Audited session and storage changes |
+| [`crates/tungral-kernel/src/deployment/managed.rs`](../crates/tungral-kernel/src/deployment/managed.rs) | Audited changes to managed files and session policy |
+| [`crates/tungral-kernel/src/deployment/storage.rs`](../crates/tungral-kernel/src/deployment/storage.rs) | Volatile storage requests and live state |
 | [`crates/tungral-kernel/src/lib.rs`](../crates/tungral-kernel/src/lib.rs) | Profiles, boot audit and score |
 | [`crates/tungral-net/Cargo.toml`](../crates/tungral-net/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-net/src/bin/tungral-wids.rs`](../crates/tungral-net/src/bin/tungral-wids.rs) | Frame reader and aggregate status |
@@ -143,9 +144,10 @@ Local build, deployment and maintenance utilities.
 | [`scripts/release.sh`](../scripts/release.sh) | Release archive, inventories and signatures |
 | [`scripts/sbom.py`](../scripts/sbom.py) | Locked graph to CycloneDX conversion |
 | [`scripts/sbom.sh`](../scripts/sbom.sh) | Workspace inventory and plugin detection |
-| [`scripts/tungral-amnesia-generator.sh`](../scripts/tungral-amnesia-generator.sh) | Boot-time tmpfs units |
+| [`scripts/tungral-amnesia-generator.sh`](../scripts/tungral-amnesia-generator.sh) | Volatile mount units at boot and on reload |
 | [`scripts/tungral-isolated.sh`](../scripts/tungral-isolated.sh) | Managed offline launcher |
 | [`scripts/tungral-wrap.sh`](../scripts/tungral-wrap.sh) | Browser and agent wrappers |
+| [`scripts/user-runtime.sh`](../scripts/user-runtime.sh) | Per-user runtime directory without swap |
 | [`scripts/wids.sh`](../scripts/wids.sh) | Passive capture and decoding pipeline |
 
 ## systemd
@@ -180,6 +182,7 @@ Fuzz targets and local integration checks.
 | [`tests/fuzz/fuzz_targets/observations.rs`](../tests/fuzz/fuzz_targets/observations.rs) | Frame and modem parser fuzzing |
 | [`tests/fuzz/fuzz_targets/policy.rs`](../tests/fuzz/fuzz_targets/policy.rs) | Profile and seccomp fuzzing |
 | [`tests/hardware/README.md`](../tests/hardware/README.md) | Physical validation checklist |
+| [`tests/integration/amnesia.py`](../tests/integration/amnesia.py) | Storage generator output, write failures and reloads |
 | [`tests/integration/backtrack.py`](../tests/integration/backtrack.py) | Mock firewall rollback test |
 | [`tests/integration/boot.sh`](../tests/integration/boot.sh) | Signed image and verity checks |
 | [`tests/integration/cli.py`](../tests/integration/cli.py) | Read-only CLI and banner tests |

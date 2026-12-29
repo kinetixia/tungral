@@ -19,6 +19,7 @@ python3 tests/integration/cli.py target/debug/tungral
 python3 tests/integration/grid.py target/debug/tungral
 python3 tests/integration/backtrack.py
 python3 tests/integration/packaging.py
+python3 tests/integration/amnesia.py
 tests/integration/dbus-restart.sh target/debug/tungrald
 dbus-run-session -- tests/integration/dbus.sh target/debug/tungrald
 dbus-run-session -- xvfb-run -a /usr/bin/python3 tests/integration/panel.py target/debug/tungral
@@ -26,7 +27,7 @@ tests/integration/firewall.sh
 tests/integration/swtpm.sh target/debug/tungral
 ```
 
-Integration dependencies include Python 3.11+, pexpect, D-Bus, libglib2.0-bin, GTK4 with PyGObject, Xvfb, xauth, nftables, unshare, swtpm, tpm2-tools, GnuPG and gpgv. Grid requires a pseudo-terminal, Unix sockets and permission to lock one page of memory. The firewall test creates a private network namespace. The TPM test provisions a disposable emulator and temporary signing keys.
+Integration dependencies include Python 3.11+, pexpect, D-Bus, libglib2.0-bin, GTK4 with PyGObject, Xvfb, xauth, nftables, unshare, swtpm, tpm2-tools, GnuPG and gpgv. Grid requires a pseudo-terminal, Unix sockets and permission to lock one page of memory. The firewall test creates a private network namespace. The storage generator test uses private user and mount namespaces and reports skipped cases when run without root. The TPM test provisions a disposable emulator and temporary signing keys.
 
 Use a test system with a current kernel, a systemd user session and the required isolation facilities for the following checks. Supply local kernel and initrd paths. The UKI test creates a temporary certificate and test images.
 
@@ -64,4 +65,5 @@ Run `python3 tests/integration/release.py` to test the dry run without a signing
 - Run `guest.sh audit` as root before the initial profile load on a staged image. It changes kptr_restrict temporarily, loads the eight profiles, checks failure and recovery, and expects a test root without verity. Use `guest.sh profiles` separately for preloaded systems.
 - On a fresh manager without a pre-existing drop-in use `guest.sh session`. For `guest.sh lsm MODE` use the loader working directory after starting the matching mode with no concurrent tracing activity.
 - Run `guest.sh gvisor` as the test user with a user bus and delegated cgroup limits. Test KVM with enforce, or systrap with an explicit monitor override. With systrap and enforce expect refusal on attach. Confirm no native retry.
-- Enable amnesia in the guest. Boot with `tungral.pass=1` and run `guest.sh mounts`. Write a control file under persistent `/var`. On a separate disposable image only, `tungral.test_reboot=1` permits `guest.sh shutdown` to request an actual reboot. Capture serial output. Boot the same disk with `tungral.pass=2`, repeat `guest.sh mounts` and confirm only the persistent control file survived. Check shutdown logs independently.
+- Run `amnesia on` in the guest and reboot the same disk three times. Boot with `tungral.pass=1` and run `guest.sh mounts` as root. It requires the active state and writes volatile markers and a persistent control file. Boot with `tungral.pass=2` and repeat it. It requires a new boot ID, the control file and no markers. Run `amnesia off`, boot with `tungral.pass=3` and run `guest.sh restored` to compare the original home. A missing or repeated pass number fails.
+- On a separate disposable image only, `tungral.test_reboot=1` permits `guest.sh shutdown` to request an actual reboot after pass 1. Capture serial output and check independently that the volatile paths were unmounted before the scrub.

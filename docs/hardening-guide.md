@@ -161,15 +161,31 @@ Read the JSON on stdout even on a nonzero exit. The `requested` array lists cont
 
 ## Volatile storage and shutdown
 
-Use a test installation with a verified backup. Review fstab and existing mount units for conflicts. The generator needs a kernel supporting tmpfs `noswap`. Select `sudo tungral apply --profile amnesia --commit` for the gVisor workload defaults. Separately run `sudo tungral amnesia on` and reboot to enable storage policy. On first activation use `sudo tungral amnesia on --home-tmpfs` from the intended regular local account if an empty temporary home is required. Existing data stays on disk under the mount. Keys, settings and authentication files in that home will be hidden. Do not enable this on the only recovery account.
+Use a test installation with a verified backup. Entries for the same paths in fstab and existing mount units are overridden while the policy is active. The kernel must support tmpfs `noswap`. `amnesia on` checks this before saving. Select `sudo tungral apply --profile amnesia --commit` for the gVisor workload defaults. Separately run `sudo tungral amnesia on` and reboot to enable storage policy. On first activation use `sudo tungral amnesia on --home-tmpfs` from the intended regular local account if an empty temporary home is required. Existing data stays on disk under the mount. Keys, settings and authentication files in that home will be hidden. Do not enable this on the only recovery account.
 
-The boot generator requests `nosuid,nodev,noswap` tmpfs mounts at `/tmp` (25% cap), `/var/tmp` (15%), `/run/user` (10%) and optionally one `/home/USER` (30%). Check `tungral amnesia status`, `findmnt`, and `systemctl is-active tungral-memory-wipe.service`. The configured flag describes intent. Verify every mount and its options before handling secrets. Distribution-specific per-user submounts may have different settings. Audit logs, other homes, journals, swap and hibernation can persist. Avoid hibernation and review swap independently.
+The request applies from the next boot. A daemon reload in the meantime mounts nothing. To change a saved request, run `sudo tungral amnesia off` first. The commands refuse to replace or remove `/etc/tungral/amnesia.conf` if its content is not exactly what Tungral writes. Avoid editing it by hand.
 
-To undo, save needed work elsewhere, run `sudo tungral amnesia off` and reboot. Select `balanced` separately to reset isolation. The recovery command line `tungral.recovery=1` skips the generator. Check generated units after systemd reloads. Profile recovery alone leaves session and storage policy intact.
+The boot generator requests `nosuid,nodev,noswap` tmpfs mounts at `/tmp` (25% cap), `/var/tmp` (15%), `/run/user` (10%) and optionally one `/home/USER` (30%). logind mounts each `/run/user/UID` separately. A helper started before logind's own mount adds `noswap` and a 10% cap. `RuntimeDirectorySize=` in `logind.conf` has no effect in this case.
+
+Run `tungral amnesia status` before handling secrets. The `state` field has five values:
+
+| State | Meaning |
+| --- | --- |
+| `off` | No request is saved and no volatile storage remains from an earlier request. |
+| `pending_reboot` | A change was saved during this boot. `requested` shows whether storage will be volatile after the reboot. |
+| `active` | Every volatile path passed the checks and the shutdown unit is active. |
+| `degraded` | At least one check failed. `issues` lists the paths and reasons. The command exits nonzero. |
+| `recovery` | The recovery command line skipped the storage policy for this boot. |
+
+The checks cover the visible mount at each path, `nosuid`, `nodev`, `noswap`, the size limit, owner and mode, writable persistent submounts, per-user runtime directories, the saved account and the state of `tungral-memory-wipe.service`. A runtime directory without `noswap` counts as a failure while swap is active. `configured` and `requested` describe the saved file only. Audit logs, other homes, journals, swap and hibernation can persist. Avoid hibernation and review swap independently.
+
+**A degraded boot continues with a persistent home.** If the saved account no longer matches `/etc/passwd` or the configuration is malformed, the generator still requests the three system mounts and leaves the home on disk. `tungral-amnesia-degraded.service` prints the reason on the console and appears in `systemctl --failed`. Correct the account or run `amnesia off`, then reboot. If a requested mount itself fails, the boot stops in emergency mode. With `/usr/local` on a separate file system the shutdown unit is not yet available when the generator runs. The mounts work, but no scrub is armed and the state is `degraded`. After upgrading from v0.2.0 with volatile storage in use, reboot before relying on the status or the shutdown order.
+
+To undo, save needed work elsewhere, run `sudo tungral amnesia off` and reboot. Select `balanced` separately to reset isolation. The recovery command line `tungral.recovery=1` skips the generator. Profile recovery alone leaves session and storage policy intact.
 
 **Emergency reboot can lose unsaved work.** Run `tungral panic --full-wipe` as the Grid user with appropriate systemd authorization. Running under another UID addresses different sockets. A failed lock request or missing Grid confirmation stops the sequence. A fresh hardware quote is attempted using installed trust. Quote failure or absence is reported and does not stop reboot. Protect stdout, which can contain attestation data. The command starts and checks the shutdown service before requesting a nonblocking reboot. A request alone cannot establish completion.
 
-On normal shutdown the armed service tries sdmem when installed, otherwise it overwrites and zeroizes an anonymous allocation. The address-space cap is half of MemFree up to 512 MiB. Low memory, a timeout or abrupt power loss can prevent cleanup. This cannot guarantee physical RAM erasure or cold boot resistance. No raw memory devices or kexec are used. The kernel flags `init_on_alloc=1` and `init_on_free=1` add allocator protection.
+On normal shutdown systemd unmounts the volatile paths before the armed service starts its scrub. A path that is still in use can stay mounted and keep its pages. The service tries sdmem when installed, otherwise it overwrites and zeroizes an anonymous allocation. The address-space cap is half of MemFree up to 512 MiB. Low memory, a timeout or abrupt power loss can prevent cleanup. This cannot guarantee physical RAM erasure or cold boot resistance. No raw memory devices or kexec are used. The kernel flags `init_on_alloc=1` and `init_on_free=1` add allocator protection.
 
 ### Experimental workload
 

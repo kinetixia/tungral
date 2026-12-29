@@ -8,7 +8,7 @@ Record model, firmware, distribution, kernel, active policy, test date and sanit
 - [ ] Check logind and active graphical session type. Start two Grid prompts under one UID. Test lock-only and acknowledged cancellation. Confirm the screen actually locks and normal authentication unlocks it. Another UID's prompts must survive.
 - [ ] Check session policy after a fresh login, then rollback from a separate console. Confirm the panel, audio, graphics, network renewal, suspend, Bluetooth and a dedicated monitor interface still work. Test LTE, NFC, UWB and GPS where available.
 - [ ] With enforcement enabled test the two non-root denials and a KVM-backed gVisor launch. Check the actual service labels and kernel denials. Verify failure on missing runsc without native fallback.
-- [ ] On a disposable image only, check amnesia across reboot with one persistent control file and one volatile marker. Test recovery without volatile home mounts. Confirm shutdown service completion from independent logs. Do not infer full RAM erasure from a clean reboot.
+- [ ] On a disposable image only, follow the three storage passes in the [guest matrix](../../CONTRIBUTING.md#disposable-guest-matrix) on physical hardware. Test recovery without volatile home mounts. Confirm shutdown service completion from independent logs. Do not infer full RAM erasure from a clean reboot.
 
 ## Evidence to retain
 

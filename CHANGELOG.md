@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Report volatile storage as `off`, `pending_reboot`, `active`, `degraded` or `recovery` after checking mount flags, size limits, owners, persistent submounts and the shutdown unit. `amnesia status` exits nonzero when requested storage is degraded.
+- Keep `/tmp`, `/var/tmp` and `/run/user` volatile when the account saved for a temporary home no longer matches `/etc/passwd`. Report the persistent home through a failed unit and a console message.
+- Apply a saved storage request at the next boot only. A daemon reload no longer mounts volatile storage over a running session or discards the shutdown order after `amnesia off`.
+- Override fstab entries and mount units for volatile paths while the storage policy is active.
+- Unmount volatile storage before the shutdown scrub starts.
+- Mount per-user runtime directories with `noswap` while the storage policy is active.
+- Preserve a locally edited `/etc/tungral/amnesia.conf` when running `amnesia off`. Check kernel support for tmpfs `noswap` before saving a request.
+- Install the boot generator in `/etc/systemd/system-generators`, which is available when `/usr/local` is a separate file system.
+
 ## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.
