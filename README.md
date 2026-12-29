@@ -7,6 +7,21 @@
    ╚═╝    ╚═════╝ ╚═╝  ╚═══╝ ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚══════╝
 ```
 
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/banner-still.webp">
+    <img src="docs/images/banner.webp" width="100%" alt="An animated terminal types a command and four tungral commands appear: audit, firewall, sandbox and attest, each with what it does">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="#first-run"><strong>First run</strong></a> &nbsp;&nbsp;
+  <a href="#choose-a-profile">Profiles</a> &nbsp;&nbsp;
+  <a href="#what-changes-the-host">What changes the host</a> &nbsp;&nbsp;
+  <a href="#documentation">Documentation</a> &nbsp;&nbsp;
+  <a href="SECURITY.md">Security</a>
+</p>
+
 **Functional Paranoia Engine — Linux x86_64**
 
 [![License MPL-2.0](https://img.shields.io/badge/license-MPL--2.0-16836b)](LICENSE)
