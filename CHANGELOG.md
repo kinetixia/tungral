@@ -10,20 +10,44 @@
 - Mount per-user runtime directories with `noswap` while the storage policy is active.
 - Preserve a locally edited `/etc/tungral/amnesia.conf` when running `amnesia off`. Check kernel support for tmpfs `noswap` before saving a request.
 - Install the boot generator in `/etc/systemd/system-generators`, which is available when `/usr/local` is a separate file system.
-- Refuse to load the BPF LSM policy when `bpf` is missing from the active LSM list, test the hooks before reporting readiness and restart the loader after a failure. `doctor` and TG-LSM-01 no longer accept a status report alone as proof of enforcement.
+- Refuse to load the BPF LSM policy when `bpf` is missing from the active LSM list and test the hooks before reporting readiness. `doctor` and TG-LSM-01 no longer accept a status report alone as proof of enforcement.
+- Pin the BPF LSM hooks in bpffs, so they stay active when the loader dies, restarts or is upgraded. Start the loader before user logins. `tungral-monitor --detach` removes the hooks and `--verify` checks them.
 - Judge AppArmor confinement by the running processes. Add `tungral apparmor conflicts`, which lists profiles that attach to the same program.
-- Install three AppArmor profiles by default. `--system-profiles` adds the five profiles for system programs, `--no-system-profiles` removes them, and the installer skips a profile that conflicts with an existing attachment.
+- Skip an AppArmor profile that conflicts with an existing attachment. `--no-system-profiles` leaves out or removes the five profiles for system programs. The installer disables Debian's Xorg profile, which only logs, while its file is unchanged, and restores it on removal.
+- Add `tungral apparmor activate`, which restarts NetworkManager and bluetoothd under their profiles and withdraws a profile that breaks its service, and `tungral apparmor helpers`, which lists the local rules that VPN plugins and pppd need.
 - Correct the NetworkManager, Xorg, bluetoothd, PipeWire and Weston profiles for Debian 13 and add local include files.
 - Run attestation as the static `tungral-attest` account, so the monitor and `tungral status` can read its result.
 - Add the `cpu-vulnerabilities` check. Mitigation parameters overridden later on the kernel command line no longer pass.
 - Require user mode and a Platform Key without a published test subject in the `secure-boot` check.
 - Report persistent swap and a missing `init_on_free=1` as degraded volatile storage. Show a temporary home directory in the panel.
 - Set the core dump limit for PAM sessions of users and root in `session-harden`. The user manager setting alone did not survive a login on Debian 13.
-- Clear the gpg-agent passphrase cache before and after `grid decrypt` and during `panic`.
+- Remove `RestrictSUIDSGID=yes` from the `session-harden` policy. It made `openat2` fail, which stopped Bubblewrap and the sandbox. Run `sudo tungral session-harden --commit` and sign in again to replace the old policy.
+- Clear the gpg-agent passphrase cache before and after `grid decrypt`, also when Grid and its guard process are both killed, and during `panic`.
+- Reach the Grid prompts and gpg-agents of all users from `panic` as root, and prompts that use another runtime directory. Report what could not be reached.
 - Use the alternate screen in Grid, restore the terminal after a terminating signal, ignore key sequences and report invalid entries.
 - Escape control and bidirectional formatting characters when decrypted text is written to a terminal.
 - Lock the sessions of an ordinary user from `panic` without authorization and report whether the lock was confirmed.
 - Continue `panic --full-wipe` past failed steps and shutdown inhibitors, and add `--power-off`. The report fields `before_reboot` and `reboot_requested` are now `before_shutdown` and `shutdown_requested`.
+- Refuse sandbox project directories that are links, home, key or system directories, or that contain mount points, and mount the checked directory by its descriptor.
+- Relay the standard streams of a sandboxed program through pipes and escape its terminal output. `--raw-terminal` hands over the descriptors.
+- End the sandbox with its launcher, freeze it while the launcher is stopped and return the exit status of the program. Check the cgroup limits of native launches too, and apply the task limit to programs inside gVisor.
+- Require runsc release-20261130.0 or later.
+- Add `tungral kernel-args`, which previews, writes and removes the kernel command line baseline for GRUB. `doctor` names the missing groups.
+- Add `tungral module-harden` for `modprobe.d` rules against rarely used kernel modules and `tungral sysctl-persist` for the saved sysctl policy. Both report files that override them.
+- Add six sysctls to the baseline: `kernel.kexec_load_disabled`, `kernel.sysrq`, `dev.tty.ldisc_autoload`, `vm.unprivileged_userfaultfd`, `fs.protected_fifos` and `fs.protected_regular`. Stricter values pass. Audit scores are lower until these settings are applied.
+- Drop forwarded traffic in the nftables policy. The `forward_from` set opts in interfaces of containers and virtual machines.
+- Add `firewall --persist`, which loads the committed policy at boot and falls back to a policy that allows loopback only.
+- Add `firewall --offline` and `--online` for single accounts, including their subordinate UIDs, open connections and the local services that would act for them.
+- Add `firewall --portal`, which opens DNS, HTTP and HTTPS on one interface for a limited time to sign in to a network.
+- Allow time synchronization for the time service accounts only, and multicast listener reports for IPv6. Refuse to commit while an enabled apt source uses plain HTTP, unless `--allow-blocked-sources` is given.
+- Send no host name or machine identifier in DHCP requests, and use a stable generated MAC address on wired connections. Management frame protection stays optional for saved Wi-Fi networks until `tungral wifi` requires it.
+- Ship the BlueZ settings as a fragment for `main.conf`, because BlueZ reads no `main.conf.d`. `radio bluetooth off` uses rfkill.
+- Accept only listed kernel arguments in `build-uki.sh`, unless `--unlisted-argument` names an exception, and require an initrd that can verify the root file system. Failed early boots halt without a shell.
+- Show the recovery password prompt when the audit log cannot be written.
+- Collect attestation baselines with `attest --baseline`. Baselines also cover PCR 13 and 15 when their values repeat across two boots.
+- Add `uninstall.sh`, which undoes system changes and removes installed files that were not edited. `--purge` also removes settings and records.
+- Require a signing key in `release.sh`, unless `--unsigned` is given.
+- Report newer installed kernels, unprivileged user namespaces and io_uring in `doctor`.
 
 ## v0.2.0
 

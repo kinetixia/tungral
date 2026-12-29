@@ -3,6 +3,7 @@
 Record model, firmware, distribution, kernel, active policy, test date and sanitized observations. Use a disposable account, a backup and an independent recovery console. Keep quotes, credentials and radio identifiers out of public logs.
 
 - [ ] Inspect Secure Boot setup mode, enrolled keys, running boot entry, lockdown, `findmnt /` and `veritysetup status root`. Compare the signed UKI and root hash with an independently approved copy. Compare `secure-boot` and `cpu-vulnerabilities` in `tungral audit` with the firmware settings and the sysfs reports.
+- [ ] Boot a signed image with a `root=` that does not exist and confirm that the machine halts without an initramfs shell, with a locked and an unlocked root account. Then start the recovery entry.
 - [ ] Inventory both TPM nodes, version and existing handles. Follow the [enrollment guide](../../docs/hardening-guide.md#local-attestation-and-integrity) on an authorized TPM 2.0 device. Never overwrite another owner's handle or clear the TPM. Confirm a fresh signed baseline passes and a modified test baseline fails.
 - [ ] Verify `tungral doctor`, CLI and D-Bus lose hardware validity on the next read when a test device is removed or hidden in a private mount namespace. Repeat with an expired cache. An emulator must remain simulated.
 - [ ] Check logind and active graphical session type. Start two Grid prompts under one UID. Test lock-only and acknowledged cancellation. Confirm the screen actually locks and normal authentication unlocks it. Record `lock_confirmed` and compare it with the screen. Another UID's prompts must survive.
@@ -15,3 +16,4 @@ Record model, firmware, distribution, kernel, active policy, test date and sanit
 ## Evidence to retain
 
 Record the build revision, expected result, observed result and date for each physical test. Mark missing hardware as untested. Keep emulator runs separate so reviewers can tell which conclusions apply to the workstation.
+- [ ] Load the firewall and check a virtual machine or hotspot client on an opted-in interface (address, DNS, HTTPS), time synchronisation, `--portal` on a real captive portal, `--persist` across a reboot, and `radio bluetooth off` and `on` across a reboot.

@@ -29,13 +29,14 @@ tests/integration/swtpm.sh target/debug/tungral
 
 Integration dependencies include Python 3.11+, pexpect, D-Bus, libglib2.0-bin, GTK4 with PyGObject, Xvfb, xauth, nftables, unshare, swtpm, tpm2-tools, GnuPG and gpgv. The scrollback check of the Grid test needs tmux and is skipped without it. Grid requires a pseudo-terminal, Unix sockets and permission to lock one page of memory. The firewall test creates a private network namespace. The storage generator test uses private user and mount namespaces and reports skipped cases when run without root. The TPM test provisions a disposable emulator and temporary signing keys.
 
-Use a test system with a current kernel, a systemd user session and the required isolation facilities for the following checks. Supply local kernel and initrd paths. The UKI test creates a temporary certificate and test images.
+Use a test system with a current kernel, a systemd user session and the required isolation facilities for the following checks. Supply local kernel and initrd paths. The sandbox test runs as an ordinary user and adds gVisor cases when a supported runsc is installed. With bindfs and `/dev/fuse` it also checks later mounts. Without KVM those cases need systrap, so they fail while the LSM enforces its ptrace policy. The UKI test creates a temporary certificate and test images and needs `ukify`, `sbsign`, `veritysetup`, `cpio` and `lsinitramfs` or `lsinitrd`.
 
 ```sh
 tests/integration/boot.sh "$KERNEL" "$INITRD"
 work=$(mktemp -d)
 cc -Wall -Wextra -Werror tests/integration/isolation.c -o "$work/probe"
 target/debug/tungral sandbox run --profile balanced --project "$work" -- /work/probe
+python3 tests/integration/sandbox.py target/debug/tungral
 cargo test --locked -p tungral-sandbox runsc_smoke -- --ignored
 ```
 
@@ -54,6 +55,8 @@ cp profiles/*.toml "$work/policy/"
 cp configs/wids.json "$work/observations/"
 cargo +nightly fuzz run --fuzz-dir tests/fuzz policy "$work/policy" -- -max_total_time=60
 cargo +nightly fuzz run --fuzz-dir tests/fuzz observations "$work/observations" -- -max_total_time=60
+cargo +nightly fuzz run --fuzz-dir tests/fuzz attachments "$work/attachments" -- -max_total_time=60
+cargo +nightly fuzz run --fuzz-dir tests/fuzz visible "$work/visible" -- -max_total_time=60
 ```
 
 The policy target parses TOML and compiles seccomp filters. Landlock and seccomp share typed profile data. The observations target processes WIDS baselines, frame fields and modem observations. Use synthetic traffic. Turn minimized failures into regression tests.
@@ -62,7 +65,7 @@ The policy target parses TOML and compiles seccomp filters. Landlock and seccomp
 
 Run `python3 tests/integration/release.py` to test the dry run without a signing key. Use an isolated QEMU image with Linux 6.12+, systemd, securityfs, AppArmor, BTF, cgroup v2, the installed binaries and a local test user with UID 1000. Boot only this image with `tungral.test=1`. Install `tests/integration/guest.sh` as `/usr/bin/guest.sh`, compile `guest-probe.c` as `/usr/bin/guest-probe` and `lsm.c` as `/usr/bin/probe`.
 
-- Run `guest.sh audit` as root on an image installed with `--system-profiles` in which no other profile names the eight programs. On Debian 13 link `/etc/apparmor.d/Xorg` into `/etc/apparmor.d/disable/` before installing. The case changes kptr_restrict temporarily, starts tungrald without its profile, expects `TG-AA-01` to fail until the daemon is restarted and expects a test root without verity. `guest.sh profiles` only checks that the installed profiles are loaded in enforce mode.
+- Run `guest.sh audit` as root on an image installed with the default profile set in which no other profile names the eight programs. On Debian 13 the installer disables the unchanged `/etc/apparmor.d/Xorg` itself. The case changes kptr_restrict temporarily, starts tungrald without its profile, expects `TG-AA-01` to fail until the daemon is restarted and expects a test root without verity. `guest.sh profiles` only checks that the installed profiles are loaded in enforce mode.
 - On a fresh manager without pre-existing session files use `guest.sh session`. It checks PAM logins and user units for the account with UID 1000.
 - Run `guest.sh lsm monitor` or `guest.sh lsm enforce` after starting the loader in that mode with no concurrent tracing activity. It kills the loader, waits for the restart and repeats the probe. Then boot with an `lsm=` list that has no `bpf` and run `guest.sh lsm inactive`.
 - Run `guest.sh gvisor` as the test user with a user bus and delegated cgroup limits. Test KVM with enforce, or systrap with an explicit monitor override. With systrap and enforce expect refusal on attach. Confirm no native retry.

@@ -32,10 +32,13 @@ Deployment templates. Review each policy before activation.
 | [`configs/apparmor/tungral-profiles/tungrald`](../configs/apparmor/tungral-profiles/tungrald) | Default-deny AppArmor template |
 | [`configs/apparmor/tungral-profiles/weston`](../configs/apparmor/tungral-profiles/weston) | Default-deny AppArmor template |
 | [`configs/bluetooth/bluetooth.allow`](../configs/bluetooth/bluetooth.allow) | Trusted Bluetooth addresses |
-| [`configs/bluetooth/main.conf.d/99-tungral.conf`](../configs/bluetooth/main.conf.d/99-tungral.conf) | BlueZ defaults |
+| [`configs/bluetooth/tungral.main.conf.fragment`](../configs/bluetooth/tungral.main.conf.fragment) | BlueZ settings to merge into `main.conf` |
 | [`configs/dbus/io.github.kinetixia.Tungral1.conf`](../configs/dbus/io.github.kinetixia.Tungral1.conf) | System bus permissions |
 | [`configs/kernel/cmdline-tungral.txt`](../configs/kernel/cmdline-tungral.txt) | UKI boot flags and audit baseline |
 | [`configs/kernel/hardening.config`](../configs/kernel/hardening.config) | Kernel configuration fragment |
+| [`configs/modprobe.d/60-tungral-ipsec.conf`](../configs/modprobe.d/60-tungral-ipsec.conf) | Optional ESP block of `module-harden --block-ipsec` |
+| [`configs/modprobe.d/60-tungral.conf`](../configs/modprobe.d/60-tungral.conf) | Blocked kernel modules, installed by `module-harden` |
+| [`configs/nftables/closed.nft`](../configs/nftables/closed.nft) | Loopback-only fallback when the saved policy does not load |
 | [`configs/nftables/tungral.nft`](../configs/nftables/tungral.nft) | Host firewall |
 | [`configs/nftables/tunnel.nft`](../configs/nftables/tunnel.nft) | WireGuard egress rules |
 | [`configs/resolved/99-tungral.conf`](../configs/resolved/99-tungral.conf) | Encrypted DNS and DNSSEC |
@@ -68,25 +71,38 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-cli/src/main.rs`](../crates/tungral-cli/src/main.rs) | Command parser and execution |
 | [`crates/tungral-grid/Cargo.toml`](../crates/tungral-grid/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-grid/src/decoy.rs`](../crates/tungral-grid/src/decoy.rs) | Time-limited synthetic workload and telemetry |
+| [`crates/tungral-grid/src/guard.rs`](../crates/tungral-grid/src/guard.rs) | Cleanup process for a killed Grid |
 | [`crates/tungral-grid/src/lib.rs`](../crates/tungral-grid/src/lib.rs) | Locked entry buffers and GPG input |
 | [`crates/tungral-grid/src/output.rs`](../crates/tungral-grid/src/output.rs) | Decrypted text on a terminal with control characters escaped |
 | [`crates/tungral-kernel/Cargo.toml`](../crates/tungral-kernel/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-kernel/src/apparmor.rs`](../crates/tungral-kernel/src/apparmor.rs) | AppArmor profile, process and conflict checks |
+| [`crates/tungral-kernel/src/apparmor/activate.rs`](../crates/tungral-kernel/src/apparmor/activate.rs) | Restart of unconfined services and withdrawal of a failing profile |
 | [`crates/tungral-kernel/src/apparmor/attach.rs`](../crates/tungral-kernel/src/apparmor/attach.rs) | Attachment paths of declared and loaded profiles |
 | [`crates/tungral-kernel/src/deployment.rs`](../crates/tungral-kernel/src/deployment.rs) | Runtime changes, audit journal and recovery |
-| [`crates/tungral-kernel/src/deployment/managed.rs`](../crates/tungral-kernel/src/deployment/managed.rs) | Audited changes to managed files and session policy |
+| [`crates/tungral-kernel/src/deployment/managed.rs`](../crates/tungral-kernel/src/deployment/managed.rs) | Audited changes to managed files: session policy, module rules and saved sysctls |
+| [`crates/tungral-kernel/src/deployment/kernel_args.rs`](../crates/tungral-kernel/src/deployment/kernel_args.rs) | Kernel command line baseline for GRUB |
+| [`crates/tungral-kernel/src/host.rs`](../crates/tungral-kernel/src/host.rs) | Persistence and exposure observations for `doctor` |
 | [`crates/tungral-kernel/src/deployment/storage.rs`](../crates/tungral-kernel/src/deployment/storage.rs) | Volatile storage requests and live state |
 | [`crates/tungral-kernel/src/lib.rs`](../crates/tungral-kernel/src/lib.rs) | Profiles, boot audit and score |
+| [`crates/tungral-kernel/src/visible.rs`](../crates/tungral-kernel/src/visible.rs) | Visible escaping of untrusted terminal text |
 | [`crates/tungral-net/Cargo.toml`](../crates/tungral-net/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-net/src/bin/tungral-wids.rs`](../crates/tungral-net/src/bin/tungral-wids.rs) | Frame reader and aggregate status |
+| [`crates/tungral-net/src/apt.rs`](../crates/tungral-net/src/apt.rs) | Apt sources that the firewall would block |
 | [`crates/tungral-net/src/bluetooth.rs`](../crates/tungral-net/src/bluetooth.rs) | BlueZ controls and idle monitoring |
+| [`crates/tungral-net/src/firewall.rs`](../crates/tungral-net/src/firewall.rs) | Firewall load, persistence and portal exception |
 | [`crates/tungral-net/src/cellular.rs`](../crates/tungral-net/src/cellular.rs) | Modem observation checks |
-| [`crates/tungral-net/src/lib.rs`](../crates/tungral-net/src/lib.rs) | Local status, radio and firewall operations |
+| [`crates/tungral-net/src/lib.rs`](../crates/tungral-net/src/lib.rs) | Local status and radio operations |
+| [`crates/tungral-net/src/offline.rs`](../crates/tungral-net/src/offline.rs) | Offline accounts: firewall set, bus policy and socket access |
 | [`crates/tungral-net/src/wids.rs`](../crates/tungral-net/src/wids.rs) | Wireless baseline parser and passive detector |
 | [`crates/tungral-net/src/wifi.rs`](../crates/tungral-net/src/wifi.rs) | NetworkManager radio and profile settings |
 | [`crates/tungral-sandbox/Cargo.toml`](../crates/tungral-sandbox/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-sandbox/src/lib.rs`](../crates/tungral-sandbox/src/lib.rs) | Native and gVisor isolation |
 | [`crates/tungral-sandbox/src/main.rs`](../crates/tungral-sandbox/src/main.rs) | Sandbox helper entry point |
+| [`crates/tungral-sandbox/src/bundle.rs`](../crates/tungral-sandbox/src/bundle.rs) | gVisor runtime directory and leftovers |
+| [`crates/tungral-sandbox/src/project.rs`](../crates/tungral-sandbox/src/project.rs) | Project directory checks |
+| [`crates/tungral-sandbox/src/relay.rs`](../crates/tungral-sandbox/src/relay.rs) | Terminal relay and launcher signals |
+| [`crates/tungral-sandbox/src/runsc.rs`](../crates/tungral-sandbox/src/runsc.rs) | runsc lookup and minimum release |
+| [`crates/tungral-sandbox/src/supervise.rs`](../crates/tungral-sandbox/src/supervise.rs) | Main process of the sandbox unit |
 | [`crates/tungrald/Cargo.toml`](../crates/tungrald/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungrald/src/main.rs`](../crates/tungrald/src/main.rs) | D-Bus snapshot monitor |
 
@@ -113,7 +129,7 @@ The BPF LSM service defaults to enforcement with an explicit monitoring override
 | File | Purpose |
 | --- | --- |
 | [`ebpf/Makefile`](../ebpf/Makefile) | BPF and loader build |
-| [`ebpf/monitor.c`](../ebpf/monitor.c) | Kernel checks, LSM attachment, self-test and counter publication |
+| [`ebpf/monitor.c`](../ebpf/monitor.c) | Kernel checks, LSM attachment, self-test, pinning, detach and counter publication |
 | [`ebpf/policy.h`](../ebpf/policy.h) | Shared policy modes and counter indices |
 | [`ebpf/tungral_lsm.bpf.c`](../ebpf/tungral_lsm.bpf.c) | Six hooks and two enforced restrictions |
 
@@ -146,6 +162,7 @@ Local build, deployment and maintenance utilities.
 | [`scripts/release.sh`](../scripts/release.sh) | Release archive, inventories and signatures |
 | [`scripts/sbom.py`](../scripts/sbom.py) | Locked graph to CycloneDX conversion |
 | [`scripts/sbom.sh`](../scripts/sbom.sh) | Workspace inventory and plugin detection |
+| [`scripts/uninstall.sh`](../scripts/uninstall.sh) | Removal of an installation |
 | [`scripts/tungral-amnesia-generator.sh`](../scripts/tungral-amnesia-generator.sh) | Volatile mount units at boot and on reload |
 | [`scripts/tungral-isolated.sh`](../scripts/tungral-isolated.sh) | Managed offline launcher |
 | [`scripts/tungral-wrap.sh`](../scripts/tungral-wrap.sh) | Browser and agent wrappers |
@@ -160,6 +177,7 @@ System services, timers and a user slice for the panel and optional Grid workloa
 | --- | --- |
 | [`systemd/tungral-attest.service`](../systemd/tungral-attest.service) | Hardware verification and cached result |
 | [`systemd/tungral-attest.timer`](../systemd/tungral-attest.timer) | Hourly quote schedule |
+| [`systemd/tungral-firewall.service`](../systemd/tungral-firewall.service) | Opt-in load of the saved firewall policy |
 | [`systemd/tungral-integrity.service`](../systemd/tungral-integrity.service) | File verification |
 | [`systemd/tungral-integrity.timer`](../systemd/tungral-integrity.timer) | File verification schedule |
 | [`systemd/tungral-lsm.service`](../systemd/tungral-lsm.service) | BPF LSM mode and loader |
@@ -183,6 +201,8 @@ Fuzz targets and local integration checks.
 | [`tests/fuzz/Cargo.toml`](../tests/fuzz/Cargo.toml) | Workspace or package manifest |
 | [`tests/fuzz/fuzz_targets/observations.rs`](../tests/fuzz/fuzz_targets/observations.rs) | Frame and modem parser fuzzing |
 | [`tests/fuzz/fuzz_targets/policy.rs`](../tests/fuzz/fuzz_targets/policy.rs) | Profile and seccomp fuzzing |
+| [`tests/fuzz/fuzz_targets/attachments.rs`](../tests/fuzz/fuzz_targets/attachments.rs) | AppArmor attachment parser fuzz target |
+| [`tests/fuzz/fuzz_targets/visible.rs`](../tests/fuzz/fuzz_targets/visible.rs) | Terminal escaping fuzz target |
 | [`tests/hardware/README.md`](../tests/hardware/README.md) | Physical validation checklist |
 | [`tests/integration/amnesia.py`](../tests/integration/amnesia.py) | Storage generator output, write failures and reloads |
 | [`tests/integration/backtrack.py`](../tests/integration/backtrack.py) | Mock firewall rollback test |
@@ -191,6 +211,8 @@ Fuzz targets and local integration checks.
 | [`tests/integration/dbus.sh`](../tests/integration/dbus.sh) | Private bus test |
 | [`tests/integration/dbus-restart.sh`](../tests/integration/dbus-restart.sh) | Reconnection after a private bus restart |
 | [`tests/integration/firewall.sh`](../tests/integration/firewall.sh) | Private network namespace test |
+| [`tests/integration/firewall-net.sh`](../tests/integration/firewall-net.sh) | Firewall checks across private namespaces |
+| [`tests/integration/firewall-peer.py`](../tests/integration/firewall-peer.py) | Server and probes for the firewall checks |
 | [`tests/integration/grid.py`](../tests/integration/grid.py) | Terminal entry, signals, agent cache and terminal output |
 | [`tests/integration/guest-probe.c`](../tests/integration/guest-probe.c) | Guest kernel and TPM visibility probe |
 | [`tests/integration/guest.sh`](../tests/integration/guest.sh) | Disposable guest checks |
@@ -199,6 +221,7 @@ Fuzz targets and local integration checks.
 | [`tests/integration/packaging.py`](../tests/integration/packaging.py) | Staged install, AppArmor, LSM unit and recovery checks |
 | [`tests/integration/panel.py`](../tests/integration/panel.py) | Headless GTK4 checks |
 | [`tests/integration/release.py`](../tests/integration/release.py) | Dry run inventory and signing checks |
+| [`tests/integration/sandbox.py`](../tests/integration/sandbox.py) | Sandbox paths, terminal, signal and gVisor checks in a user session |
 | [`tests/integration/swtpm.sh`](../tests/integration/swtpm.sh) | Disposable simulated TPM and negative tests |
 
 ## ui
