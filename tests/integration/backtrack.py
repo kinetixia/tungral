@@ -32,12 +32,12 @@ class Changes(unittest.TestCase):
     def test_undo(self, read, run):
         read.return_value = '{"nftables":[{"set":{}}]}'
         entry = rules.change("uid/1001", False, [])
-        self.assertIn("add", run.call_args.args[0])
+        self.assertIn("--offline", run.call_args.args[0])
         with self.assertRaises(ValueError):
             rules.change("uid/1001", True, [entry])
         read.return_value = '{"nftables":[{"set":{"elem":[1001]}}]}'
         rules.change("uid/1001", True, [entry])
-        self.assertIn("delete", run.call_args.args[0])
+        self.assertIn("--online", run.call_args.args[0])
 
 
 if __name__ == "__main__":

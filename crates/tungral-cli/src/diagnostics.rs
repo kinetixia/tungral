@@ -2,7 +2,8 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::FileTypeExt, path::PathBuf, process::Command};
-use tungral_kernel::{apparmor, read};
+use tungral_kernel::deployment::managed::PUBLISHED_SESSION;
+use tungral_kernel::{apparmor, host, read};
 
 pub fn command(tool: &str, args: &[&str]) -> Option<String> {
     let timeout = if tool == "/usr/sbin/veritysetup" {
@@ -30,11 +31,13 @@ fn passed(state: &Value, name: &str) -> bool {
     })
 }
 
-/// The three sources that must agree before BPF LSM counts as enforcing.
+/// What the kernel holds decides, the loader's report and unit only say whether it is current.
+/// `pins` needs root and is null when it cannot be read.
 pub fn lsm_evidence(state: &Value) -> Value {
     json!({"report":state["lsm"],"active_lsms":read("/sys/kernel/security/lsm"),
         "unit_state":command("/usr/bin/systemctl",
-            &["show", "-p", "ActiveState", "--value", "--", "tungral-lsm.service"])})
+            &["show", "-p", "ActiveState", "--value", "--", "tungral-lsm.service"]),
+        "pins":command("/usr/local/libexec/tungral/tungral-monitor", &["--verify"])})
 }
 
 fn bpf_listed(evidence: &Value) -> Option<bool> {
@@ -44,9 +47,7 @@ fn bpf_listed(evidence: &Value) -> Option<bool> {
 }
 
 pub fn lsm_enforcing(evidence: &Value) -> bool {
-    evidence["report"]["mode"] == "enforce"
-        && bpf_listed(evidence) == Some(true)
-        && evidence["unit_state"] == "active"
+    evidence["pins"] == "enforce" && bpf_listed(evidence) == Some(true)
 }
 
 fn lsm_warnings(evidence: &Value, installed: bool) -> Vec<&'static str> {
@@ -61,14 +62,23 @@ fn lsm_warnings(evidence: &Value, installed: bool) -> Vec<&'static str> {
     if listed.is_none() {
         warnings.push("HIGH: the active LSM list cannot be read, BPF LSM is unconfirmed");
     }
-    match evidence["report"]["mode"].as_str() {
-        Some("enforce") if evidence["unit_state"] != "active" => warnings
-            .push("HIGH: a BPF LSM report says enforce, but tungral-lsm.service is not active"),
-        Some("enforce") => {}
-        Some("monitor") => {
-            warnings.push("HIGH: BPF LSM is in monitor mode, no operation is denied");
+    match evidence["pins"].as_str() {
+        Some("enforce") => {
+            if evidence["report"]["mode"] != "enforce" || evidence["unit_state"] != "active" {
+                warnings.push(
+                    "BPF LSM is enforced by the pinned links, but the loader report is not current",
+                );
+            }
         }
-        _ => warnings.push("HIGH: no recent BPF LSM report, enforcement is unconfirmed"),
+        Some("monitor") => {
+            warnings.push("HIGH: BPF LSM is in monitor mode, no operation is denied")
+        }
+        Some("absent") => warnings.push("HIGH: no BPF LSM link is pinned, nothing is enforced"),
+        Some("partial" | "foreign") => warnings.push(
+            "HIGH: the pinned BPF LSM set is incomplete or not this project's, \
+             enforcement is unconfirmed",
+        ),
+        _ => warnings.push("HIGH: the pinned BPF LSM links cannot be read, run doctor as root"),
     }
     warnings
 }
@@ -94,6 +104,21 @@ fn apparmor_warning(status: &Value) -> Option<&'static str> {
         Some("AppArmor confinement cannot be fully read, run doctor as root")
     } else {
         Some("HIGH: an installed program has no enforcing AppArmor profile (see apparmor)")
+    }
+}
+
+fn helper_warning(status: &Value) -> Option<&'static str> {
+    let needed = status
+        .as_array()?
+        .iter()
+        .find_map(|entry| entry.get("local_rules_needed"))?;
+    match needed.as_array() {
+        Some(rules) if rules.is_empty() => None,
+        Some(_) => Some(
+            "The NetworkManager profile refuses an installed VPN plugin or pppd. \
+             local_rules_needed under apparmor lists rules for local/tungral-NetworkManager",
+        ),
+        None => Some("Installed VPN plugins cannot be read, run doctor as root"),
     }
 }
 
@@ -210,6 +235,12 @@ fn boot(state: &Value, opts: &Doctor) -> Value {
         "lockdown_cmdline":passed(state,"lockdown=confidentiality"),"lockdown_active":passed(state,"lockdown")})
 }
 
+fn session_warning(drop_in: Option<&str>) -> Option<&'static str> {
+    (drop_in == Some(PUBLISHED_SESSION)).then_some(
+        "The installed session-harden policy stops bubblewrap and with it the sandbox. `sudo tungral session-harden --commit` replaces it, then start a fresh user manager",
+    )
+}
+
 fn storage_warning(state: &str) -> Option<&'static str> {
     match state {
         "degraded" => Some("HIGH: requested volatile storage is not fully active"),
@@ -219,9 +250,38 @@ fn storage_warning(state: &str) -> Option<&'static str> {
     }
 }
 
+/// A UKI is not rebuilt by a kernel package update.
+fn kernels() -> Value {
+    let tool = "/usr/bin/linux-version";
+    let newest = command(tool, &["list"]).and_then(|list| {
+        let mut args = vec!["sort", "--reverse"];
+        args.extend(list.split_whitespace());
+        if args.len() == 2 {
+            return None;
+        }
+        command(tool, &args)?.lines().next().map(String::from)
+    });
+    json!({"running":read("/proc/sys/kernel/osrelease"),"newest_installed":newest})
+}
+
+fn kernel_warning(kernels: &Value) -> Option<&'static str> {
+    match (
+        kernels["running"].as_str(),
+        kernels["newest_installed"].as_str(),
+    ) {
+        (Some(running), Some(newest)) if running == newest => None,
+        (Some(_), Some(_)) => Some(
+            "The running kernel is not the newest installed one, rebuild and sign the boot image (see kernel)",
+        ),
+        _ => Some("Whether a newer kernel is installed cannot be determined"),
+    }
+}
+
 pub fn doctor(opts: Doctor) -> Result<()> {
     let state = tungral_net::status()?;
     let boot = boot(&state, &opts);
+    let cmdline = std::fs::read_to_string("/proc/cmdline").ok();
+    let baseline = tungral_kernel::deployment::kernel_args::baseline_warning(cmdline.as_deref());
     let mut warnings = Vec::new();
     if boot["dm_verity_root"] != true {
         warnings.push("HIGH: read-only dm-verity root not confirmed");
@@ -248,8 +308,26 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     warnings.extend(lsm_warnings(&lsm, lsm_installed()));
     let apparmor = apparmor::status(false)?;
     warnings.extend(apparmor_warning(&apparmor));
-    let report = json!({"boot":boot,"warnings":warnings,"tpm":hardware(),"attestation":state["attestation_status"],
-        "logind":sessions(),"apparmor":apparmor,"lsm":lsm["report"],"lsm_unit":lsm["unit_state"],
+    warnings.extend(helper_warning(&apparmor));
+    warnings.extend(tungral_net::firewall::warnings());
+    let offline = tungral_net::offline_warnings();
+    warnings.extend(offline.iter().map(String::as_str));
+    warnings.extend(tungral_net::bluetooth::warnings());
+    let kernel = kernels();
+    warnings.extend(baseline.as_deref());
+    let [(session, _), _] = tungral_kernel::deployment::managed::session_files();
+    warnings.extend(session_warning(
+        std::fs::read_to_string(session).ok().as_deref(),
+    ));
+    warnings.extend(kernel_warning(&kernel));
+    let exposure = host::report();
+    let unsaved = host::warnings(&exposure);
+    warnings.extend(unsaved.iter().map(String::as_str));
+    warnings.extend(tungral_attest::tpm::baseline_notice(
+        tungral_attest::tpm::TRUST.as_ref(),
+    ));
+    let report = json!({"kernel":kernel,"exposure":exposure,"boot":boot,"warnings":warnings,"tpm":hardware(),"attestation":state["attestation_status"],
+        "logind":sessions(),"apparmor":apparmor,"lsm":lsm["report"],"lsm_unit":lsm["unit_state"],"lsm_pins":lsm["pins"],
         "active_lsms":lsm["active_lsms"],"runtimes":tungral_sandbox::runtimes(),"storage":storage});
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
@@ -260,6 +338,14 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn only_the_published_session_policy_is_named() {
+        let [(_, text), _] = tungral_kernel::deployment::managed::session_files();
+        assert!(super::session_warning(Some(super::PUBLISHED_SESSION)).is_some());
+        assert!(super::session_warning(Some(text)).is_none());
+        assert!(super::session_warning(None).is_none());
+    }
+
+    #[test]
     fn storage_states_that_need_a_warning() {
         let warn = super::storage_warning;
         assert!(warn("degraded").is_some_and(|w| w.starts_with("HIGH:")));
@@ -268,33 +354,47 @@ mod tests {
     }
 
     #[test]
-    fn lsm_needs_a_report_the_list_and_the_unit() {
-        let evidence = |mode: Option<&str>, list: Option<&str>, unit: Option<&str>| {
+    fn lsm_enforcement_is_judged_from_the_pinned_links() {
+        let evidence = |pins: Option<&str>, mode: Option<&str>, list: Option<&str>, unit: &str| {
             let report = mode.map(|mode| json!({"mode":mode}));
-            json!({"report":report,"active_lsms":list,"unit_state":unit})
+            json!({"report":report,"active_lsms":list,"unit_state":unit,"pins":pins})
         };
         let list = Some("lockdown,capability,apparmor,bpf");
-        let good = evidence(Some("enforce"), list, Some("active"));
+        let good = evidence(Some("enforce"), Some("enforce"), list, "active");
         assert!(super::lsm_enforcing(&good));
         assert!(super::lsm_warnings(&good, true).is_empty());
-        for bad in [
-            evidence(None, list, Some("active")),
-            evidence(Some("monitor"), list, Some("active")),
-            evidence(Some("enforce"), Some("apparmor,bpfilter"), Some("active")),
-            evidence(Some("enforce"), None, Some("active")),
-            evidence(Some("enforce"), list, Some("failed")),
-            evidence(Some("enforce"), list, None),
+        // A report alone never counts, whatever it says.
+        for pins in [
+            None,
+            Some("absent"),
+            Some("partial"),
+            Some("foreign"),
+            Some("monitor"),
         ] {
+            let bad = evidence(pins, Some("enforce"), list, "active");
             assert!(!super::lsm_enforcing(&bad), "{bad}");
             let warnings = super::lsm_warnings(&bad, true);
             assert!(warnings.iter().any(|w| w.starts_with("HIGH:")), "{bad}");
         }
-        let monitor = evidence(Some("monitor"), list, Some("active"));
+        for list in [None, Some("apparmor,bpfilter")] {
+            let bad = evidence(Some("enforce"), Some("enforce"), list, "active");
+            assert!(!super::lsm_enforcing(&bad), "{bad}");
+            assert!(!super::lsm_warnings(&bad, true).is_empty(), "{bad}");
+        }
+        // Pinned links enforce without the loader, and the stale report is named.
+        for stale in [
+            evidence(Some("enforce"), None, list, "failed"),
+            evidence(Some("enforce"), Some("enforce"), list, "inactive"),
+        ] {
+            assert!(super::lsm_enforcing(&stale), "{stale}");
+            assert!(super::lsm_warnings(&stale, true)[0].contains("report is not current"));
+        }
+        let monitor = evidence(Some("monitor"), Some("monitor"), list, "active");
         assert!(super::lsm_warnings(&monitor, true)[0].contains("monitor mode"));
-        let absent = evidence(None, Some("apparmor"), Some("inactive"));
+        let absent = evidence(None, None, Some("apparmor"), "inactive");
         assert!(super::lsm_warnings(&absent, false)[0].contains("bpf is not"));
         assert_eq!(
-            super::lsm_warnings(&evidence(None, list, None), false).len(),
+            super::lsm_warnings(&evidence(None, None, list, ""), false).len(),
             0
         );
     }
@@ -308,6 +408,27 @@ mod tests {
         assert!(warn("unconfined", false).is_some_and(|w| w.contains("unconfined")));
         assert!(warn("unknown", false).is_some_and(|w| w.contains("root")));
         assert!(warn("no_process", false).is_some_and(|w| w.contains("no enforcing")));
+    }
+
+    #[test]
+    fn refused_network_helpers_are_reported() {
+        let warn = |row| super::helper_warning(&json!([row]));
+        assert_eq!(warn(json!({})), None);
+        assert_eq!(warn(json!({"local_rules_needed":[]})), None);
+        assert!(
+            warn(json!({"local_rules_needed":["x Ux,"]})).is_some_and(|w| w.contains("refuses"))
+        );
+        assert!(warn(json!({"local_rules_needed":null})).is_some_and(|w| w.contains("read")));
+    }
+
+    #[test]
+    fn a_newer_or_unknown_kernel_is_reported() {
+        let warn = |running: Option<&str>, newest: Option<&str>| {
+            super::kernel_warning(&json!({"running":running,"newest_installed":newest}))
+        };
+        assert_eq!(warn(Some("6.12.1-amd64"), Some("6.12.1-amd64")), None);
+        assert!(warn(Some("6.12.1-amd64"), Some("6.12.2-amd64")).is_some());
+        assert!(warn(Some("6.12.1-amd64"), None).is_some_and(|w| w.contains("cannot")));
     }
 
     #[test]

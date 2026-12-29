@@ -325,6 +325,8 @@ for args, expected in [
     (["audit"], ["--strict", "--cis", "--stig", "--markdown"]),
     (["doctor"], ["--uki", "--cert", "--image", "--verity"]),
     (["session-harden"], ["--commit", "--rollback"]),
+    (["sysctl-persist"], ["--commit", "--rollback", "--irreversible"]),
+    (["module-harden"], ["--commit", "--rollback", "--block-ipsec"]),
     (["amnesia"], ["on", "off", "status", "--home-tmpfs"]),
     (["sandbox", "run"], ["--vm", "auto", "gvisor"]),
 ]:
@@ -338,7 +340,7 @@ for row in controls:
     assert len(row["mapping"]) == 2 and row["status"] in {"pass", "fail", "not_applicable"}
 assert "TG-AA-01" in invoke("audit", "--cis", "--markdown")
 evidence = {row["control_id"]: row["evidence"] for row in controls}
-assert evidence["TG-LSM-01"].keys() == {"report", "active_lsms", "unit_state"}
+assert evidence["TG-LSM-01"].keys() == {"report", "active_lsms", "unit_state", "pins"}
 entries = json.loads(invoke("apparmor", "status"))
 assert len(entries) == 8
 for entry in entries:

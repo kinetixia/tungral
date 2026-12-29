@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MPL-2.0
+# Loaded when the saved policy cannot be: only loopback works until the policy is repaired.
+add table inet tungral
+flush table inet tungral
+table inet tungral {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority filter; policy drop;
+        oifname "lo" accept
+    }
+}

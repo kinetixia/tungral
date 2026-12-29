@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
+mod apt;
 pub mod bluetooth;
 pub mod cellular;
+pub mod firewall;
+mod offline;
+pub use offline::warnings as offline_warnings;
 pub mod wids;
 pub mod wifi;
 
@@ -13,19 +17,6 @@ use tungral_kernel::{deployment::storage, read};
 pub fn execute(cmd: &mut Command) -> Result<()> {
     let status = cmd.status()?;
     ensure!(status.success(), "{:?} ({status})", cmd.get_program());
-    Ok(())
-}
-
-pub fn firewall(commit: bool, tunnel: bool) -> Result<()> {
-    let file = if tunnel {
-        "/usr/local/share/tungral/configs/nftables/tunnel.nft"
-    } else {
-        "/usr/local/share/tungral/configs/nftables/tungral.nft"
-    };
-    execute(Command::new("/usr/sbin/nft").args(["--check", "-f", file]))?;
-    if commit {
-        execute(Command::new("/usr/sbin/nft").args(["-f", file]))?;
-    }
     Ok(())
 }
 

@@ -1,4 +1,6 @@
+# Merge these settings into /etc/bluetooth/main.conf. BlueZ reads no drop-in directory.
 # Pairing and discovery timeouts are in seconds. Enable the adapter explicitly.
+# SecureConnections=only rejects many headsets, mice and keyboards.
 [General]
 SecureConnections=only
 Privacy=device

@@ -53,7 +53,13 @@ fn firewall() -> Value {
             .get("policy")
             .cloned()
     };
-    json!({"input":policy("input"),"output":policy("output")})
+    json!({"input":policy("input"),"forward":policy("forward"),"output":policy("output")})
+}
+
+fn default_deny(firewall: &Value) -> bool {
+    ["input", "forward", "output"]
+        .iter()
+        .all(|chain| firewall[chain] == "drop")
 }
 
 fn baseline(state: &Value, opts: &Audit) -> Vec<Value> {
@@ -181,7 +187,7 @@ fn baseline(state: &Value, opts: &Audit) -> Vec<Value> {
         "Default deny firewall",
         "SC-7",
         "high",
-        Some(firewall["input"] == "drop" && firewall["output"] == "drop"),
+        Some(default_deny(&firewall)),
         firewall,
     );
     add(
@@ -257,4 +263,21 @@ pub fn audit(opts: Audit) -> Result<()> {
     }
     ensure!(!opts.strict || ok, "Incomplete audit compliance");
     Ok(())
+}
+
+#[cfg(test)]
+mod firewall_tests {
+    use super::default_deny;
+    use serde_json::json;
+
+    #[test]
+    fn a_missing_or_open_forward_chain_fails() {
+        let drop = json!({"input":"drop","forward":"drop","output":"drop"});
+        assert!(default_deny(&drop));
+        for forward in [json!(null), json!("accept")] {
+            let mut rules = drop.clone();
+            rules["forward"] = forward;
+            assert!(!default_deny(&rules));
+        }
+    }
 }

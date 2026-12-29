@@ -39,12 +39,29 @@ fn deserialize_akm<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
     }
 }
 
+/// One frequency or, for dual band and mesh networks, a list of them.
+fn deserialize_frequencies<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<u16>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        One(u16),
+        Many(Vec<u16>),
+    }
+    Ok(match Input::deserialize(deserializer)? {
+        Input::One(value) => vec![value],
+        Input::Many(values) => values,
+    })
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct Baseline {
     pub ssid_hex: String,
     pub bssids: Vec<String>,
-    pub frequency_mhz: u16,
+    #[serde(deserialize_with = "deserialize_frequencies")]
+    pub frequency_mhz: Vec<u16>,
     #[serde(deserialize_with = "deserialize_akm")]
     pub akm: u8,
     pub gateway_ip: String,
@@ -71,7 +88,8 @@ impl Baseline {
                 && b.bssids.iter().all(|s| mac(s))
                 && b.gateway_ip.parse::<std::net::Ipv4Addr>().is_ok()
                 && b.dhcp.parse::<std::net::Ipv4Addr>().is_ok()
-                && b.frequency_mhz > 0,
+                && !b.frequency_mhz.is_empty()
+                && !b.frequency_mhz.contains(&0),
             "Invalid radio baseline"
         );
         ensure!(
@@ -120,7 +138,9 @@ impl Detector {
                     "unknown-bssid"
                 } else if akm_type(akm) != Some(base.akm) {
                     "security-change"
-                } else if !freq.is_empty() && freq.parse::<u16>().ok() != Some(base.frequency_mhz) {
+                } else if !freq.is_empty()
+                    && !freq.parse().is_ok_and(|f| base.frequency_mhz.contains(&f))
+                {
                     "channel-change"
                 } else {
                     return;
@@ -187,6 +207,27 @@ mod tests {
         }
         for invalid in [r#""bogus""#, r#""""#, r#""256""#, "-1", "256", "null"] {
             assert!(with_akm(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn several_frequencies_for_one_network() {
+        let template = include_str!("../../../configs/wids.json");
+        let with = |input: &str| {
+            let mut config: serde_json::Value = serde_json::from_str(template).unwrap();
+            config["frequency_mhz"] = serde_json::from_str(input).unwrap();
+            Baseline::parse(&config.to_string())
+        };
+        let base = with("[2412, 5180]").unwrap();
+        let mut d = Detector::default();
+        for (freq, alerts) in [("2412", 0), ("5180", 0), ("", 0), ("5200", 1), ("x", 2)] {
+            let line = format!("8\t74657374\t02:00:00:00:00:01\t8\t{freq}\t\t\t");
+            d.observe(&base, &line, Duration::ZERO, 10);
+            assert_eq!(d.alerts, alerts, "{freq}");
+        }
+        assert_eq!(with("5180").unwrap().frequency_mhz, [5180]);
+        for bad in ["[]", "0", "[5180, 0]", "\"5180\"", "[70000]", "null"] {
+            assert!(with(bad).is_err(), "{bad}");
         }
     }
 

@@ -14,6 +14,7 @@ import resource
 CONFIG = Path("/usr/local/share/tungral/configs/sysctl/99-tungral.conf")
 LOG = Path("/var/lib/tungral/changes.jsonl")
 NFT = "/usr/sbin/nft"
+TUNGRAL = "/usr/local/bin/tungral"
 
 
 def settings():
@@ -29,15 +30,12 @@ def change(key, undo, entries):
             [NFT, "-j", "list", "set", "inet", "tungral", "offline_uids"], text=True
         )
         rules = next(item["set"] for item in json.loads(result)["nftables"] if "set" in item)
-        old = uid in rules.get("elem", [])
+        old = uid in [item for item in rules.get("elem", []) if isinstance(item, int)]
         new = True
 
         def write(value):
-            verb = "add" if value else "delete"
-            subprocess.run(
-                [NFT, verb, "element", "inet", "tungral", "offline_uids", "{", str(uid), "}"],
-                check=True,
-            )
+            # The command also covers the saved policy and the local services.
+            subprocess.run([TUNGRAL, "firewall", "--offline" if value else "--online", str(uid)], check=True)
     else:
         new = settings()[key]
         if key in {"kernel.yama.ptrace_scope", "kernel.unprivileged_bpf_disabled"}:

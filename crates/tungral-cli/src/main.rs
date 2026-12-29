@@ -26,13 +26,25 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
-    /// Show or reload the installed AppArmor profiles, or list other profiles for their programs.
+    /// Show, reload or activate the installed AppArmor profiles, or list other profiles for their
+    /// programs. `activate` restarts services that run unconfined. `helpers` lists the local rules
+    /// that installed VPN plugins and pppd need.
     Apparmor {
-        #[arg(value_parser=["status","reload","conflicts"])]
+        #[arg(value_parser=["status","reload","activate","conflicts","helpers"])]
         action: String,
-        /// Installation tree that `conflicts` reads.
+        /// Installation tree that `conflicts` and `helpers` read.
         #[arg(long, default_value = "/")]
         root: PathBuf,
+    },
+    /// Preview the kernel command line baseline for GRUB, write it or remove it.
+    KernelArgs {
+        #[arg(long)]
+        commit: bool,
+        #[arg(long, conflicts_with = "commit")]
+        rollback: bool,
+        /// Leave a group out: memory, lockdown, iommu, cpu or failure.
+        #[arg(long, value_delimiter = ',', conflicts_with = "rollback")]
+        without: Vec<tungral_kernel::deployment::kernel_args::Group>,
     },
     /// Preview or manage the user manager and PAM limit policy. Changes take effect on a fresh login.
     SessionHarden {
@@ -40,6 +52,26 @@ enum Action {
         commit: bool,
         #[arg(long, conflicts_with = "commit")]
         rollback: bool,
+    },
+    /// Preview or manage the modprobe.d rules that stop rarely used kernel modules from loading.
+    ModuleHarden {
+        #[arg(long)]
+        commit: bool,
+        #[arg(long, conflicts_with = "commit")]
+        rollback: bool,
+        /// Also block esp4 and esp6. IPsec stops working.
+        #[arg(long, conflicts_with = "rollback")]
+        block_ipsec: bool,
+    },
+    /// Preview or manage the sysctl policy saved in /etc/sysctl.d for later boots.
+    SysctlPersist {
+        #[arg(long)]
+        commit: bool,
+        #[arg(long, conflicts_with = "commit")]
+        rollback: bool,
+        /// Also save the settings that require a reboot to undo.
+        #[arg(long, conflicts_with = "rollback")]
+        irreversible: bool,
     },
     /// Configure volatile storage for the next boot. Existing files are hidden, never erased.
     Amnesia {
@@ -79,6 +111,9 @@ enum Action {
         /// Build a signed image only. No installation or profile changes.
         #[arg(long,num_args=6,value_names=["KERNEL","INITRD","ROOT_CMDLINE","KEY","CERT","OUTPUT"],conflicts_with_all=["commit","sysctl"])]
         prepare_uki: Option<Vec<PathBuf>>,
+        /// With --prepare-uki, also sign this boot argument. Review it first. Repeat per argument.
+        #[arg(long, requires = "prepare_uki", value_name = "ARG")]
+        unlisted_argument: Vec<String>,
     },
     #[command(hide = true)]
     RecoveryBoot,
@@ -99,6 +134,26 @@ enum Action {
         /// Use the WireGuard policy for wg0.
         #[arg(long)]
         tunnel: bool,
+        /// Load the committed policy and its sets again at every boot.
+        #[arg(long, requires = "commit")]
+        persist: bool,
+        /// Commit although an enabled apt source cannot be reached.
+        #[arg(long, requires = "commit")]
+        allow_blocked_sources: bool,
+        /// Remove the saved policy and disable its unit.
+        #[arg(long, conflicts_with_all = ["commit", "tunnel", "portal"])]
+        no_persist: bool,
+        /// Open DNS, HTTP and HTTPS on one interface for a limited time.
+        #[arg(long, value_name = "IFACE", conflicts_with_all = ["commit", "tunnel"])]
+        portal: Option<String>,
+        #[arg(long, requires = "portal", value_parser = clap::value_parser!(u8).range(1..=30))]
+        minutes: Option<u8>,
+        /// Take one account off the network, including the local services that would act for it.
+        #[arg(long, value_name = "USER", conflicts_with_all = ["commit", "tunnel", "portal", "no_persist", "online"])]
+        offline: Option<String>,
+        /// Undo --offline.
+        #[arg(long, value_name = "USER", conflicts_with_all = ["commit", "tunnel", "portal", "no_persist"])]
+        online: Option<String>,
     },
     /// Require SAE and PMF on one saved NetworkManager profile. Reconnect separately.
     Wifi {
@@ -147,10 +202,13 @@ enum Action {
         #[arg(long)]
         trust: Option<PathBuf>,
         /// Test only. Supply an absolute socket and a separate test baseline.
-        #[arg(long, requires = "trust")]
+        #[arg(long)]
         swtpm: Option<PathBuf>,
         #[arg(long,hide=true,conflicts_with_all=["trust","swtpm"])]
         record: bool,
+        /// Collect an unsigned baseline in this directory. Run it, reboot the same image, run it again.
+        #[arg(long, value_name = "DIR", conflicts_with_all = ["trust", "record"])]
+        baseline: Option<PathBuf>,
     },
 }
 
@@ -176,6 +234,8 @@ enum Grid {
     },
     #[command(hide = true)]
     Worker,
+    #[command(hide = true)]
+    Guard,
 }
 
 fn recover(op: Operation<'_>, reason: &str) -> Result<()> {
@@ -184,6 +244,18 @@ fn recover(op: Operation<'_>, reason: &str) -> Result<()> {
         "Selected balanced. Use normal sign-in to unlock. Boot policy and TPM checks are unchanged."
     );
     ensure!(issues.is_empty(), "Partial recovery: {}", issues.join(", "));
+    Ok(())
+}
+
+/// The file is written either way. A rule that another file defeats is an error.
+fn effective(what: &str, defeated: Option<Vec<String>>) -> Result<()> {
+    let defeated =
+        defeated.with_context(|| format!("Written, but whether the {what} apply is unknown"))?;
+    ensure!(
+        defeated.is_empty(),
+        "Written, but another file defeats some of the {what}: {}",
+        defeated.join(", ")
+    );
     Ok(())
 }
 
@@ -197,13 +269,41 @@ fn main() -> Result<()> {
             }
             println!("{}", lines.join("\n"));
         }
+        Action::Apparmor { action, root } if action == "helpers" => {
+            for rule in kernel::apparmor::missing_rules(&root)? {
+                println!("{rule}");
+            }
+        }
+        Action::Apparmor { action, root } if action == "activate" => {
+            ensure!(
+                root.as_os_str() == "/",
+                "--root applies to conflicts and helpers only"
+            );
+            let report = kernel::apparmor::activate()?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            ensure!(
+                report["ok"] == true,
+                "Not every service is confined. See the JSON report."
+            );
+        }
         Action::Apparmor { action, root } => {
-            ensure!(root.as_os_str() == "/", "--root applies to conflicts only");
+            ensure!(
+                root.as_os_str() == "/",
+                "--root applies to conflicts and helpers only"
+            );
             println!(
                 "{}",
                 serde_json::to_string_pretty(&kernel::apparmor::status(action == "reload")?)?
             );
         }
+        Action::KernelArgs {
+            commit,
+            rollback,
+            without,
+        } => println!(
+            "{}",
+            tungral_kernel::deployment::kernel_args::run(commit, rollback, &without)?
+        ),
         Action::SessionHarden { commit, rollback } => {
             if commit || rollback {
                 deployment::managed::session(!rollback)?;
@@ -217,6 +317,51 @@ fn main() -> Result<()> {
                 for (path, contents) in deployment::managed::session_files() {
                     print!("\n==> {path} <==\n{contents}");
                 }
+            }
+        }
+        Action::ModuleHarden {
+            commit,
+            rollback,
+            block_ipsec,
+        } => {
+            use deployment::managed;
+            if commit || rollback {
+                managed::modules(!rollback, block_ipsec)?;
+                println!("Module rules updated.");
+                if commit {
+                    effective("module rules", kernel::host::module_overrides())?;
+                }
+            } else {
+                let (path, contents) = managed::module_file(block_ipsec);
+                println!("Preview. Use --commit to install the file or --rollback to remove it.");
+                print!("\n==> {path} <==\n{contents}");
+            }
+            if !rollback {
+                match managed::loaded_modules(block_ipsec) {
+                    Some(names) if names.is_empty() => {}
+                    Some(names) => println!(
+                        "Loaded now and unaffected until a reboot: {}",
+                        names.join(", ")
+                    ),
+                    None => println!("Which listed modules are loaded cannot be read."),
+                }
+            }
+        }
+        Action::SysctlPersist {
+            commit,
+            rollback,
+            irreversible,
+        } => {
+            if commit || rollback {
+                deployment::managed::sysctl_persist(!rollback, irreversible)?;
+                println!("Saved sysctl policy updated. Live values are unchanged.");
+                if commit {
+                    effective("saved sysctls", kernel::host::sysctl_overrides())?;
+                }
+            } else {
+                let (path, contents) = deployment::managed::persisted_file(irreversible)?;
+                println!("Preview. Use --commit to save the file or --rollback to remove it.");
+                print!("\n==> {path} <==\n{contents}");
             }
         }
         Action::Amnesia { action, home_tmpfs } => {
@@ -283,10 +428,15 @@ fn main() -> Result<()> {
             sysctl,
             sysctl_irreversible,
             prepare_uki,
+            unlisted_argument,
         } => {
             let new = kernel::profile(&profile)?;
             if let Some(paths) = prepare_uki {
-                net::execute(Command::new("/usr/local/libexec/tungral/build-uki.sh").args(paths))?;
+                let mut build = Command::new("/usr/local/libexec/tungral/build-uki.sh");
+                for argument in &unlisted_argument {
+                    build.args(["--unlisted-argument", argument]);
+                }
+                net::execute(build.args(paths))?;
                 println!("Image prepared. Boot entries and the active profile are unchanged.");
                 return Ok(());
             }
@@ -299,6 +449,13 @@ fn main() -> Result<()> {
                     "System-wide sysctl changes: {}",
                     serde_json::to_string_pretty(&deployment::preview(sysctl_irreversible)?)?
                 );
+                let absent = deployment::absent()?;
+                if !absent.is_empty() {
+                    eprintln!(
+                        "Not present in this kernel, left out: {}",
+                        absent.join(", ")
+                    );
+                }
             }
             if commit {
                 deployment::execute(
@@ -316,7 +473,33 @@ fn main() -> Result<()> {
         Action::RecoveryBoot => deployment::log_recovery_boot()?,
         Action::Recovery { reason } => recover(Operation::Recovery, &reason)?,
         Action::Bypass { reason } => recover(Operation::Reset, &reason)?,
-        Action::Firewall { commit, tunnel } => net::firewall(commit, tunnel)?,
+        Action::Firewall {
+            commit,
+            tunnel,
+            persist,
+            allow_blocked_sources,
+            no_persist,
+            portal,
+            minutes,
+            offline,
+            online,
+        } => net::firewall::run(match &portal {
+            Some(interface) => net::firewall::Request::Portal {
+                interface,
+                minutes: minutes.unwrap_or(10),
+            },
+            None if offline.is_some() || online.is_some() => net::firewall::Request::Offline {
+                account: offline.as_deref().or(online.as_deref()).unwrap_or_default(),
+                offline: offline.is_some(),
+            },
+            None if no_persist => net::firewall::Request::NoPersist,
+            None if commit => net::firewall::Request::Commit {
+                tunnel,
+                persist,
+                allow_blocked_sources,
+            },
+            None => net::firewall::Request::Check { tunnel },
+        })?,
         Action::Wifi { uuid, commit } => {
             ensure!(commit, "--commit is required");
             net::wifi::harden(&uuid)?;
@@ -367,13 +550,25 @@ fn main() -> Result<()> {
             }
         }
         Action::Grid(Grid::Worker) => tungral_grid::decoy::worker()?,
+        Action::Grid(Grid::Guard) => tungral_grid::guard()?,
         Action::Attest {
             trust,
             swtpm,
             record,
+            baseline,
         } => {
-            if let Some(socket) = swtpm {
-                tpm::simulated(&socket, &trust.context("Missing test baseline")?)
+            if let Some(dir) = baseline {
+                let tcti = tpm::tcti(kernel::tpm_device(), swtpm.as_deref())?;
+                if tpm::collect(&tcti, &dir)? {
+                    println!(
+                        "Baseline ready. Check it, sign {}/manifest and add trusted.gpg.",
+                        dir.display()
+                    );
+                } else {
+                    println!("First reading saved. Reboot the same image and run this again.");
+                }
+            } else if let Some(socket) = swtpm {
+                tpm::simulated(&socket, &trust.context("--swtpm needs --trust")?)
                     .context("simulated: quote verification failed")?;
                 println!("simulated: test quote verified. No hardware status was recorded.");
             } else {
@@ -430,6 +625,10 @@ mod tests {
             "sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/true",
             "session-harden --commit",
             "session-harden --rollback",
+            "sysctl-persist --commit --irreversible",
+            "sysctl-persist --rollback",
+            "module-harden --commit --block-ipsec",
+            "module-harden --rollback",
             "amnesia on --home-tmpfs",
             "panic --lock-only",
             "bypass --reason repair",
@@ -440,6 +639,7 @@ mod tests {
             "apply --profile balanced --commit --sysctl",
             "apply --profile developer --commit --sysctl --sysctl-irreversible",
             "apply --profile balanced --prepare-uki kernel initrd cmdline key cert output",
+            "apply --profile balanced --prepare-uki k i c key cert out --unlisted-argument console=ttyS0",
             "attest",
             "attest --trust /test --swtpm /tmp/test.sock",
             "audit --strict",
@@ -457,10 +657,17 @@ mod tests {
             vec!["panic", "--wipe", "--lock-only"],
             vec!["panic", "--full-wipe", "--wipe"],
             vec!["panic", "--power-off"],
+            vec![
+                "apply",
+                "--profile",
+                "balanced",
+                "--unlisted-argument",
+                "quiet",
+            ],
             vec!["apply", "--profile", "balanced", "--sysctl-irreversible"],
             vec!["bypass"],
             vec!["recovery"],
-            vec!["attest", "--swtpm", "/tmp/test.sock"],
+            vec!["attest", "--baseline", "/tmp/b", "--trust", "/tmp/t"],
             vec!["attest", "--record", "--trust", "/tmp/test"],
         ] {
             assert!(Cli::try_parse_from(std::iter::once("tungral").chain(args)).is_err());
