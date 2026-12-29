@@ -39,11 +39,11 @@ Deployment templates. Review each policy before activation.
 | [`configs/nftables/tungral.nft`](../configs/nftables/tungral.nft) | Host firewall |
 | [`configs/nftables/tunnel.nft`](../configs/nftables/tunnel.nft) | WireGuard egress rules |
 | [`configs/resolved/99-tungral.conf`](../configs/resolved/99-tungral.conf) | Encrypted DNS and DNSSEC |
-| [`configs/security/limits.d/60-tungral.conf`](../configs/security/limits.d/60-tungral.conf) | Optional session core file limits |
+| [`configs/security/limits.d/60-tungral.conf`](../configs/security/limits.d/60-tungral.conf) | Core file limits for PAM sessions, installed by `session-harden` |
 | [`configs/sudoers.d/99-tungral`](../configs/sudoers.d/99-tungral) | Authenticated profile selection |
 | [`configs/sysctl/99-tungral.conf`](../configs/sysctl/99-tungral.conf) | Kernel runtime baseline |
 | [`configs/systemd/user@.service.d/60-tungral.conf`](../configs/systemd/user@.service.d/60-tungral.conf) | User manager hardening drop-in |
-| [`configs/sysusers/tungral.conf`](../configs/sysusers/tungral.conf) | Service account |
+| [`configs/sysusers/tungral.conf`](../configs/sysusers/tungral.conf) | Monitor and attestation accounts |
 | [`configs/usbguard/rules.conf`](../configs/usbguard/rules.conf) | USBGuard final block rule |
 | [`configs/wids.json`](../configs/wids.json) | Synthetic wireless baseline |
 

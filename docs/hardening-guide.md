@@ -16,7 +16,7 @@ find "$stage" -type f
 
 Inspect the staged files in `$stage/usr/local/share/tungral`. The profile and configuration copies there serve as references. The CLI reads its built-in profiles and kernel baseline from the compiled binary. After changing the source templates, rebuild and reinstall before comparing `tungral apply --profile balanced` with the template.
 
-**Secure defaults change the running host.** Review the stage first. On a live installation the installer writes unit definitions, the D-Bus policy, sysusers entry and active AppArmor files. It preserves local settings under `/etc/tungral`. Inspect [AppArmor risks](#apparmor-profiles) and [BPF LSM requirements](#bpf-lsm-policy) before proceeding. Save any existing policies. Profiles for five distribution services are added only with `sudo scripts/install.sh --system-profiles`. A staging root never reloads the host.
+**Secure defaults change the running host.** Review the stage first. On a live installation the installer writes unit definitions, the D-Bus policy, the sysusers entry and active AppArmor files, and creates the `tungral` and `tungral-attest` accounts. It preserves local settings under `/etc/tungral`. Inspect [AppArmor risks](#apparmor-profiles) and [BPF LSM requirements](#bpf-lsm-policy) before proceeding. Save any existing policies. Profiles for five distribution services are added only with `sudo scripts/install.sh --system-profiles`. A staging root never reloads the host.
 
 ```sh
 sudo scripts/install.sh
@@ -57,9 +57,14 @@ systemctl --user show tungral-panel.service -p Slice -p LimitCORE -p NoNewPrivil
 
 Run the panel in an existing graphical session with its display and D-Bus environment imported into the user manager. The unit redirects its font cache to the private runtime directory under `%t/tungral-panel` while keeping the home directory read-only. User-manager filesystem protections need support for unprivileged user namespaces. Check the journal on failure. Direct desktop launches do not inherit an optional service's mount restrictions. Do not copy these settings wholesale onto the desktop or its user manager.
 
-Preview `tungral session-harden`. From a separate administrator console run `sudo tungral session-harden --commit`. It installs `/etc/systemd/system/user@.service.d/60-tungral.conf` with `LimitCORE=0`, `NoNewPrivileges=yes`, `RestrictSUIDSGID=yes` and `LockPersonality=yes`. It serializes changes through `/var/lib/tungral/audit.jsonl` and restores the previous file on daemon reload failure. A conflicting local file stops the operation.
+Preview `tungral session-harden`. From a separate administrator console run `sudo tungral session-harden --commit`. It installs two files:
 
-Start a fresh user manager after all sessions end. Check `systemctl show user@1000.service -p NoNewPrivileges -p LimitCORE` with the appropriate UID and inspect the manager's `/proc/PID/status` and `limits`. Lingering may keep the old manager alive. These settings apply to descendants, including applications started by that manager. Setuid programs, sudo, file capabilities and some child service sandboxes may fail. Unrelated login scopes can retain different limits. Keep an independent privileged console. To undo, run `sudo tungral session-harden --rollback` and start a fresh manager. Review `configs/security/limits.d/60-tungral.conf` separately for PAM sessions. Check the system core collector, since a piped collector can still receive core data.
+- `/etc/systemd/system/user@.service.d/60-tungral.conf` with `LimitCORE=0`, `NoNewPrivileges=yes`, `RestrictSUIDSGID=yes` and `LockPersonality=yes`.
+- `/etc/security/limits.d/60-tungral.conf` with soft and hard core limits of zero for users and root.
+
+On Debian 13 both are needed. `pam_limits` in the `systemd-user` PAM service runs after systemd applied `LimitCORE=0`, and `10-coredump-debian.conf` leaves the hard limit unlimited. The changes are serialized through `/var/lib/tungral/audit.jsonl`. If a write or the daemon reload fails, both paths keep their previous content. A local file at either path stops `--commit`, including a copy of the v0.2.0 `limits.d` template placed by hand. Move it away first. An installation from v0.2.0 has only the drop-in, and `--commit` adds the second file.
+
+Start a fresh user manager after all sessions end. Check `systemctl show user@1000.service -p NoNewPrivileges -p LimitCORE` with the appropriate UID, inspect the manager's `/proc/PID/status` and `limits`, and run `ulimit -H -c` in a new login. Lingering may keep the old manager alive. These settings apply to descendants, including applications started by that manager. Setuid programs, sudo, file capabilities and some child service sandboxes may fail. A later file in `limits.d`, or an entry for a named user or group in any limits file, overrides the wildcard entries. A process with `CAP_SYS_RESOURCE` can raise a hard limit. Keep an independent privileged console. To undo, run `sudo tungral session-harden --rollback` and start a fresh manager. It removes only files that still hold what Tungral wrote. An edited file stays, is named in the error and makes the command exit nonzero, while the other one is removed. Check the system core collector, since a piped collector can still receive core data.
 
 ### AppArmor profiles
 
@@ -175,6 +180,13 @@ The request applies from the next boot. A daemon reload in the meantime mounts n
 
 The boot generator requests `nosuid,nodev,noswap` tmpfs mounts at `/tmp` (25% cap), `/var/tmp` (15%), `/run/user` (10%) and optionally one `/home/USER` (30%). logind mounts each `/run/user/UID` separately. A helper started before logind's own mount adds `noswap` and a 10% cap. `RuntimeDirectorySize=` in `logind.conf` has no effect in this case.
 
+Volatile files can also reach the disk through swap, and freed pages keep their content until something overwrites them. Before relying on the storage policy:
+
+- **Boot with `init_on_free=1`.** The shutdown scrub covers at most 512 MiB. The last `init_on_free=` value on the running command line decides. Without one, `CONFIG_INIT_ON_FREE_DEFAULT_ON=y` in `/boot/config-RELEASE` also counts.
+- **Use no disk swap, or swap under a new random key.** zram without a writeback device is accepted. So is plain dm-crypt whose `/etc/crypttab` key is `/dev/urandom`, `/dev/random` or `/dev/hwrng`, for example `cswap /dev/disk/by-partuuid/UUID /dev/urandom swap,cipher=aes-xts-plain64,size=256` with `/dev/mapper/cswap` in fstab. Every other swap device or file is an issue, including LUKS swap, a passphrase or stored key file and a plain mapping that crypttab does not list.
+
+`amnesia on` prints a warning for each of these that the running system does not meet. It saves the request in either case. The disposable guest test `guest.sh mounts` requires `init_on_free=1` on the guest command line.
+
 Run `tungral amnesia status` before handling secrets. The `state` field has five values:
 
 | State | Meaning |
@@ -185,7 +197,9 @@ Run `tungral amnesia status` before handling secrets. The `state` field has five
 | `degraded` | At least one check failed. `issues` lists the paths and reasons. The command exits nonzero. |
 | `recovery` | The recovery command line skipped the storage policy for this boot. |
 
-The checks cover the visible mount at each path, `nosuid`, `nodev`, `noswap`, the size limit, owner and mode, writable persistent submounts, per-user runtime directories, the saved account and the state of `tungral-memory-wipe.service`. A runtime directory without `noswap` counts as a failure while swap is active. `configured` and `requested` describe the saved file only. Audit logs, other homes, journals, swap and hibernation can persist. Avoid hibernation and review swap independently.
+The checks cover the visible mount at each path, `nosuid`, `nodev`, `noswap`, the size limit, owner and mode, writable persistent submounts, per-user runtime directories, the saved account, the state of `tungral-memory-wipe.service`, active swap and `init_on_free`. A runtime directory without `noswap` counts as a failure while swap is active. `configured` and `requested` describe the saved file only. `swap` lists each active entry with its `kind` and whether it is `persistent`. `init_on_free` is `true`, `false` or `null` when it cannot be determined. `hibernation_possible` is true when `/sys/power/state` offers `disk`, lockdown does not block it and a resume device or swap other than zram exists. Audit logs, other homes, journals and a hibernation image can persist. Avoid hibernation.
+
+While a volatile home is mounted, the panel says that the home is temporary for this boot. Files saved there disappear.
 
 **A degraded boot continues with a persistent home.** If the saved account no longer matches `/etc/passwd` or the configuration is malformed, the generator still requests the three system mounts and leaves the home on disk. `tungral-amnesia-degraded.service` prints the reason on the console and appears in `systemctl --failed`. Correct the account or run `amnesia off`, then reboot. If a requested mount itself fails, the boot stops in emergency mode. With `/usr/local` on a separate file system the shutdown unit is not yet available when the generator runs. The mounts work, but no scrub is armed and the state is `degraded`. After upgrading from v0.2.0 with volatile storage in use, reboot before relying on the status or the shutdown order.
 
@@ -193,7 +207,7 @@ To undo, save needed work elsewhere, run `sudo tungral amnesia off` and reboot. 
 
 **Emergency reboot can lose unsaved work.** Run `tungral panic --full-wipe` as the Grid user with appropriate systemd authorization. Running under another UID addresses different sockets. A failed lock request or missing Grid confirmation stops the sequence. A fresh hardware quote is attempted using installed trust. Quote failure or absence is reported and does not stop reboot. Protect stdout, which can contain attestation data. The command starts and checks the shutdown service before requesting a nonblocking reboot. A request alone cannot establish completion.
 
-On normal shutdown systemd unmounts the volatile paths before the armed service starts its scrub. A path that is still in use can stay mounted and keep its pages. The service tries sdmem when installed, otherwise it overwrites and zeroizes an anonymous allocation. The address-space cap is half of MemFree up to 512 MiB. Low memory, a timeout or abrupt power loss can prevent cleanup. This cannot guarantee physical RAM erasure or cold boot resistance. No raw memory devices or kexec are used. The kernel flags `init_on_alloc=1` and `init_on_free=1` add allocator protection.
+On normal shutdown systemd unmounts the volatile paths before the armed service starts its scrub. A path that is still in use can stay mounted and keep its pages. The service tries sdmem when installed, otherwise it overwrites and zeroizes an anonymous allocation. The address-space cap is half of MemFree up to 512 MiB. Low memory, a timeout or abrupt power loss can prevent cleanup. This cannot guarantee physical RAM erasure or cold boot resistance. No raw memory devices or kexec are used. The kernel flags `init_on_alloc=1` and `init_on_free=1` clear pages on allocation and release.
 
 ### Experimental workload
 
@@ -233,6 +247,8 @@ sbverify --cert "$CERT" system.efi
 
 This invokes the installed `build-uki.sh`. From a source checkout use `scripts/build-uki.sh` with the same six paths. The selected profile name is validated. Boot flags are common to all profiles. The command builds a local image only and cannot be combined with `--commit`. Deploy the image, hash tree and UEFI entry using the procedure for your storage and firmware. Keep a second working signed entry. After reboot check `veritysetup status root`, `findmnt /` and the audit. Merge `hardening.config` with the kernel configuration separately. Review CPU mitigations, SMT and IOMMU for your platform.
 
+`tungral audit` passes `secure-boot` only when `SecureBoot` is 1, `SetupMode` is 0 and the Platform Key does not name a published test subject (`DO NOT TRUST` or `DO NOT SHIP`). The observation shows each part. A test key in firmware lets anyone who holds its published private half sign boot code, so replace it with your own key. `cpu-vulnerabilities` fails when a file under `/sys/devices/system/cpu/vulnerabilities` reports `Vulnerable` or a state the kernel does not know, and names the files. Some states, such as `Unknown: No mitigations` on older processors, cannot be fixed by configuration. Mitigation parameters in the command line do not pass while `mitigations=off`, `nopti`, `nospectre_v2` or `nospec_store_bypass_disable` overrides them.
+
 Enable IOMMU in firmware and review Thunderbolt PCIe tunneling. Review `usbguard generate-policy` on trusted devices and place approved entries before the final block rule. An empty allowlist can disable your keyboard. Review the [AppArmor deployment procedure](#apparmor-profiles) separately.
 
 ## Local attestation and integrity
@@ -248,6 +264,8 @@ gpg --export "$SIGNING_KEY" > trusted.gpg
 ```
 
 Install all five files in `/etc/tungral/trust` with administrative write access only. The service needs read access, the tss group, gpgv and tpm2-tools. It prefers `/dev/tpmrm0` and uses `/dev/tpm0` when the resource manager device is missing. Run `tungral attest`, then `sudo systemctl enable --now tungral-attest.timer`. The service replaces its runtime result on each check. Hardware status is `valid`, `failed` or `unavailable`. A missing device, a device path mismatch or a result older than 65 minutes yields `unavailable`. A manual check does not update the service cache.
+
+The service runs as the `tungral-attest` system account from `/usr/lib/sysusers.d/tungral.conf`, with `tss` as a supplementary group for `/dev/tpmrm0`. The trust files must be readable by this account. The result in `/run/tungral-attest/status.json` holds the state and the device path and is readable by every local user, so the `tungral` monitor account and `tungral status` can use it. When upgrading from v0.2.0, the installer creates the account and removes the runtime directory that the dynamic user left, so run `sudo systemctl daemon-reload` and the result reads `unavailable` until the next timer run. Without that removal systemd keeps the directory owned by `nobody`, which lets any process of that account replace the result until a reboot. If you copy the files by another route, run `sudo systemd-sysusers /usr/lib/sysusers.d/tungral.conf`, remove `/run/tungral-attest` and `/run/private/tungral-attest`, and reload systemd.
 
 With no hardware TPM, developer sessions can still run. For an explicit simulator test, provision a separate swtpm socket and test trust directory. Use `tungral attest --swtpm /absolute/test.sock --trust /absolute/test-baseline` or run `tests/integration/swtpm.sh /usr/local/bin/tungral` for a disposable fixture. The socket directory must be writable. The separate `SOCKET.tungral.json` report always has state `simulated` and a boolean `verified` for the quote result. The hardware cache stays separate. CLI and D-Bus status check the current hardware device and result lifetime on every read. Hardware verification never silently switches to the emulator.
 

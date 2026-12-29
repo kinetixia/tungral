@@ -84,6 +84,12 @@ if [[ -d configs/dbus ]]; then
     done
 fi
 install -Dm644 configs/sysusers/tungral.conf "$dest/usr/lib/sysusers.d/tungral.conf"
+# The attestation and monitor units name these accounts. The result directory left by a dynamic
+# user is a link, and after the change of account `nobody` could write to it. The next run recreates it.
+if [[ -z $dest ]]; then
+    systemd-sysusers /usr/lib/sysusers.d/tungral.conf
+    if [[ -L /run/tungral-attest ]]; then rm -rf /run/tungral-attest /run/private/tungral-attest; fi
+fi
 if [[ -d systemd/user ]]; then
     for unit in systemd/user/*.service systemd/user/*.slice; do
         [[ -f $unit ]] || continue

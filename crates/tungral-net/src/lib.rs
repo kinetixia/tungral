@@ -8,7 +8,7 @@ pub mod wifi;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{fs, path::Path, process::Command, time::Duration};
-use tungral_kernel::read;
+use tungral_kernel::{deployment::storage, read};
 
 pub fn execute(cmd: &mut Command) -> Result<()> {
     let status = cmd.status()?;
@@ -86,6 +86,10 @@ pub fn status() -> Result<Value> {
         }
     }
     report["radios"] = Value::Object(radios);
+    // The daemon's own mount table hides /home, so ask for the one of PID 1.
+    report["temporary_homes"] = json!(storage::temporary_homes(
+        read("/proc/1/mountinfo").as_deref()
+    ));
     report["wg0"] = json!(Path::new("/sys/class/net/wg0").exists());
     let wids = recent("/run/tungral-wids/status.json", 30);
     let running = Path::new("/run/tungral-wids").is_dir();

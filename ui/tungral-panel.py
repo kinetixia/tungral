@@ -114,7 +114,8 @@ class Panel(Gtk.ApplicationWindow):
 
         details = box(True, 12, "card")
         self.rows = {}
-        for name in ("TPM attestation", "Interface wg0", "WIDS alerts", "LSM file opens", "Synthetic workload"):
+        for name in ("TPM attestation", "Interface wg0", "WIDS alerts", "LSM file opens", "Synthetic workload",
+                     "Home directory"):
             row = box()
             key = label(name, "subtle")
             key.set_hexpand(True)
@@ -122,6 +123,10 @@ class Panel(Gtk.ApplicationWindow):
             self.rows[name] = label("—", "value")
             row.append(self.rows[name])
             details.append(row)
+        self.rows["Home directory"].set_wrap(True)
+        self.rows["Home directory"].set_max_width_chars(42)
+        self.home_row = self.rows["Home directory"].get_parent()
+        self.home_row.set_visible(False)
         root.append(details)
         self.notice = label("Reading local status…", "notice")
         self.notice.set_wrap(True)
@@ -182,6 +187,14 @@ class Panel(Gtk.ApplicationWindow):
             self.rows["Synthetic workload"].set_text(
                 f"{workload['state']}  ·  energy_measured={str(workload['energy_measured']).lower()}"
             )
+            homes = r.get("temporary_homes")
+            self.home_row.set_visible(homes != [])
+            if homes:
+                self.rows["Home directory"].set_text(
+                    f"{', '.join(homes)} is temporary for this boot. Files saved there disappear."
+                )
+            else:
+                self.rows["Home directory"].set_text("unavailable" if homes is None else "—")
             if self.report is None:
                 self.notice.set_text("Highlighted radios are unblocked according to rfkill.")
             self.report = r

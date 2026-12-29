@@ -83,6 +83,7 @@ fn baseline(state: &Value, opts: &Audit) -> Vec<Value> {
         let (topic, family) = match key {
             "secure-boot" | "dm-verity-ro" | "lockdown" => ("Boot integrity", "SI-7"),
             "apparmor" | "landlock" | "bpf" => ("Mandatory access controls", "AC-3"),
+            "cpu-vulnerabilities" => ("Kernel hardening", "CM-6"),
             _ if key.starts_with("fs.") => ("Filesystem protections", "AC-6"),
             _ if key.contains('.') && !key.contains('=') => ("Kernel hardening", "CM-6"),
             _ => continue,

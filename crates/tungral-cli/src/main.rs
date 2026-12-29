@@ -34,7 +34,7 @@ enum Action {
         #[arg(long, default_value = "/")]
         root: PathBuf,
     },
-    /// Preview or manage the user manager policy. Changes take effect on a fresh login.
+    /// Preview or manage the user manager and PAM limit policy. Changes take effect on a fresh login.
     SessionHarden {
         #[arg(long)]
         commit: bool,
@@ -209,10 +209,11 @@ fn main() -> Result<()> {
                 );
             } else {
                 println!(
-                    "Preview {}. Use --commit to install or --rollback to remove.",
-                    deployment::managed::SESSION
+                    "Preview. Use --commit to install both files or --rollback to remove them."
                 );
-                print!("{}", deployment::managed::session_template());
+                for (path, contents) in deployment::managed::session_files() {
+                    print!("\n==> {path} <==\n{contents}");
+                }
             }
         }
         Action::Amnesia { action, home_tmpfs } => {
@@ -227,6 +228,11 @@ fn main() -> Result<()> {
             }
             match deployment::storage::status() {
                 Ok(report) => {
+                    if action == "on" {
+                        for warning in deployment::storage::residue_warnings(&report) {
+                            eprintln!("Warning: {warning}");
+                        }
+                    }
                     println!("{report}");
                     ensure!(
                         changed || report["state"] != "degraded",

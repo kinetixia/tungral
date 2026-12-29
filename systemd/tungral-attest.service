@@ -8,10 +8,13 @@ LimitCORE=0
 RestrictSUIDSGID=yes
 LockPersonality=yes
 Type=oneshot
-DynamicUser=yes
+User=tungral-attest
 SupplementaryGroups=tss
+# The monitor and `tungral status` read the result here. It holds the state and the TPM device path.
 RuntimeDirectory=tungral-attest
+RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
+RemoveIPC=yes
 WorkingDirectory=/run/tungral-attest
 ExecStartPre=/usr/bin/rm -f status.json
 ExecStart=/usr/local/bin/tungral attest --record

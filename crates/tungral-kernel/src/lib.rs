@@ -9,6 +9,10 @@ pub mod apparmor;
 pub mod deployment;
 
 const ACTIVE: &str = "/etc/tungral/active";
+const EFIVARS: &str = "/sys/firmware/efi/efivars";
+const EFI_GLOBAL: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
+const SECURE_BOOT: &str = "SecureBoot=1 SetupMode=0 PlatformKey=no-test-subject";
+const VULNERABILITIES: &str = "/sys/devices/system/cpu/vulnerabilities";
 pub const SYSCTL: &str = include_str!("../../../configs/sysctl/99-tungral.conf");
 pub const CMDLINE: &str = include_str!("../../../configs/kernel/cmdline-tungral.txt");
 
@@ -84,11 +88,141 @@ pub fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_owned())
 }
 
-fn boot_matches(cmd: &str, flag: &str) -> bool {
-    let key = flag.split('=').next();
+/// The words that the kernel reads as its own parameters. Everything after `--` goes to init.
+pub(crate) fn kernel_words(cmd: &str) -> impl Iterator<Item = &str> {
     cmd.split_ascii_whitespace()
-        .filter(|s| s.split('=').next() == key)
+        .take_while(|&word| word != "--")
+}
+
+/// The kernel treats `-` and `_` in a parameter name as the same character.
+pub(crate) fn parameter(word: &str) -> String {
+    let name = word.split_once('=').map_or(word, |(name, _)| name);
+    name.replace('-', "_")
+}
+
+/// Linux 6.12 applies the last value it knows of `mitigations=`.
+fn mitigations_off(cmd: &str) -> bool {
+    kernel_words(cmd).fold(false, |off, word| match word {
+        "mitigations=off" => true,
+        "mitigations=auto" | "mitigations=auto,nosmt" => false,
+        _ => off,
+    })
+}
+
+/// True when Linux 6.12 discards the requested mitigation because of another parameter.
+fn overridden(cmd: &str, key: &str) -> bool {
+    // The x86 option search used for these two does not stop at `--`.
+    let present = |word| cmd.split_ascii_whitespace().any(|w| w == word);
+    match key {
+        "pti" => {
+            mitigations_off(cmd)
+                || kernel_words(cmd)
+                    .map(parameter)
+                    .filter(|name| name == "pti" || name == "nopti")
+                    .last()
+                    .is_some_and(|name| name == "nopti")
+        }
+        "spectre_v2" => mitigations_off(cmd) || present("nospectre_v2"),
+        "spec_store_bypass_disable" => {
+            mitigations_off(cmd) || present("nospec_store_bypass_disable")
+        }
+        "l1tf" | "mds" => mitigations_off(cmd),
+        _ => false,
+    }
+}
+
+fn boot_matches(cmd: &str, flag: &str) -> bool {
+    let key = parameter(flag);
+    cmd.split_ascii_whitespace()
+        .filter(|word| parameter(word) == key)
         .eq([flag])
+        && kernel_words(cmd).any(|word| word == flag)
+        && !overridden(cmd, &key)
+}
+
+/// The data of a UEFI global variable, without its four attribute bytes.
+fn efi_variable(dir: &Path, name: &str) -> Option<Vec<u8>> {
+    let mut value = fs::read(dir.join(format!("{name}-{EFI_GLOBAL}"))).ok()?;
+    (value.len() > 4).then(|| value.split_off(4))
+}
+
+/// Subjects of published test keys, as ASCII or UTF-16 certificate strings.
+fn test_subject(key: &[u8]) -> bool {
+    ["DO NOT TRUST", "DO NOT SHIP"].iter().any(|subject| {
+        let ascii = subject.as_bytes().to_vec();
+        let big: Vec<u8> = subject.bytes().flat_map(|c| [0, c]).collect();
+        let little: Vec<u8> = subject.bytes().flat_map(|c| [c, 0]).collect();
+        [ascii, big, little].iter().any(|needle| {
+            key.windows(needle.len())
+                .any(|w| w.eq_ignore_ascii_case(needle))
+        })
+    })
+}
+
+/// None while a part cannot be read and no other part has already failed.
+fn secure_boot(dir: &Path) -> Option<String> {
+    let flag = |name| match efi_variable(dir, name)?.as_slice() {
+        [value] => Some(*value),
+        _ => None,
+    };
+    let enabled = flag("SecureBoot");
+    let setup = flag("SetupMode");
+    // An EFI_SIGNATURE_LIST header alone is 28 bytes.
+    let test_key = efi_variable(dir, "PK")
+        .filter(|key| key.len() > 28)
+        .map(|key| test_subject(&key));
+    let failed =
+        enabled.is_some_and(|v| v != 1) || setup.is_some_and(|v| v != 0) || test_key == Some(true);
+    if !failed && (enabled.is_none() || setup.is_none() || test_key.is_none()) {
+        return None;
+    }
+    let show = |value: Option<u8>| value.map_or_else(|| "unknown".into(), |v| v.to_string());
+    let key = match test_key {
+        Some(true) => "test-subject",
+        Some(false) => "no-test-subject",
+        None => "unknown",
+    };
+    Some(format!(
+        "SecureBoot={} SetupMode={} PlatformKey={key}",
+        show(enabled),
+        show(setup)
+    ))
+}
+
+/// "none", or the files in which the kernel does not report the CPU as safe.
+/// None when the reports cannot be read.
+fn cpu_vulnerabilities(dir: &Path) -> Option<String> {
+    let (mut vulnerable, mut unknown) = (Vec::new(), Vec::new());
+    let (mut count, mut unread) = (0, false);
+    for entry in fs::read_dir(dir).ok()? {
+        let Ok(entry) = entry else {
+            unread = true;
+            continue;
+        };
+        count += 1;
+        let report = read(entry.path()).unwrap_or_default();
+        let state = report.strip_prefix("KVM: ").unwrap_or(&report);
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if state.starts_with("Vulnerable") || state == "Processor vulnerable" {
+            vulnerable.push(name);
+        } else if state.is_empty() {
+            unread = true;
+        } else if state != "Not affected" && !state.starts_with("Mitigation:") {
+            unknown.push(name);
+        }
+    }
+    let mut found = Vec::new();
+    for (label, mut names) in [("vulnerable", vulnerable), ("unknown", unknown)] {
+        if !names.is_empty() {
+            names.sort();
+            found.push(format!("{label}: {}", names.join(", ")));
+        }
+    }
+    match found.is_empty() {
+        true if unread || count == 0 => None,
+        true => Some("none".into()),
+        false => Some(found.join("; ")),
+    }
 }
 
 fn root_verity() -> Option<bool> {
@@ -175,11 +309,16 @@ pub fn audit() -> Result<Value> {
         .ok()
         .map(|mut d| matches!(d.next(), Some(Ok(_))).to_string());
     checks.push(check("iommu-groups", "true", groups));
-    let secure =
-        fs::read("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
-            .ok()
-            .and_then(|v| v.get(4).map(u8::to_string));
-    checks.push(check("secure-boot", "1", secure));
+    checks.push(check(
+        "secure-boot",
+        SECURE_BOOT,
+        secure_boot(Path::new(EFIVARS)),
+    ));
+    checks.push(check(
+        "cpu-vulnerabilities",
+        "none",
+        cpu_vulnerabilities(Path::new(VULNERABILITIES)),
+    ));
     Ok(
         json!({"schema":1,"profile": selected(None)?, "checks":checks,"score":score(&checks),
     "tpm_device": tpm_device().is_some()}),
@@ -235,6 +374,96 @@ mod tests {
         assert!(!boot_matches("pti=on pti=off", "pti=on"));
         assert!(boot_matches("pti=on random", "pti=on"));
     }
+    #[test]
+    fn overridden_mitigations_do_not_pass() {
+        let on = |cmd: &str| {
+            [
+                "pti=on",
+                "spectre_v2=on",
+                "spec_store_bypass_disable=on",
+                "l1tf=full,force",
+                "mds=full,nosmt",
+            ]
+            .map(|flag| boot_matches(&format!("{CMDLINE} {cmd}"), flag))
+        };
+        assert_eq!(on(""), [true; 5]);
+        assert_eq!(on("mitigations=off"), [false; 5]);
+        assert_eq!(on("mitigations=off mitigations=auto"), [true; 5]);
+        assert_eq!(on("mitigations=auto mitigations=off"), [false; 5]);
+        assert_eq!(on("mitigations=off mitigations=on"), [false; 5]);
+        assert_eq!(on("-- mitigations=off"), [true; 5]);
+        assert_eq!(on("nopti"), [false, true, true, true, true]);
+        assert_eq!(on("nospectre_v2"), [true, false, true, true, true]);
+        assert_eq!(on("-- nospectre_v2"), [true, false, true, true, true]);
+        assert_eq!(
+            on("nospec_store_bypass_disable"),
+            [true, true, false, true, true]
+        );
+        assert!(boot_matches("nopti pti=on", "pti=on"));
+        assert!(!boot_matches("quiet -- pti=on", "pti=on"));
+        assert!(!boot_matches(
+            "init_on_free=1 init-on-free=0",
+            "init_on_free=1"
+        ));
+    }
+
+    fn variable(dir: &Path, name: &str, data: &[u8]) {
+        let mut value = vec![7, 0, 0, 0];
+        value.extend_from_slice(data);
+        fs::write(dir.join(format!("{name}-{EFI_GLOBAL}")), value).unwrap();
+    }
+
+    fn platform_key(subject: &str) -> Vec<u8> {
+        [&[0; 44][..], subject.as_bytes()].concat()
+    }
+
+    #[test]
+    fn secure_boot_needs_user_mode_and_a_production_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        assert_eq!(secure_boot(path), None);
+        variable(path, "SecureBoot", &[1]);
+        variable(path, "SetupMode", &[0]);
+        assert_eq!(secure_boot(path), None);
+        variable(path, "PK", &platform_key("CN=Platform Key"));
+        assert_eq!(secure_boot(path).as_deref(), Some(SECURE_BOOT));
+        variable(path, "PK", &platform_key("CN=DO NOT TRUST - Test PK"));
+        assert!(
+            secure_boot(path)
+                .unwrap()
+                .ends_with("PlatformKey=test-subject")
+        );
+        variable(path, "SetupMode", &[1]);
+        fs::remove_file(path.join(format!("PK-{EFI_GLOBAL}"))).unwrap();
+        assert_eq!(
+            secure_boot(path).as_deref(),
+            Some("SecureBoot=1 SetupMode=1 PlatformKey=unknown")
+        );
+    }
+
+    #[test]
+    fn cpu_reports_must_all_be_readable_and_safe() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        assert_eq!(cpu_vulnerabilities(path), None);
+        assert_eq!(cpu_vulnerabilities(&path.join("absent")), None);
+        fs::write(path.join("meltdown"), "Mitigation: PTI\n").unwrap();
+        assert_eq!(cpu_vulnerabilities(path).as_deref(), Some("none"));
+        fs::create_dir(path.join("mds")).unwrap();
+        assert_eq!(cpu_vulnerabilities(path), None);
+        // A known failure is reported even when another file cannot be read.
+        fs::write(path.join("spectre_v1"), "Vulnerable: barriers only\n").unwrap();
+        fs::write(
+            path.join("srbds"),
+            "Unknown: Dependent on hypervisor status\n",
+        )
+        .unwrap();
+        assert_eq!(
+            cpu_vulnerabilities(path).as_deref(),
+            Some("vulnerable: spectre_v1; unknown: srbds")
+        );
+    }
+
     #[test]
     fn unknowns_get_no_credit() {
         assert_eq!(score(&[]), 0);

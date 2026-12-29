@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
 """CLI checks that require no administrator privileges."""
+import configparser
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -65,6 +67,223 @@ def check_saved_requests():
     assert code != 0 and report["state"] == "degraded" and not report["requested"], report
     assert report["configured"], report
 
+SESSION = "/etc/systemd/system/user@.service.d/60-tungral.conf"
+LIMITS = "/etc/security/limits.d/60-tungral.conf"
+EDITED = "# local rule\n* hard core 0\n"
+
+
+def template(path):
+    """The installed text of a managed file, without the introductory line of the source."""
+    return (ROOT / "configs" / path).read_text().split("\n", 1)[1]
+
+
+def session_harden(option, setup="", reload=0):
+    """Run session-harden on an empty /etc with a stub in place of systemctl."""
+    with tempfile.TemporaryDirectory() as work:
+        stub = Path(work) / "systemctl"
+        stub.write_text(f"#!/bin/sh\nexit {reload}\n")
+        stub.chmod(0o755)
+        script = f"""mount -t tmpfs tmpfs /etc && mount -t tmpfs tmpfs /var/lib &&
+mount --bind '{stub}' /usr/bin/systemctl || exit 125
+{setup}
+"$@" >/dev/null
+code=$?
+for file in '{SESSION}' '{LIMITS}'; do
+    printf '\\0'
+    if [ -e "$file" ]; then cat "$file"; else printf ABSENT; fi
+done
+exit $code"""
+        env = dict(os.environ, DROPIN=template("systemd/user@.service.d/60-tungral.conf"),
+                   RULES=template("security/limits.d/60-tungral.conf"), EDITED=EDITED)
+        process = subprocess.run([*NAMESPACE, script, "sh", BIN, "session-harden", option],
+                                 env=env, text=True, capture_output=True, timeout=30)
+        assert process.returncode != 125, process.stderr
+        _, drop_in, limits = process.stdout.split("\0")
+        return process.returncode, drop_in, limits, process.stderr
+
+
+def check_session_policy():
+    drop_in = template("systemd/user@.service.d/60-tungral.conf")
+    limits = template("security/limits.d/60-tungral.conf")
+    rules = {tuple(line.split()) for line in limits.splitlines() if not line.startswith("#")}
+    assert rules == {(who, kind, "core", "0") for who in ("*", "root") for kind in ("soft", "hard")}
+    preview = invoke("session-harden")
+    assert all(part in preview for part in (SESSION, LIMITS, drop_in, limits)), preview
+
+    def seed(path, variable):
+        return f"""mkdir -p '{Path(path).parent}' && printf %s "${variable}" > '{path}'"""
+
+    managed_drop_in, managed_limits = seed(SESSION, "DROPIN"), seed(LIMITS, "RULES")
+
+    assert session_harden("--commit")[:3] == (0, drop_in, limits)
+    for setup in (managed_drop_in + "\n" + managed_limits, managed_drop_in, managed_limits, ""):
+        assert session_harden("--rollback", setup)[:3] == (0, "ABSENT", "ABSENT"), setup
+    # An installation from v0.2.0 has only the drop-in.
+    assert session_harden("--commit", managed_drop_in)[:3] == (0, drop_in, limits)
+
+    # Both or neither.
+    code, a, b, error = session_harden("--commit", reload=1)
+    assert (code != 0, a, b) == (True, "ABSENT", "ABSENT"), (a, b, error)
+    code, a, b, error = session_harden("--commit", managed_drop_in, reload=1)
+    assert (code != 0, a, b) == (True, drop_in, "ABSENT"), (a, b, error)
+    read_only = f"mkdir -p {Path(LIMITS).parent} && mount -t tmpfs -o ro tmpfs {Path(LIMITS).parent}"
+    code, a, b, error = session_harden("--commit", read_only)
+    assert (code != 0, a, b) == (True, "ABSENT", "ABSENT"), (a, b, error)
+    code, a, b, error = session_harden("--rollback", managed_drop_in + "\n" + managed_limits, reload=1)
+    assert (code != 0, a, b) == (True, drop_in, limits), (a, b, error)
+
+    edited_limits, edited_drop_in = seed(LIMITS, "EDITED"), seed(SESSION, "EDITED")
+    for setup, left in ((edited_limits, ("ABSENT", EDITED)), (edited_drop_in, (EDITED, "ABSENT"))):
+        code, a, b, error = session_harden("--commit", setup)
+        assert (code != 0, a, b) == (True, *left), (a, b, error)
+    code, a, b, error = session_harden("--rollback", managed_drop_in + "\n" + edited_limits)
+    assert (code != 0, a, b) == (True, "ABSENT", EDITED) and LIMITS in error, (a, b, error)
+    code, a, b, error = session_harden("--rollback", edited_drop_in + "\n" + managed_limits)
+    assert (code != 0, a, b) == (True, EDITED, "ABSENT") and SESSION in error, (a, b, error)
+
+
+EFI_GLOBAL = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+
+
+def variable(data):
+    return struct.pack("<I", 7) + data
+
+
+def platform_key(subject):
+    certificate = b"\x30\x82\x01\x00" + subject
+    size = 16 + len(certificate)
+    return variable(bytes(16) + struct.pack("<III", 28 + size, 0, size) + bytes(16) + certificate)
+
+
+def audit_fixture(variables, vulnerabilities, cmdline):
+    """Audit with private firmware variables, CPU vulnerability reports and command line."""
+    with tempfile.TemporaryDirectory() as work:
+        base = Path(work)
+        for folder, files in (("efivars", variables), ("vulnerabilities", vulnerabilities)):
+            (base / folder).mkdir()
+            for name, data in files.items():
+                if folder == "efivars":
+                    (base / folder / f"{name}-{EFI_GLOBAL}").write_bytes(data)
+                else:
+                    (base / folder / name).write_text(data + "\n")
+        (base / "cmdline").write_text(cmdline + "\n")
+        script = """mount -t tmpfs tmpfs /sys/firmware && mkdir -p /sys/firmware/efi/efivars &&
+mount --bind "$1/efivars" /sys/firmware/efi/efivars &&
+mount --bind "$1/vulnerabilities" /sys/devices/system/cpu/vulnerabilities &&
+mount --bind "$1/cmdline" /proc/cmdline || exit 125
+shift
+exec "$@" """
+        process = subprocess.run([*NAMESPACE, script, "sh", base, BIN, "audit"],
+                                 text=True, capture_output=True, timeout=30)
+        assert process.returncode == 0, process.stderr
+        return {check["control"]: check for check in json.loads(process.stdout)["checks"]}
+
+
+def check_boot_evidence():
+    flags = (ROOT / "configs/kernel/cmdline-tungral.txt").read_text().split()
+    cmdline = " ".join(flags)
+    good = {"SecureBoot": variable(b"\1"), "SetupMode": variable(b"\0"),
+            "PK": platform_key(b"CN=Example Platform Key")}
+    mitigated = {"meltdown": "Not affected", "spectre_v2": "Mitigation: Retpolines; STIBP: disabled",
+                 "l1tf": "Mitigation: PTE Inversion; VMX: conditional cache flushes, SMT vulnerable",
+                 "itlb_multihit": "KVM: Mitigation: VMX disabled"}
+
+    def secure(**changed):
+        variables = {name: data for name, data in {**good, **changed}.items() if data is not None}
+        return audit_fixture(variables, mitigated, cmdline)["secure-boot"]
+
+    assert secure()["passed"], secure()
+    for changed, evidence in (
+        ({"SecureBoot": variable(b"\0")}, "SecureBoot=0"),
+        ({"SetupMode": variable(b"\1")}, "SetupMode=1"),
+        ({"SetupMode": variable(b"\1"), "PK": None}, "SetupMode=1"),
+        ({"PK": platform_key(b"CN=DO NOT TRUST - Test PK")}, "test-subject"),
+        ({"PK": platform_key(b"CN=Do Not Ship")}, "test-subject"),
+        ({"PK": platform_key("DO NOT SHIP".encode("utf-16-be"))}, "test-subject"),
+        ({"PK": platform_key("DO NOT TRUST".encode("utf-16-le"))}, "test-subject"),
+    ):
+        check = secure(**changed)
+        assert not check["passed"] and evidence in check["actual"], (changed, check)
+    for missing in ({"SetupMode": None}, {"PK": None}, {"PK": variable(b"")}, {"SecureBoot": None},
+                    {"SetupMode": variable(b"")}):
+        check = secure(**missing)
+        assert not check["passed"] and check["actual"] is None, (missing, check)
+
+    def cpu(reports):
+        return audit_fixture(good, reports, cmdline)["cpu-vulnerabilities"]
+
+    assert cpu(mitigated)["passed"]
+    for name, report in (("spectre_v2", "Vulnerable; STIBP: disabled"), ("mds", "Vulnerable"),
+                         ("itlb_multihit", "KVM: Vulnerable"), ("itlb_multihit", "Processor vulnerable"),
+                         ("srbds", "Unknown: Dependent on hypervisor status")):
+        check = cpu({**mitigated, name: report})
+        assert not check["passed"] and name in check["actual"], check
+        assert "meltdown" not in check["actual"], check
+    for reports in ({}, {**mitigated, "mds": ""}):
+        check = cpu(reports)
+        assert not check["passed"] and check["actual"] is None, (reports, check)
+
+    mitigation = [f for f in flags if f.split("=")[0] in
+                  ("pti", "spectre_v2", "spec_store_bypass_disable", "l1tf", "mds")]
+    assert len(mitigation) == 5
+
+    def failing(extra):
+        checks = audit_fixture(good, mitigated, extra)
+        return {flag for flag in flags if not checks[flag]["passed"]}
+
+    assert failing(cmdline) == set()
+    for extra in ("mitigations=off", "mitigations=auto mitigations=off", "mitigations=off mitigations=bogus"):
+        assert failing(f"{cmdline} {extra}") == set(mitigation), extra
+        assert failing(f"{extra} {cmdline}") == set(mitigation), extra
+    for extra in ("mitigations=auto", "mitigations=off mitigations=auto", "mitigations=off mitigations=auto,nosmt",
+                  "-- mitigations=off nopti"):
+        assert failing(f"{cmdline} {extra}") == set(), extra
+    assert failing(f"{cmdline} nopti") == {"pti=on"}
+    assert failing(f"nopti {cmdline}") == set()
+    assert failing(f"{cmdline} nospectre_v2") == {"spectre_v2=on"}
+    assert failing(f"nospectre_v2 {cmdline}") == {"spectre_v2=on"}
+    assert failing(f"{cmdline} nospec_store_bypass_disable") == {"spec_store_bypass_disable=on"}
+    assert failing(f"{cmdline} init-on-free=0") == {"init_on_free=1"}
+    assert failing(cmdline.replace("pti=on", "-- pti=on")) >= {"pti=on"}
+
+
+def check_storage_residue():
+    swaps = "Filename Type Size Used Priority\n/tungral-test/swapfile file 1024 0 -2\n"
+    request = "# Managed by Tungral amnesia\nnone\n"
+    with tempfile.TemporaryDirectory() as work:
+        (Path(work) / "swaps").write_text(swaps)
+        for line, expected in (("quiet init_on_free=0", False), ("init_on_free=1 init_on_free=0", False),
+                               ("init_on_free=0 init_on_free=1", True)):
+            (Path(work) / "cmdline").write_text(line + "\n")
+            script = f"""mount -t tmpfs tmpfs /etc && mkdir /etc/tungral &&
+mount --bind '{work}/swaps' /proc/swaps && mount --bind '{work}/cmdline' /proc/cmdline || exit 125
+printf %s "$REQUEST" > /etc/tungral/amnesia.conf && chmod 644 /etc/tungral/amnesia.conf || exit 125
+exec "$@" """
+            process = subprocess.run([*NAMESPACE, script, "sh", BIN, "amnesia", "status"], text=True,
+                                     capture_output=True, timeout=30, env=dict(os.environ, REQUEST=request))
+            report = json.loads(process.stdout)
+            assert report["state"] == "degraded" and process.returncode != 0, report
+            assert any("/tungral-test/swapfile" in issue for issue in report["issues"]), report
+            assert report["swap"] == [{"device": "/tungral-test/swapfile", "type": "file",
+                                       "kind": "other", "persistent": True}], report
+            assert report["init_on_free"] is expected, (line, report)
+            assert any("init_on_free" in issue for issue in report["issues"]) != expected, report
+            assert "hibernation_possible" in report
+
+
+def check_attestation_unit():
+    unit = configparser.ConfigParser(interpolation=None, strict=False)
+    unit.read(ROOT / "systemd/tungral-attest.service")
+    service = unit["Service"]
+    assert "DynamicUser" not in service, "the result would be private to root"
+    assert service["User"] == "tungral-attest" and service["SupplementaryGroups"] == "tss"
+    assert service["RuntimeDirectoryMode"] == "0755"
+    for key, value in (("RemoveIPC", "yes"), ("ProtectSystem", "strict"), ("PrivateTmp", "yes"),
+                       ("NoNewPrivileges", "yes"), ("RestrictSUIDSGID", "yes"), ("ProtectHome", "yes")):
+        assert service[key] == value, key
+    accounts = [line.split() for line in (ROOT / "configs/sysusers/tungral.conf").read_text().splitlines()]
+    assert any(row[:2] == ["u", "tungral-attest"] for row in accounts)
+
 
 manifest = tomllib.loads((ROOT / "crates/tungral-cli/Cargo.toml").read_text())
 assert manifest["package"]["description"] in invoke("--help")
@@ -89,6 +308,7 @@ invoke("attest", "--trust", "/nonexistent", ok=False)
 assert state["attestation_status"] in {"valid", "failed", "unavailable"}
 assert (state["attestation"] is True) == (state["attestation_status"] == "valid")
 assert state["wids_status"] in {"unconfigured", "inactive", "no_recent_frames", "monitoring"}
+assert state["temporary_homes"] is None or all(h.startswith("/home/") for h in state["temporary_homes"])
 banner = invoke("banner")
 assert (ROOT / "README.md").read_text().startswith("`" * 3 + "text\n" + banner + "`" * 3)
 assert max(map(len, banner.splitlines())) <= 80
@@ -132,11 +352,19 @@ with tempfile.TemporaryDirectory() as tree:
     invoke("apparmor", "status", "--root", tree, ok=False)
 assert "NoNewPrivileges=yes" in invoke("session-harden")
 invoke("session-harden", "--commit", "--rollback", ok=False)
+check_attestation_unit()
+if subprocess.run([*NAMESPACE, "mount -t tmpfs tmpfs /etc"], capture_output=True, timeout=30).returncode:
+    print("SKIP: no private namespace, session policy and boot evidence not checked", file=sys.stderr)
+else:
+    check_session_policy()
+    check_boot_evidence()
+    check_storage_residue()
 check_saved_requests()
 status = subprocess.run([BIN, "amnesia", "status"], text=True, capture_output=True, timeout=30)
 storage = json.loads(status.stdout)
 assert set(storage) == {"state", "requested", "configured", "home", "recovery_boot", "issues",
-                        "mounts", "user_runtime", "swap_active", "scrub_unit"}, storage
+                        "mounts", "user_runtime", "swap_active", "scrub_unit", "swap", "init_on_free",
+                        "hibernation_possible"}, storage
 assert storage["state"] in {"off", "active", "degraded", "pending_reboot", "recovery"}
 assert (status.returncode == 0) == (storage["state"] != "degraded"), status.stderr
 assert {"/tmp", "/var/tmp", "/run/user"} <= storage["mounts"].keys()

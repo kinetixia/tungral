@@ -2,13 +2,13 @@
 
 Record model, firmware, distribution, kernel, active policy, test date and sanitized observations. Use a disposable account, a backup and an independent recovery console. Keep quotes, credentials and radio identifiers out of public logs.
 
-- [ ] Inspect Secure Boot setup mode, enrolled keys, running boot entry, lockdown, `findmnt /` and `veritysetup status root`. Compare the signed UKI and root hash with an independently approved copy.
+- [ ] Inspect Secure Boot setup mode, enrolled keys, running boot entry, lockdown, `findmnt /` and `veritysetup status root`. Compare the signed UKI and root hash with an independently approved copy. Compare `secure-boot` and `cpu-vulnerabilities` in `tungral audit` with the firmware settings and the sysfs reports.
 - [ ] Inventory both TPM nodes, version and existing handles. Follow the [enrollment guide](../../docs/hardening-guide.md#local-attestation-and-integrity) on an authorized TPM 2.0 device. Never overwrite another owner's handle or clear the TPM. Confirm a fresh signed baseline passes and a modified test baseline fails.
 - [ ] Verify `tungral doctor`, CLI and D-Bus lose hardware validity on the next read when a test device is removed or hidden in a private mount namespace. Repeat with an expired cache. An emulator must remain simulated.
 - [ ] Check logind and active graphical session type. Start two Grid prompts under one UID. Test lock-only and acknowledged cancellation. Confirm the screen actually locks and normal authentication unlocks it. Another UID's prompts must survive.
-- [ ] Check session policy after a fresh login, then rollback from a separate console. Confirm the panel, audio, graphics, network renewal, suspend, Bluetooth and a dedicated monitor interface still work. Test LTE, NFC, UWB and GPS where available.
+- [ ] Check session policy after a fresh login, including `ulimit -H -c` of 0 in a login shell and a user unit, then rollback from a separate console. Confirm the panel, audio, graphics, network renewal, suspend, Bluetooth and a dedicated monitor interface still work. Test LTE, NFC, UWB and GPS where available.
 - [ ] With enforcement enabled test the two non-root denials and a KVM-backed gVisor launch. Check the actual service labels and kernel denials. Verify failure on missing runsc without native fallback.
-- [ ] On a disposable image only, follow the three storage passes in the [guest matrix](../../CONTRIBUTING.md#disposable-guest-matrix) on physical hardware. Test recovery without volatile home mounts. Confirm shutdown service completion from independent logs. Do not infer full RAM erasure from a clean reboot.
+- [ ] On a disposable image only, follow the three storage passes in the [guest matrix](../../CONTRIBUTING.md#disposable-guest-matrix) on physical hardware. Boot with `init_on_free=1`, which `guest.sh mounts` requires, and check that `amnesia status` reports the actual swap setup. Test recovery without volatile home mounts. Confirm shutdown service completion from independent logs. Do not infer full RAM erasure from a clean reboot.
 
 ## Evidence to retain
 

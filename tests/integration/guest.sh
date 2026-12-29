@@ -65,19 +65,35 @@ case ${1:-} in
         grep 'HIGH: read-only dm-verity root not confirmed' /run/diagnostics
         echo AUDIT_OK ;;
     session)
+        files=(/etc/systemd/system/user@.service.d/60-tungral.conf /etc/security/limits.d/60-tungral.conf)
+        user=$(id -nu 1000) || fail 'a local account with UID 1000 is required'
         tungral session-harden --commit
+        for file in "${files[@]}"; do [[ -f $file ]] || fail "$file was not written"; done
         systemctl start user@1000.service
         manager=$(systemctl show -p MainPID --value user@1000.service)
         grep -E '^NoNewPrivs:[[:space:]]+1$' "/proc/$manager/status"
         grep -E '^Max core file size +0 +0 ' "/proc/$manager/limits"
+        # Soft and hard limit, then an attempt to raise both.
+        probe='ulimit -S -c; ulimit -H -c; if ulimit -c unlimited 2>/dev/null; then echo raised; fi; ulimit -H -c'
+        out=$(su -l "$user" -c "$probe")
+        [[ $out == $'0\n0\n0' ]] || fail "PAM login of $user has the core limits: $out"
+        out=$(su -l root -c 'ulimit -S -c; ulimit -H -c')
+        [[ $out == $'0\n0' ]] || fail "PAM login of root has the core limits: $out"
+        # A unit of the user manager, also when it asks for a higher limit.
+        for property in LimitNOFILE=1024 LimitCORE=infinity; do
+            out=$(su -l "$user" -c "systemd-run --user --quiet --wait --pipe -p $property sh -c '$probe'")
+            [[ $out == $'0\n0\n0' ]] || fail "a user unit with $property has the core limits: $out"
+        done
         tungral session-harden --rollback
-        [[ ! -e /etc/systemd/system/user@.service.d/60-tungral.conf ]]
+        for file in "${files[@]}"; do [[ ! -e $file ]] || fail "$file was not removed"; done
         grep -q '"operation":"session-harden"' /var/lib/tungral/audit.jsonl
         echo SESSION_OK ;;
     mounts)
         boot_pass
         [[ $pass != 3 ]] || exec bash "$0" restored
+        grep -qw 'init_on_free=1' /proc/cmdline || fail 'mounts needs init_on_free=1 on the command line'
         read_status
+        [[ $status == *'"init_on_free":true'* ]] || fail 'status does not report init_on_free'
         [[ $status == *'"state":"active"'* ]] || fail 'state is not active'
         paths=(/tmp /var/tmp /run/user)
         [[ -z $home ]] || paths+=("$home")

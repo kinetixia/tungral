@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Volatile storage: the request for the next boot and the evidence that it holds in this one.
 use super::{Store, managed::change};
+use crate::{kernel_words, parameter};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
     fs::{major, minor},
@@ -13,7 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, Metadata},
     io::{ErrorKind, Read},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
     process::Command,
 };
@@ -24,6 +25,8 @@ const LIMIT: usize = 256;
 const RECOVERY: &str = "tungral.recovery=1";
 const SCRUB: &str = "tungral-memory-wipe.service";
 const MARKER: &str = "tungral-amnesia-degraded.service";
+/// The source name that the boot generator gives its mounts.
+const VOLATILE: &str = "tungral-volatile";
 
 #[derive(Debug, PartialEq)]
 struct Home {
@@ -416,6 +419,122 @@ fn mounted(found: Option<(&Entry, Node)>, protected: bool) -> Value {
     }))
 }
 
+/// Homes that this boot keeps in memory, from a mount table. None when there is no table to read.
+pub fn temporary_homes(mountinfo: Option<&str>) -> Option<Vec<String>> {
+    let table = mountinfo.filter(|text| !text.is_empty())?;
+    Some(
+        table
+            .lines()
+            .filter_map(Entry::parse)
+            .filter(|e| e.fstype == "tmpfs" && e.source == VOLATILE)
+            .filter(|e| e.point.starts_with("/home/"))
+            .map(|e| e.point)
+            .collect(),
+    )
+}
+
+/// The block device behind a swap entry.
+struct Device {
+    name: String,
+    /// Where zram may write its pages back to.
+    backing: Option<String>,
+    dm_uuid: String,
+    dm_name: String,
+}
+
+impl Device {
+    fn find(path: &str) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        if !meta.file_type().is_block_device() {
+            return None;
+        }
+        let sys = format!(
+            "/sys/dev/block/{}:{}",
+            major(meta.rdev()),
+            minor(meta.rdev())
+        );
+        let link = fs::canonicalize(&sys).ok()?;
+        let line = |name: &str| crate::read(format!("{sys}/{name}")).unwrap_or_default();
+        let backing = match fs::read_to_string(format!("{sys}/backing_dev")) {
+            Ok(text) => Some(text.trim().to_owned()).filter(|device| device != "none"),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(_) => Some("unreadable".into()),
+        };
+        Some(Self {
+            name: link.file_name()?.to_string_lossy().into_owned(),
+            backing,
+            dm_uuid: line("dm/uuid"),
+            dm_name: line("dm/name"),
+        })
+    }
+}
+
+#[derive(Serialize)]
+struct Swap {
+    device: String,
+    #[serde(rename = "type")]
+    class: String,
+    kind: &'static str,
+    persistent: bool,
+}
+
+/// True when every crypttab line of the mapping draws a new key from the kernel at each start.
+fn random_key(crypttab: &str, name: &str) -> bool {
+    let rows: Vec<Vec<&str>> = crypttab
+        .lines()
+        .map(|line| line.split_ascii_whitespace().collect())
+        .filter(|row: &Vec<&str>| row.first() == Some(&name))
+        .collect();
+    !rows.is_empty()
+        && rows.iter().all(|row| {
+            matches!(
+                row.get(2),
+                Some(&("/dev/urandom" | "/dev/random" | "/dev/hwrng"))
+            ) && !row
+                .get(3)
+                .is_some_and(|options| options.split(',').any(|o| o.starts_with("keyscript=")))
+        })
+}
+
+/// The kernel's reading of a boolean parameter. An unknown word changes nothing.
+fn kernel_bool(value: &str) -> Option<bool> {
+    match value.as_bytes() {
+        [b'y' | b'Y' | b't' | b'T' | b'1', ..] | [b'o' | b'O', b'n' | b'N', ..] => Some(true),
+        [b'n' | b'N' | b'f' | b'F' | b'0', ..] | [b'o' | b'O', b'f' | b'F', ..] => Some(false),
+        _ => None,
+    }
+}
+
+/// Memory that can outlive the volatile mounts, judged from the fields of a status report.
+pub fn residue_warnings(report: &Value) -> Vec<String> {
+    let mut found: Vec<String> = report["swap"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|swap| swap["persistent"] == true)
+        .map(|swap| {
+            let reason = match swap["kind"].as_str() {
+                Some("zram") => "zram with a writeback device",
+                Some("plain_dm_crypt") => "dm-crypt without a random key in /etc/crypttab",
+                _ => "neither zram nor plain dm-crypt",
+            };
+            format!(
+                "{} is active swap that can keep memory on persistent storage ({reason}).",
+                swap["device"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    let tail = "freed memory beyond the bounded scrub keeps its content after shutdown";
+    match report["init_on_free"].as_bool() {
+        Some(true) => {}
+        Some(false) => found.push(format!("init_on_free=1 is not in effect, so {tail}.")),
+        None => found.push(format!(
+            "init_on_free=1 cannot be confirmed. Without it {tail}."
+        )),
+    }
+    found
+}
+
 /// Everything the report is judged from.
 struct Facts {
     config: Option<Saved>,
@@ -425,8 +544,24 @@ struct Facts {
     nodes: BTreeMap<String, Node>,
     passwd: String,
     swaps: String,
+    devices: BTreeMap<String, Device>,
+    /// None when the file exists and cannot be read.
+    crypttab: Option<String>,
+    kernel_config: Option<String>,
+    power_state: Option<String>,
+    resume: Option<String>,
+    lockdown: String,
     memory_kib: u64,
     units: Option<Units>,
+}
+
+/// Device paths in /proc/swaps use the same octal escapes as mountinfo.
+fn swap_rows(swaps: &str) -> impl Iterator<Item = (String, &str)> {
+    swaps.lines().skip(1).filter_map(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        let device = unescape(fields.next()?);
+        Some((device, fields.next().unwrap_or_default()))
+    })
 }
 
 /// A missing file reads as empty, which counts as missing evidence.
@@ -469,6 +604,10 @@ impl Facts {
                 Some((path, node))
             })
             .collect();
+        let swaps = text("/proc/swaps")?;
+        let devices = swap_rows(&swaps)
+            .filter_map(|(path, _)| Device::find(&path).map(|device| (path, device)))
+            .collect();
         Ok(Self {
             config,
             boot: text("/proc/sys/kernel/random/boot_id")?.trim().to_owned(),
@@ -476,7 +615,14 @@ impl Facts {
             mountinfo,
             nodes,
             passwd: text("/etc/passwd")?,
-            swaps: text("/proc/swaps")?,
+            swaps,
+            devices,
+            crypttab: text("/etc/crypttab").ok(),
+            kernel_config: crate::read("/proc/sys/kernel/osrelease")
+                .and_then(|release| crate::read(format!("/boot/config-{release}"))),
+            power_state: crate::read("/sys/power/state"),
+            resume: crate::read("/sys/power/resume"),
+            lockdown: text("/sys/kernel/security/lockdown")?,
             memory_kib: text("/proc/meminfo")?
                 .lines()
                 .find_map(|l| l.strip_prefix("MemTotal:")?.split_whitespace().next())
@@ -484,6 +630,63 @@ impl Facts {
                 .unwrap_or_default(),
             units: query_units(),
         })
+    }
+
+    fn swap_entries(&self) -> Vec<Swap> {
+        swap_rows(&self.swaps)
+            .map(|(path, class)| {
+                let found = self.devices.get(&path);
+                let zram = |d: &Device| {
+                    d.name
+                        .strip_prefix("zram")
+                        .is_some_and(|n| n.parse::<u32>().is_ok())
+                };
+                let (kind, persistent) = match found {
+                    Some(d) if zram(d) => ("zram", d.backing.is_some()),
+                    Some(d) if d.dm_uuid.starts_with("CRYPT-PLAIN-") => {
+                        let keys = self.crypttab.as_deref().unwrap_or_default();
+                        ("plain_dm_crypt", !random_key(keys, &d.dm_name))
+                    }
+                    _ => ("other", true),
+                };
+                Swap {
+                    device: path,
+                    class: class.to_owned(),
+                    kind,
+                    persistent,
+                }
+            })
+            .collect()
+    }
+
+    /// The last value on the command line wins over the default the kernel was built with.
+    fn init_on_free(&self) -> Option<bool> {
+        let set = kernel_words(&self.cmdline)
+            .filter(|word| parameter(word) == "init_on_free")
+            .filter_map(|word| kernel_bool(word.split_once('=')?.1))
+            .last();
+        set.or_else(|| {
+            let built = self.kernel_config.as_deref()?;
+            Some(
+                built
+                    .lines()
+                    .any(|l| l == "CONFIG_INIT_ON_FREE_DEFAULT_ON=y"),
+            )
+        })
+    }
+
+    /// None when the kernel's sleep states cannot be read.
+    fn hibernation(&self, swaps: &[Swap]) -> Option<bool> {
+        let states = self.power_state.as_deref()?;
+        let locked = ["[integrity]", "[confidentiality]"]
+            .iter()
+            .any(|mode| self.lockdown.contains(mode));
+        let resume = self.resume.as_deref().is_some_and(|device| device != "0:0");
+        Some(
+            !locked
+                && states.split_ascii_whitespace().any(|state| state == "disk")
+                && (resume || swaps.iter().any(|s| s.kind != "zram")),
+        )
     }
 
     fn report(&self) -> Value {
@@ -501,7 +704,8 @@ impl Facts {
         let valid = request.as_ref().filter(|_| safe);
         let home = request.as_ref().and_then(|r| r.home.as_ref());
         let recovery = self.cmdline.split_ascii_whitespace().any(|t| t == RECOVERY);
-        let swap = self.swaps.lines().skip(1).any(|l| !l.trim().is_empty());
+        let swaps = self.swap_entries();
+        let swap = !swaps.is_empty();
         let mut issues = Vec::new();
         if configured && !safe {
             issues.push(format!(
@@ -648,6 +852,9 @@ impl Facts {
             None => {}
         }
 
+        let residue = json!({"swap":swaps,"init_on_free":self.init_on_free()});
+        issues.extend(residue_warnings(&residue));
+
         // After `off` the previous boot policy stays live until the reboot.
         let leftover = scrub == Some("active")
             || ["/tmp", "/var/tmp"].iter().all(|path| {
@@ -670,7 +877,9 @@ impl Facts {
         }
         json!({"state":state,"requested":request.is_some(),"configured":configured,
             "home":home.map(|h| &h.name),"recovery_boot":recovery,"issues":issues,
-            "mounts":mounts,"user_runtime":user_runtime,"swap_active":swap,"scrub_unit":scrub})
+            "mounts":mounts,"user_runtime":user_runtime,"swap_active":swap,"scrub_unit":scrub,
+            "swap":residue["swap"],"init_on_free":residue["init_on_free"],
+            "hibernation_possible":self.hibernation(&swaps)})
     }
 }
 
@@ -724,7 +933,7 @@ mod tests {
         Facts {
             config: request("alice 1000 1001", EARLIER),
             boot: BOOT.into(),
-            cmdline: "root=/dev/vda1 quiet".into(),
+            cmdline: "root=/dev/vda1 quiet init_on_free=1".into(),
             mountinfo: MOUNTS.into(),
             nodes: [
                 ("/tmp", node(30, 0o1777, 0, 0)),
@@ -737,6 +946,12 @@ mod tests {
             .into(),
             passwd: ALICE.into(),
             swaps: "Filename Type Size Used Priority\n".into(),
+            devices: BTreeMap::new(),
+            crypttab: Some(String::new()),
+            kernel_config: Some("# CONFIG_INIT_ON_FREE_DEFAULT_ON is not set\n".into()),
+            power_state: Some("freeze mem disk".into()),
+            resume: Some("0:0".into()),
+            lockdown: "[none] integrity confidentiality".into(),
             memory_kib: 1_000_000,
             units: Some(Units {
                 scrub: "active".into(),
@@ -990,7 +1205,9 @@ mod tests {
         });
         assert_eq!(report["state"], "recovery");
         assert_eq!(report["recovery_boot"], true);
-        let report = with(|f| f.cmdline = "tungral.recovery=10 xtungral.recovery=1".into());
+        let report = with(|f| {
+            f.cmdline = "tungral.recovery=10 xtungral.recovery=1 init_on_free=1".into();
+        });
         active(&report);
 
         // `off` in a live boot: the scrub unit or the mounts remain.
@@ -1190,18 +1407,39 @@ mod tests {
         }
     }
 
+    fn device(name: &str, dm_uuid: &str, dm_name: &str) -> Device {
+        Device {
+            name: name.into(),
+            backing: None,
+            dm_uuid: dm_uuid.into(),
+            dm_name: dm_name.into(),
+        }
+    }
+
+    /// Adds one active swap entry and, for a block device, what sysfs says about it.
+    fn swapping(path: &str, found: Option<Device>) -> impl FnOnce(&mut Facts) {
+        let path = path.to_owned();
+        move |facts| {
+            facts.swaps += &format!("{path} partition 1048572 0 -2\n");
+            if let Some(found) = found {
+                facts.devices.insert(unescape(&path), found);
+            }
+        }
+    }
+
     #[test]
     fn user_runtime_needs_noswap_only_with_swap() {
         let report = healthy().report();
         assert_eq!(report["user_runtime"]["/run/user/1000"]["noswap"], false);
         active(&report);
-        let report = with(|f| f.swaps += "/dev/vda2 partition 1048572 0 -2\n");
+        let zram = || swapping("/dev/zram0", Some(device("zram0", "", "")));
+        let report = with(zram());
         degraded(&report, "/run/user/1000 is mounted without noswap");
         assert_eq!(report["swap_active"], true);
         assert_eq!(report["user_runtime"]["/run/user/1000"]["protected"], false);
         active(&with(|f| {
             mounts("size=100000k\n", "size=100000k,noswap\n")(f);
-            f.swaps += "/dev/vda2 partition 1048572 0 -2\n";
+            zram()(f);
         }));
         let options = "nosuid,nodev - tmpfs tmpfs rw,size=100000k\n";
         let report = with(mounts(options, "nodev - tmpfs tmpfs rw,size=100000k\n"));
@@ -1216,6 +1454,166 @@ mod tests {
             f.nodes.remove("/run/user/1000");
         });
         degraded(&report, "/run/user/1000 cannot be inspected");
+    }
+
+    /// A report with noswap on the login directory, so that only the swap entry itself counts.
+    fn swap_report(path: &str, found: Option<Device>, edit: impl FnOnce(&mut Facts)) -> Value {
+        with(|f| {
+            mounts("size=100000k\n", "size=100000k,noswap\n")(f);
+            swapping(path, found)(f);
+            edit(f);
+        })
+    }
+
+    #[test]
+    fn swap_that_can_persist_degrades() {
+        let backed = Device {
+            backing: Some("/dev/vda3".into()),
+            ..device("zram0", "", "")
+        };
+        for (path, found, kind, reason) in [
+            (
+                "/dev/vda2",
+                Some(device("vda2", "", "")),
+                "other",
+                "neither",
+            ),
+            ("/swapfile", None, "other", "neither"),
+            (
+                "/dev/dm-1",
+                Some(device("dm-1", "CRYPT-LUKS2-0123-swap", "swap")),
+                "other",
+                "neither",
+            ),
+            (
+                "/dev/dm-2",
+                Some(device("dm-2", "LVM-0123", "vg-swap")),
+                "other",
+                "neither",
+            ),
+            ("/dev/zram0", Some(backed), "zram", "writeback"),
+            (
+                "/dev/zramdisk",
+                Some(device("zramdisk", "", "")),
+                "other",
+                "neither",
+            ),
+        ] {
+            let report = swap_report(path, found, |_| {});
+            degraded(&report, &format!("{path} is active swap"));
+            degraded(&report, reason);
+            assert_eq!(
+                report["swap"],
+                json!([{"device":path,"type":"partition","kind":kind,"persistent":true}])
+            );
+        }
+        let report = swap_report("/srv/swap\\040file", None, |_| {});
+        degraded(&report, "/srv/swap file is active swap");
+        let report = swap_report("/dev/zram0", Some(device("zram0", "", "")), |_| {});
+        active(&report);
+        assert_eq!(report["swap"][0]["persistent"], false);
+    }
+
+    #[test]
+    fn plain_dm_crypt_needs_a_random_key() {
+        let plain = |crypttab: Option<&str>| {
+            let found = device("dm-0", "CRYPT-PLAIN-cswap", "cswap");
+            swap_report("/dev/dm-0", Some(found), |f| {
+                f.crypttab = crypttab.map(String::from);
+            })
+        };
+        for source in ["/dev/urandom", "/dev/random", "/dev/hwrng"] {
+            let line = format!("# swap\n cswap\t/dev/vda2 {source} swap,cipher=aes-xts-plain64\n");
+            let report = plain(Some(&line));
+            active(&report);
+            assert_eq!(report["swap"][0]["kind"], "plain_dm_crypt");
+        }
+        for crypttab in [
+            None,
+            Some(""),
+            Some("other /dev/vda2 /dev/urandom swap\n"),
+            Some("cswap /dev/vda2\n"),
+            Some("cswap /dev/vda2 none plain,swap\n"),
+            Some("cswap /dev/vda2 /etc/keys/swap plain,swap\n"),
+            Some("cswap /dev/vda2 /dev/urandom swap,keyscript=/bin/key\n"),
+            Some("cswap /dev/vda2 /dev/urandom swap\ncswap /dev/vda2 /etc/key swap\n"),
+            Some("#cswap /dev/vda2 /dev/urandom swap\n"),
+        ] {
+            degraded(&plain(crypttab), "without a random key");
+        }
+    }
+
+    #[test]
+    fn init_on_free_must_be_in_effect() {
+        let report = healthy().report();
+        assert_eq!(report["init_on_free"], true);
+        let built = "CONFIG_INIT_ON_FREE_DEFAULT_ON=y\n";
+        for (cmdline, config, expected) in [
+            ("quiet", Some("# unset\n"), Some(false)),
+            ("quiet", Some(built), Some(true)),
+            ("quiet", None, None),
+            ("init_on_free=1", None, Some(true)),
+            ("init-on-free=on", None, Some(true)),
+            ("init_on_free=1 init_on_free=0", Some(built), Some(false)),
+            ("init_on_free=off", Some(built), Some(false)),
+            ("init_on_free=0 init_on_free=y", None, Some(true)),
+            ("init_on_free=1 init_on_free=maybe", None, Some(true)),
+            ("init_on_free", Some("# unset\n"), Some(false)),
+            ("quiet -- init_on_free=1", Some("# unset\n"), Some(false)),
+        ] {
+            let report = with(|f| {
+                f.cmdline = cmdline.into();
+                f.kernel_config = config.map(String::from);
+            });
+            assert_eq!(report["init_on_free"], json!(expected), "{cmdline}");
+            match expected {
+                Some(true) => active(&report),
+                Some(false) => degraded(&report, "init_on_free=1 is not in effect"),
+                None => degraded(&report, "init_on_free=1 cannot be confirmed"),
+            }
+        }
+    }
+
+    #[test]
+    fn hibernation_needs_a_state_and_a_target() {
+        let possible = |edit: fn(&mut Facts)| with(edit)["hibernation_possible"].clone();
+        assert_eq!(healthy().report()["hibernation_possible"], false);
+        assert_eq!(possible(|f| f.resume = Some("254:2".into())), true);
+        assert_eq!(possible(|f| swapping("/swapfile", None)(f)), true);
+        assert_eq!(
+            possible(|f| swapping("/dev/zram0", Some(device("zram0", "", "")))(f)),
+            false
+        );
+        assert_eq!(
+            possible(|f| {
+                f.resume = Some("254:2".into());
+                f.lockdown = "none [integrity] confidentiality".into();
+            }),
+            false
+        );
+        assert_eq!(
+            possible(|f| {
+                f.resume = Some("254:2".into());
+                f.power_state = Some("freeze mem".into());
+            }),
+            false
+        );
+        assert_eq!(possible(|f| f.power_state = None), Value::Null);
+    }
+
+    #[test]
+    fn only_generated_homes_count_as_temporary() {
+        let table = MOUNTS.replace(
+            "- tmpfs tmpfs rw,size=300000k",
+            "- tmpfs tungral-volatile rw",
+        );
+        assert_eq!(
+            temporary_homes(Some(&table)),
+            Some(vec!["/home/alice".into()])
+        );
+        assert_eq!(temporary_homes(Some(MOUNTS)), Some(vec![]));
+        assert_eq!(temporary_homes(Some("")), None);
+        assert_eq!(temporary_homes(None), None);
     }
 
     #[test]

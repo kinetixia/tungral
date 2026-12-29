@@ -14,6 +14,11 @@
 - Judge AppArmor confinement by the running processes. Add `tungral apparmor conflicts`, which lists profiles that attach to the same program.
 - Install three AppArmor profiles by default. `--system-profiles` adds the five profiles for system programs, `--no-system-profiles` removes them, and the installer skips a profile that conflicts with an existing attachment.
 - Correct the NetworkManager, Xorg, bluetoothd, PipeWire and Weston profiles for Debian 13 and add local include files.
+- Run attestation as the static `tungral-attest` account, so the monitor and `tungral status` can read its result.
+- Add the `cpu-vulnerabilities` check. Mitigation parameters overridden later on the kernel command line no longer pass.
+- Require user mode and a Platform Key without a published test subject in the `secure-boot` check.
+- Report persistent swap and a missing `init_on_free=1` as degraded volatile storage. Show a temporary home directory in the panel.
+- Set the core dump limit for PAM sessions of users and root in `session-harden`. The user manager setting alone did not survive a login on Debian 13.
 
 ## v0.2.0
 

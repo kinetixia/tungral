@@ -237,6 +237,13 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     }
     let storage = tungral_kernel::deployment::storage::status()?;
     warnings.extend(storage["state"].as_str().and_then(storage_warning));
+    let residue: Vec<String> = if storage["configured"] == true {
+        let found = tungral_kernel::deployment::storage::residue_warnings(&storage);
+        found.iter().map(|text| format!("HIGH: {text}")).collect()
+    } else {
+        Vec::new()
+    };
+    warnings.extend(residue.iter().map(String::as_str));
     let lsm = lsm_evidence(&state);
     warnings.extend(lsm_warnings(&lsm, lsm_installed()));
     let apparmor = apparmor::status(false)?;
