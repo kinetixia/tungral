@@ -123,11 +123,14 @@ enum Action {
     /// Launch an isolated application.
     #[command(subcommand)]
     Sandbox(Sandbox),
-    /// Request a session lock and Grid cancellation. Print a JSON report.
+    /// Request a session lock, Grid cancellation and a gpg-agent flush. Print a JSON report.
     Panic {
-        /// Lock, confirm Grid cancellation, attempt a TPM quote, arm a bounded scrub and REBOOT.
+        /// Lock, wipe what can be reached, arm a bounded scrub and REBOOT. Unsaved work is lost.
         #[arg(long, conflicts_with_all=["lock_only","wipe"])]
         full_wipe: bool,
+        /// With --full-wipe, power off instead of rebooting.
+        #[arg(long, requires = "full_wipe")]
+        power_off: bool,
         /// Wait up to five seconds in total for Grid wipe confirmations.
         #[arg(long, conflicts_with = "lock_only")]
         wipe: bool,
@@ -333,8 +336,10 @@ fn main() -> Result<()> {
         Action::Sandbox(Sandbox::Runtimes) => println!("{}", tungral_sandbox::runtimes()),
         Action::Sandbox(Sandbox::Run(args)) => tungral_sandbox::run(args)?,
         Action::Panic {
-            full_wipe: true, ..
-        } => emergency::full_wipe()?,
+            full_wipe: true,
+            power_off,
+            ..
+        } => emergency::full_wipe(power_off)?,
         Action::Panic {
             lock_only, wipe, ..
         } => {
@@ -418,6 +423,7 @@ mod tests {
             "panic",
             "panic --wipe",
             "panic --full-wipe",
+            "panic --full-wipe --power-off",
             "apparmor reload",
             "apparmor conflicts --root /tmp/stage",
             "sandbox run --vm auto -- /usr/bin/true",
@@ -450,6 +456,7 @@ mod tests {
         for args in [
             vec!["panic", "--wipe", "--lock-only"],
             vec!["panic", "--full-wipe", "--wipe"],
+            vec!["panic", "--power-off"],
             vec!["apply", "--profile", "balanced", "--sysctl-irreversible"],
             vec!["bypass"],
             vec!["recovery"],

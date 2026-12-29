@@ -55,7 +55,7 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | --- | --- |
 | [`crates/tungral-amnesia/Cargo.toml`](../crates/tungral-amnesia/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-amnesia/src/lib.rs`](../crates/tungral-amnesia/src/lib.rs) | Session protection library |
-| [`crates/tungral-amnesia/src/panic.rs`](../crates/tungral-amnesia/src/panic.rs) | Session lock and acknowledged Grid cancellation |
+| [`crates/tungral-amnesia/src/panic.rs`](../crates/tungral-amnesia/src/panic.rs) | Session lock, gpg-agent flush and acknowledged Grid cancellation |
 | [`crates/tungral-amnesia/src/scrub.rs`](../crates/tungral-amnesia/src/scrub.rs) | Bounded anonymous memory scrub |
 | [`crates/tungral-attest/Cargo.toml`](../crates/tungral-attest/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-attest/src/lib.rs`](../crates/tungral-attest/src/lib.rs) | Attestation library |
@@ -64,11 +64,12 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-cli/src/audit.rs`](../crates/tungral-cli/src/audit.rs) | Evidence and selected CIS and STIG mappings |
 | [`crates/tungral-cli/src/banner.txt`](../crates/tungral-cli/src/banner.txt) | Terminal wordmark |
 | [`crates/tungral-cli/src/diagnostics.rs`](../crates/tungral-cli/src/diagnostics.rs) | Boot and runtime evidence for doctor |
-| [`crates/tungral-cli/src/emergency.rs`](../crates/tungral-cli/src/emergency.rs) | Acknowledged Grid cancellation and shutdown request |
+| [`crates/tungral-cli/src/emergency.rs`](../crates/tungral-cli/src/emergency.rs) | Best-effort preparation and shutdown request |
 | [`crates/tungral-cli/src/main.rs`](../crates/tungral-cli/src/main.rs) | Command parser and execution |
 | [`crates/tungral-grid/Cargo.toml`](../crates/tungral-grid/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-grid/src/decoy.rs`](../crates/tungral-grid/src/decoy.rs) | Time-limited synthetic workload and telemetry |
 | [`crates/tungral-grid/src/lib.rs`](../crates/tungral-grid/src/lib.rs) | Locked entry buffers and GPG input |
+| [`crates/tungral-grid/src/output.rs`](../crates/tungral-grid/src/output.rs) | Decrypted text on a terminal with control characters escaped |
 | [`crates/tungral-kernel/Cargo.toml`](../crates/tungral-kernel/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-kernel/src/apparmor.rs`](../crates/tungral-kernel/src/apparmor.rs) | AppArmor profile, process and conflict checks |
 | [`crates/tungral-kernel/src/apparmor/attach.rs`](../crates/tungral-kernel/src/apparmor/attach.rs) | Attachment paths of declared and loaded profiles |
@@ -190,7 +191,7 @@ Fuzz targets and local integration checks.
 | [`tests/integration/dbus.sh`](../tests/integration/dbus.sh) | Private bus test |
 | [`tests/integration/dbus-restart.sh`](../tests/integration/dbus-restart.sh) | Reconnection after a private bus restart |
 | [`tests/integration/firewall.sh`](../tests/integration/firewall.sh) | Private network namespace test |
-| [`tests/integration/grid.py`](../tests/integration/grid.py) | Terminal entry and cancellation |
+| [`tests/integration/grid.py`](../tests/integration/grid.py) | Terminal entry, signals, agent cache and terminal output |
 | [`tests/integration/guest-probe.c`](../tests/integration/guest-probe.c) | Guest kernel and TPM visibility probe |
 | [`tests/integration/guest.sh`](../tests/integration/guest.sh) | Disposable guest checks |
 | [`tests/integration/isolation.c`](../tests/integration/isolation.c) | Landlock and seccomp probe |

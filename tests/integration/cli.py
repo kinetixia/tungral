@@ -314,8 +314,9 @@ assert (ROOT / "README.md").read_text().startswith("`" * 3 + "text\n" + banner +
 assert max(map(len, banner.splitlines())) <= 80
 invoke("attest", "--swtpm", "relative.sock", "--trust", "/tmp", ok=False)
 invoke("grid", "decoy", "invalid", ok=False)
+invoke("panic", "--power-off", ok=False)
 for args, expected in [
-    (["panic"], ["--lock-only", "--wipe", "--full-wipe"]),
+    (["panic"], ["--lock-only", "--wipe", "--full-wipe", "--power-off"]),
     (["apply"], ["--profile", "--sysctl", "--sysctl-irreversible", "--prepare-uki", "--commit"]),
     (["grid", "decoy"], ["on", "off", "status"]),
     (["recovery"], ["--reason"]),

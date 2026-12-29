@@ -17,6 +17,7 @@ tungral-grid.workspace = true
 tungral-amnesia.workspace = true
 tungral-attest.workspace = true
 serde_json.workspace = true
+signal-hook.workspace = true
 
 [dev-dependencies]
 toml.workspace = true

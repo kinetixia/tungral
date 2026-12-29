@@ -761,6 +761,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "signal-hook"
+version = "0.4.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e172ce136889b21a5488cfe8601c0a2c97cff11816705e9ab91943b4778efb07"
+dependencies = [
+ "libc",
+ "signal-hook-registry",
+]
+
+[[package]]
 name = "signal-hook-registry"
 version = "1.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -999,6 +1009,7 @@ dependencies = [
  "anyhow",
  "clap",
  "serde_json",
+ "signal-hook",
  "toml",
  "tungral-amnesia",
  "tungral-attest",
@@ -1020,6 +1031,7 @@ dependencies = [
  "rand",
  "rustix",
  "serde_json",
+ "signal-hook",
  "tempfile",
  "tungral-amnesia",
  "tungral-kernel",

@@ -19,6 +19,11 @@
 - Require user mode and a Platform Key without a published test subject in the `secure-boot` check.
 - Report persistent swap and a missing `init_on_free=1` as degraded volatile storage. Show a temporary home directory in the panel.
 - Set the core dump limit for PAM sessions of users and root in `session-harden`. The user manager setting alone did not survive a login on Debian 13.
+- Clear the gpg-agent passphrase cache before and after `grid decrypt` and during `panic`.
+- Use the alternate screen in Grid, restore the terminal after a terminating signal, ignore key sequences and report invalid entries.
+- Escape control and bidirectional formatting characters when decrypted text is written to a terminal.
+- Lock the sessions of an ordinary user from `panic` without authorization and report whether the lock was confirmed.
+- Continue `panic --full-wipe` past failed steps and shutdown inhibitors, and add `--power-off`. The report fields `before_reboot` and `reboot_requested` are now `before_shutdown` and `shutdown_requested`.
 
 ## v0.2.0
 

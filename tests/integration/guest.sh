@@ -37,6 +37,23 @@ check_volatile() {
     done
     [[ $options == *,size=* ]] || fail "$path has no size limit"
 }
+# A graphical login of the UID 1000 test user with no screen locker, running the given command.
+test_login() {
+    systemd-run --quiet --collect --unit=tungral-test-login -p User="$(id -nu 1000)" -p PAMName=login \
+        -p TTYPath=/dev/tty9 -p StandardInput=tty -E XDG_SEAT=seat0 -E XDG_VTNR=9 \
+        -E XDG_SESSION_TYPE=wayland -E XDG_SESSION_CLASS=user "$@"
+}
+wait_for() {
+    for _ in $(seq 120); do
+        if "$@"; then return; fi
+        sleep 1
+    done
+    fail "timed out waiting for: $*"
+}
+logged_in() { loginctl list-sessions --no-legend | awk '$2 == 1000 { found = 1 } END { exit !found }' && [[ -S /run/user/1000/bus ]]; }
+inhibited() { systemd-inhibit --list --no-legend --no-pager | grep -q tungral-test; }
+# The test user without a session of its own.
+as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
     audit)
         old=$(cat /proc/sys/kernel/kptr_restrict)
@@ -154,13 +171,43 @@ case ${1:-} in
         done
         if systemctl is-active --quiet tungral-memory-wipe.service; then fail 'the scrub unit is still active'; fi
         echo AMNESIA_RESTORED_OK ;;
+    panic)
+        # An ordinary user locks their own sessions and cannot shut down. Nothing reboots.
+        test_login sleep 600
+        wait_for logged_in
+        for caller in '' 'systemd-run --user --quiet --pipe --wait'; do
+            rc=0
+            # shellcheck disable=SC2086
+            report=$(as_user $caller tungral panic) || rc=$?
+            echo "$report"
+            [[ $rc == 0 && $report == *'"lock_accepted":true'* ]] || fail 'the lock of an ordinary user was not accepted'
+            [[ $report == *'"lock_confirmed":false'* ]] || fail 'a lock without a locker must stay unconfirmed'
+        done
+        rc=0
+        report=$(as_user tungral panic --full-wipe) || rc=$?
+        echo "$report"
+        [[ $rc != 0 && $report == *'"shutdown_requested":false'* && $report == *'"shutdown_queued":false'* ]] ||
+            fail 'an unauthorized shutdown must fail'
+        [[ -z $(systemctl list-jobs --no-legend reboot.target poweroff.target) ]] || fail 'a shutdown is queued'
+        systemctl start tungral-panic.service
+        journalctl -b -u tungral-panic.service -o cat | grep '"lock_accepted":true' || fail 'the system service did not lock'
+        systemctl stop tungral-test-login.service
+        echo PANIC_OK ;;
     shutdown)
-        # Reboot only a dedicated test guest after the marker has been written.
+        # Shut down only a dedicated test guest after the marker has been written. An ordinary user
+        # holds a shutdown block lock and runs no screen locker. "shutdown poweroff" powers off.
+        case ${2:-reboot} in
+            reboot) option=() ;;
+            poweroff) option=(--power-off) ;;
+            *) fail 'expected shutdown [reboot|poweroff]' ;;
+        esac
         boot_pass
         [[ $pass == 1 ]] || fail 'shutdown needs tungral.pass=1'
         grep -qw 'tungral.test_reboot=1' /proc/cmdline || fail 'tungral.test_reboot=1 is not set'
         grep -qxF "$(< /proc/sys/kernel/random/boot_id)" "/tmp/$marker" || fail 'run mounts in this boot first'
-        tungral panic --full-wipe ;;
+        test_login systemd-inhibit --what=shutdown --mode=block --who=tungral-test --why=test sleep 600
+        wait_for inhibited
+        tungral panic --full-wipe "${option[@]}" ;;
     gvisor)
         tungral sandbox runtimes
         tungral sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/guest-probe
@@ -217,6 +264,6 @@ case ${1:-} in
         fi
         echo "LSM_OK $mode" ;;
     *)
-        echo 'Expected audit, session, mounts, restored, shutdown, gvisor, profiles or lsm monitor|enforce|inactive' >&2
+        echo 'Expected audit, session, mounts, restored, panic, shutdown, gvisor, profiles or lsm monitor|enforce|inactive' >&2
         exit 2 ;;
 esac

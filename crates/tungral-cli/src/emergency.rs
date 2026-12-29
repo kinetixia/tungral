@@ -1,72 +1,246 @@
 // SPDX-License-Identifier: MPL-2.0
-use anyhow::{Result, ensure};
-use serde_json::json;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use signal_hook::{
+    consts::signal::{SIGHUP, SIGTERM},
+    flag,
+};
 use std::{
     io::{self, Write},
+    os::unix::process::ExitStatusExt,
     process::Command,
+    sync::{Arc, atomic::AtomicBool, mpsc},
+    thread,
+    time::{Duration, Instant},
 };
-use tungral_amnesia::panic::{Mode, report};
+use tungral_amnesia::panic::{Mode, bounded, report};
 
-/// Request a reboot only after Grid and logind succeed and the shutdown scrub is armed.
-/// The TPM quote is best effort. A reboot request cannot confirm completion of the scrub.
-pub fn full_wipe() -> Result<()> {
+const SCRUB: &str = "tungral-memory-wipe.service";
+const QUOTE: Duration = Duration::from_secs(5);
+const MANAGER: Duration = Duration::from_secs(10);
+const OUTPUT: Duration = Duration::from_secs(2);
+
+/// Lock, wipe and quote as far as each succeeds in time, arm the scrub and shut down.
+/// The target is started through the system manager, which does not consult logind
+/// inhibitor locks. Nothing here can confirm that the scrub completes.
+pub fn full_wipe(power_off: bool) -> Result<()> {
+    let action = if power_off { "poweroff" } else { "reboot" };
     let mut result = report(Mode::Wipe);
     result["mode"] = json!("full-wipe");
-    result["reboot_requested"] = json!(false);
-    if result["ok"] != true {
-        println!("{result}");
-        anyhow::bail!("Lock or Grid cancellation incomplete. Reboot not requested");
-    }
+    result["action"] = json!(action);
     result["tpm_quote"] = match tungral_kernel::tpm_device() {
-        Some(device) => tungral_attest::tpm::quote(device)
-            .unwrap_or_else(|e| json!({"state":"failed","error":format!("{e:#}")})),
+        Some(device) => quote_within(QUOTE, move || tungral_attest::tpm::quote(device)),
         None => json!({"state":"unavailable"}),
     };
-    let mut output = io::stdout().lock();
-    // Log the quote before asking PID 1 to reboot. No persistent local copy.
-    writeln!(output, "{}", json!({"before_reboot":result}))?;
-    output.flush()?;
-    arm_and_reboot(|args| {
-        Ok(Command::new("/usr/bin/systemctl")
-            .args(args)
-            .status()?
-            .success())
-    })?;
-    writeln!(output, "{}", json!({"reboot_requested":true}))?;
-    Ok(())
+    let armed = arm(&mut systemctl);
+    result["scrub_armed"] = json!(armed.is_ok());
+    result["scrub_error"] = json!(armed.as_ref().err().map(|e| format!("{e:#}")));
+    // Log the results before asking PID 1 to shut down. No persistent local copy.
+    emit(json!({"before_shutdown":result}));
+    let target = format!("{action}.target");
+    // The shutdown soon stops the caller's unit or session. Stay to confirm the job.
+    for signal in [SIGHUP, SIGTERM] {
+        let _ = flag::register(signal, Arc::new(AtomicBool::new(false)));
+    }
+    let (requested, queued) = start(&target, &mut systemctl);
+    let outcome = match (&requested, &queued) {
+        (Err(e), _) | (_, Err(e)) => Err(format!("{e:#}")),
+        (Ok(()), Ok(false)) => Err(format!("No start job for {target} is queued")),
+        (Ok(()), Ok(true)) => Ok(()),
+    };
+    emit(json!({
+        "action":action, "scrub_armed":armed.is_ok(), "shutdown_requested":requested.is_ok(),
+        "shutdown_queued":queued.ok(), "shutdown_error":outcome.as_ref().err()
+    }));
+    outcome
+        .map_err(anyhow::Error::msg)
+        .context("Shutdown not confirmed. The machine may stay up")
 }
 
-fn arm_and_reboot(mut run: impl FnMut(&[&str]) -> Result<bool>) -> Result<()> {
+// systemctl was killed before it could answer, so the answer is unknown rather than no.
+#[derive(Debug)]
+struct Unanswered(i32);
+impl std::fmt::Display for Unanswered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ended by signal {}", self.0)
+    }
+}
+impl std::error::Error for Unanswered {}
+
+fn systemctl(args: &[&str]) -> Result<String> {
+    let mut command = Command::new("/usr/bin/systemctl");
+    command.args(["--no-ask-password", "--no-pager"]).args(args);
+    let call = || format!("systemctl {}", args.join(" "));
+    let output = bounded(command, Instant::now() + MANAGER).with_context(call)?;
+    if let Some(signal) = output.status.signal() {
+        return Err(Unanswered(signal)).with_context(call);
+    }
     ensure!(
-        run(&["start", "tungral-memory-wipe.service"])?,
-        "Cannot arm shutdown scrub"
+        output.status.success(),
+        "{} ({}): {}",
+        call(),
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
     );
-    ensure!(
-        run(&["is-active", "--quiet", "tungral-memory-wipe.service"])?,
-        "Shutdown scrub is inactive"
-    );
-    ensure!(run(&["--no-block", "reboot"])?, "Reboot request rejected");
-    Ok(())
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+// The unit can be active even if a new start request fails.
+fn arm(run: &mut impl FnMut(&[&str]) -> Result<String>) -> Result<()> {
+    let started = run(&["start", SCRUB]);
+    match run(&["is-active", "--quiet", SCRUB]) {
+        Ok(_) => Ok(()),
+        Err(inactive) => Err(started.err().unwrap_or(inactive)).context("Shutdown scrub not armed"),
+    }
+}
+
+/// Returns the outcome of the request and whether the manager lists the job.
+/// The shutdown itself can end either query together with the caller's other processes.
+fn start(
+    target: &str,
+    run: &mut impl FnMut(&[&str]) -> Result<String>,
+) -> (Result<()>, Result<bool>) {
+    let requested = run(&[
+        "--no-block",
+        "--job-mode=replace-irreversibly",
+        "start",
+        target,
+    ])
+    .map(drop);
+    let list = ["list-jobs", "--no-legend", target];
+    let queued = run(&list).or_else(|_| run(&list)).map(|jobs| {
+        jobs.lines().any(|job| {
+            let mut columns = job.split_whitespace().skip(1);
+            columns.next() == Some(target) && columns.next() == Some("start")
+        })
+    });
+    // A listed job shows that an unanswered request arrived.
+    let requested = match requested {
+        Err(e) if e.downcast_ref::<Unanswered>().is_some() && matches!(queued, Ok(true)) => Ok(()),
+        requested => requested,
+    };
+    (requested, queued)
+}
+
+// A hung device can leave its client unkillable, so the wait is bounded, not the process.
+fn quote_within(limit: Duration, quote: impl FnOnce() -> Result<Value> + Send + 'static) -> Value {
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || send.send(quote()));
+    match receive.recv_timeout(limit) {
+        Ok(Ok(quote)) => quote,
+        Ok(Err(e)) => json!({"state":"failed","error":format!("{e:#}")}),
+        Err(_) => json!({"state":"failed","error":"No TPM quote within the time limit"}),
+    }
+}
+
+// A stalled or closed output must not hold back the shutdown.
+fn emit(line: Value) {
+    let (done, written) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = io::stdout().lock();
+        let _ = writeln!(output, "{line}").and_then(|()| output.flush());
+        let _ = done.send(());
+    });
+    let _ = written.recv_timeout(OUTPUT);
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use anyhow::bail;
+
+    // Answers like systemctl. Calls that start with a refused prefix fail.
+    fn manager(
+        refused: &'static [&str],
+        jobs: &'static str,
+        calls: &mut Vec<String>,
+    ) -> impl FnMut(&[&str]) -> Result<String> {
+        move |args| {
+            let call = args.join(" ");
+            calls.push(call.clone());
+            if refused.iter().any(|prefix| call.starts_with(prefix)) {
+                bail!("refused: {call}");
+            }
+            Ok(if args[0] == "list-jobs" { jobs } else { "" }.into())
+        }
+    }
+
     #[test]
-    fn reboot_requires_an_armed_service() {
+    fn an_unarmed_scrub_does_not_stop_the_shutdown() {
         let mut calls = Vec::new();
-        assert!(
-            super::arm_and_reboot(|args| {
-                calls.push(args.join(" "));
-                Ok(args[0] == "start")
-            })
-            .is_err()
+        let jobs = "212 reboot.target start waiting\n";
+        let mut run = manager(&["start tungral", "is-active"], jobs, &mut calls);
+        assert!(arm(&mut run).is_err());
+        let (requested, queued) = start("reboot.target", &mut run);
+        assert!(requested.is_ok() && queued.unwrap());
+    }
+
+    #[test]
+    fn an_active_scrub_is_armed() {
+        let mut calls = Vec::new();
+        assert!(arm(&mut manager(&["start tungral"], "", &mut calls)).is_ok());
+    }
+
+    #[test]
+    fn the_target_is_started_through_the_manager() {
+        let mut calls = Vec::new();
+        let jobs = "7 poweroff.target start running\n";
+        let (requested, queued) = start("poweroff.target", &mut manager(&[], jobs, &mut calls));
+        assert!(requested.is_ok() && queued.unwrap());
+        assert_eq!(
+            calls,
+            [
+                "--no-block --job-mode=replace-irreversibly start poweroff.target",
+                "list-jobs --no-legend poweroff.target"
+            ]
         );
-        assert_eq!(calls.len(), 2);
-        super::arm_and_reboot(|args| {
-            calls.push(args.join(" "));
-            Ok(true)
-        })
-        .unwrap();
-        assert_eq!(calls.last().unwrap(), "--no-block reboot");
+    }
+
+    #[test]
+    fn a_refused_or_missing_job_is_not_a_queued_shutdown() {
+        let mut calls = Vec::new();
+        let (requested, queued) = start(
+            "reboot.target",
+            &mut manager(&["--no-block"], "", &mut calls),
+        );
+        assert!(requested.is_err() && !queued.unwrap());
+        let other = "7 poweroff.target start waiting\n8 reboot.target stop waiting\n";
+        let (requested, queued) = start("reboot.target", &mut manager(&[], other, &mut calls));
+        assert!(requested.is_ok() && !queued.unwrap());
+        let (_, queued) = start(
+            "reboot.target",
+            &mut manager(&["list-jobs"], "", &mut calls),
+        );
+        assert!(
+            queued.is_err(),
+            "an unreadable job list is not a queued job"
+        );
+    }
+
+    #[test]
+    fn a_request_cut_off_by_its_own_shutdown_counts_only_with_a_job() {
+        for (jobs, accepted) in [("7 reboot.target start waiting\n", true), ("", false)] {
+            let (requested, _) = start("reboot.target", &mut |args: &[&str]| {
+                if args[0] == "list-jobs" {
+                    return Ok(jobs.to_owned());
+                }
+                Err(anyhow::Error::new(Unanswered(15)).context("systemctl"))
+            });
+            assert_eq!(requested.is_ok(), accepted, "{jobs:?}");
+        }
+    }
+
+    #[test]
+    fn a_hung_quote_is_abandoned() {
+        let start = Instant::now();
+        let result = quote_within(Duration::from_millis(50), || {
+            thread::sleep(Duration::from_secs(30));
+            Ok(json!({"quote":[]}))
+        });
+        assert_eq!(result["state"], "failed");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let failed = quote_within(QUOTE, || bail!("no key"));
+        assert_eq!(failed["error"], "no key");
+        assert_eq!(quote_within(QUOTE, || Ok(json!(1))), json!(1));
     }
 }

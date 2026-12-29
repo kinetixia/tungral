@@ -25,6 +25,13 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
     /usr/local/bin/ r,
     /usr/local/bin/tungral rix,
     /usr/bin/{nmcli,bluetoothctl,loginctl,systemctl} rix,
+    # The lock action also asks a running gpg-agent to drop cached passphrases.
+    /usr/bin/gpg-connect-agent rix,
+    @{PROC}/ r,
+    @{PROC}/@{pid}/status r,
+    owner @{HOME}/.gnupg/{,common.conf,gpg-connect-agent.conf} r,
+    owner @{HOME}/.gnupg/S.gpg-agent rw,
+    owner /run/user/@{uid}/gnupg/{,**/}S.gpg-agent rw,
     /usr/sbin/rfkill rix,
     /dev/rfkill rw,
     /usr/local/share/tungral/obsidian.css r,
