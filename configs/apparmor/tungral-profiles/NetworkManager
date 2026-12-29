@@ -15,6 +15,8 @@ profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnect
     capability net_bind_service,
     capability dac_override,
     capability audit_write,
+    # The sharing server gives up root, and stopping it then needs this.
+    capability kill,
     network inet,
     network inet6,
     network netlink,
@@ -30,6 +32,7 @@ profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnect
     /run/NetworkManager/{,**} rwk,
     /var/lib/NetworkManager/{,**} rwk,
     /run/udev/data/** r,
+    /{etc,usr/share}/iproute2/{,**} r,
     /dev/rfkill rw,
     /proc/cmdline r,
     /proc/sys/kernel/random/boot_id r,
@@ -38,6 +41,14 @@ profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnect
     /proc/sys/net/** rw,
     /sys/{bus,class}/ r,
     /sys/{class,devices}/** r,
+
+    # Connection sharing and hotspots start a DHCP and DNS server and load nftables rules.
+    /usr/sbin/nft rix,
+    # NAT helper modules for shared connections are optional. Loading modules stays refused.
+    deny /usr/bin/kmod x,
+    /usr/sbin/dnsmasq Cx -> dnsmasq,
+    signal (send) set=(term, kill) peer=tungral-NetworkManager//dnsmasq,
+    /run/nm-dnsmasq-*.pid rw,
 
     # Reading a caller's /proc/PID/stat also asks for ptrace access, which the start time does not need.
     deny ptrace (read),
@@ -50,6 +61,28 @@ profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnect
     audit deny capability sys_module,
     audit deny capability sys_boot,
     audit deny capability sys_ptrace,
+
+    profile dnsmasq {
+        include <abstractions/base>
+        /usr/sbin/dnsmasq mr,
+        capability net_admin,
+        capability net_raw,
+        capability net_bind_service,
+        # The server gives up root after it has opened its sockets.
+        capability setuid,
+        capability setgid,
+        network inet,
+        network inet6,
+        network netlink,
+        network packet,
+        signal (receive) peer=tungral-NetworkManager,
+        /etc/{passwd,group,nsswitch.conf,hosts,ethers,services,protocols,resolv.conf} r,
+        # Closes inherited descriptors by listing them.
+        owner /proc/@{pid}/fd/ r,
+        /etc/NetworkManager/dnsmasq-shared.d/{,**} r,
+        /run/nm-dnsmasq-*.pid rw,
+        /var/lib/NetworkManager/dnsmasq-*.leases rw,
+    }
 
     include if exists <local/tungral-NetworkManager>
 }

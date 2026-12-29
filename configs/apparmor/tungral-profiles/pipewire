@@ -16,7 +16,12 @@ profile tungral-pipewire /usr/bin/pipewire {
     ptrace (read),
     / r,
     owner /proc/@{pid}/task/@{tid}/comm rw,
-    /dev/snd/** rw,
+    /dev/snd/{,**} rw,
+    # Card names and properties that ALSA use case management reads for USB and built-in devices.
+    /proc/asound/{,**} rw,
+    /sys/class/{sound,video4linux}/{,**} r,
+    /etc/alsa/{,**} r,
+    owner @{HOME}/.asoundrc r,
     /dev/video[0-9]* rw,
     /etc/{passwd,group,nsswitch.conf,asound.conf} r,
     /etc/pipewire/{,**} r,

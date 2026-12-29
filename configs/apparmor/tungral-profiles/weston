@@ -5,6 +5,8 @@ profile tungral-weston /usr/bin/weston flags=(attach_disconnected) {
     include <abstractions/base>
     /usr/bin/weston mr,
     include <abstractions/dri-common>
+    # The proprietary NVIDIA driver opens its own device nodes.
+    include <abstractions/nvidia>
     include <abstractions/fonts>
     include <abstractions/dbus-strict>
     include <abstractions/dbus-session-strict>

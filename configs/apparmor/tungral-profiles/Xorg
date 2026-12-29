@@ -5,6 +5,8 @@ profile tungral-Xorg /usr/lib/xorg/Xorg flags=(attach_disconnected) {
     include <abstractions/base>
     /usr/lib/xorg/Xorg mr,
     include <abstractions/dri-common>
+    # The proprietary NVIDIA driver opens its own device nodes.
+    include <abstractions/nvidia>
     include <abstractions/mesa>
     include <abstractions/fonts>
     include <abstractions/dbus-strict>
@@ -46,6 +48,13 @@ profile tungral-Xorg /usr/lib/xorg/Xorg flags=(attach_disconnected) {
     owner @{HOME}/.local/{,share/} w,
     owner @{HOME}/.local/share/xorg/{,**} rw,
     owner /run/user/@{uid}/gdm/Xauthority r,
+    # Authority files of the other display managers.
+    /run/{lightdm/**,sddm/*,lxdm/*,slim.auth} r,
+    /var/lib/{wdm,xdm}/** r,
+    /run/nvidia-xdriver-* rw,
+    /sys/devices/pci*/**/backlight/*/brightness rw,
+    # Shared memory segments of clients belong to their users.
+    capability ipc_owner,
     /var/log/Xorg.* rw,
     /var/lib/xkb/{,**} rw,
 

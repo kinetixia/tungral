@@ -3,11 +3,16 @@
 #include <bpf/libbpf.h>
 #include <bpf/btf.h>
 #include <sys/resource.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/magic.h>
 #include <signal.h>
 #include <stddef.h>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/vfs.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <stdio.h>
@@ -62,6 +67,265 @@ static int configure(struct bpf_object *obj, unsigned int mode)
         return -1;
     }
     return 0;
+}
+
+// Pinned links keep enforcing without the loader. Each start pins a new numbered set and removes
+// the older ones only after the new set is attached and tested.
+#define PIN_ROOT "/sys/fs/bpf/tungral"
+
+static const struct { const char *pin, *hook; } hooks[] = {
+    {"files", "file_open"}, {"sockets", "socket_post_create"}, {"bpf", "bpf"},
+    {"trace", "ptrace_access_check"}, {"mounts", "sb_mount"}, {"kernel_files", "kernel_read_file"},
+};
+#define HOOKS (sizeof(hooks) / sizeof(hooks[0]))
+
+// The lock is held until the process ends, so a detach cannot run beside a loader.
+static int lock_pins(void)
+{
+    struct statfs fs;
+    struct stat st;
+    int fd = open(PIN_ROOT, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    if (fstatfs(fd, &fs) || fs.f_type != BPF_FS_MAGIC || fstat(fd, &st) || st.st_uid != 0 ||
+        (st.st_mode & 077)) {
+        fputs(PIN_ROOT " is not a root-only directory on bpffs\n", stderr);
+        close(fd);
+        errno = EPERM;
+        return -1;
+    }
+    if (flock(fd, LOCK_EX | LOCK_NB)) {
+        fputs("Another LSM loader holds " PIN_ROOT "\n", stderr);
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+// A removed and recreated directory is another one, which the lock does not cover.
+static int holds(int lock)
+{
+    struct stat held, current;
+    return !fstat(lock, &held) && !lstat(PIN_ROOT, &current) && held.st_dev == current.st_dev &&
+           held.st_ino == current.st_ino;
+}
+
+static int set_path(char *out, size_t size, const char *set, const char *name)
+{
+    int n = snprintf(out, size, PIN_ROOT "/%s/%s", set, name);
+    return n > 0 && (size_t)n < size ? 0 : -1;
+}
+
+static int pinned(const char *set)
+{
+    char path[512];
+    for (size_t i = 0; i < HOOKS; i++)
+        if (set_path(path, sizeof(path), set, hooks[i].pin) || access(path, F_OK))
+            return 0;
+    return !set_path(path, sizeof(path), set, "policy") && !access(path, F_OK);
+}
+
+static int pin_set(struct bpf_object *obj, struct bpf_link *const *links, char *set, size_t size)
+{
+    char path[512];
+    unsigned int n;
+    for (n = 1; n < 100000; n++) {
+        snprintf(set, size, "set-%u", n);
+        snprintf(path, sizeof(path), PIN_ROOT "/%s", set);
+        if (!mkdir(path, 0700))
+            break;
+        if (errno != EEXIST)
+            return -1;
+    }
+    if (n == 100000)
+        return -1;
+    for (size_t i = 0; i < HOOKS; i++)
+        if (set_path(path, sizeof(path), set, hooks[i].pin) ||
+            bpf_obj_pin(bpf_link__fd(links[i]), path))
+            return -1;
+    int fd = bpf_object__find_map_fd_by_name(obj, "policy");
+    return set_path(path, sizeof(path), set, "policy") || bpf_obj_pin(fd, path) ? -1 : 0;
+}
+
+static int pinned_mode(const char *set, unsigned int *mode)
+{
+    char path[512], link[64], target[64];
+    unsigned int key = 0;
+    if (set_path(path, sizeof(path), set, "policy"))
+        return -1;
+    int fd = bpf_obj_get(path);
+    if (fd < 0)
+        return -1;
+    snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, target, sizeof(target) - 1);
+    target[n > 0 ? n : 0] = 0;
+    int result = strstr(target, "bpf-map") ? bpf_map_lookup_elem(fd, &key, mode) : -1;
+    close(fd);
+    return result;
+}
+
+static int remove_set(const char *set)
+{
+    char path[512];
+    snprintf(path, sizeof(path), PIN_ROOT "/%s", set);
+    DIR *dir = opendir(path);
+    if (!dir)
+        return -1;
+    int result = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)))
+        if (strcmp(entry->d_name, ".") && strcmp(entry->d_name, "..") &&
+            unlinkat(dirfd(dir), entry->d_name, 0))
+            result = -1;
+    closedir(dir);
+    return rmdir(path) || result ? -1 : 0;
+}
+
+// Removes every set except `keep`. A removal of enforcement by a monitor set is logged.
+static int remove_sets(const char *keep, unsigned int mode)
+{
+    DIR *dir = opendir(PIN_ROOT);
+    if (!dir)
+        return -1;
+    int result = 0, replaced = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..") ||
+            (keep && !strcmp(entry->d_name, keep)))
+            continue;
+        unsigned int old = MONITOR;
+        if (!pinned_mode(entry->d_name, &old) && old == ENFORCE)
+            replaced = 1;
+        if (remove_set(entry->d_name))
+            result = -1;
+    }
+    closedir(dir);
+    if (keep && mode == MONITOR && replaced)
+        fputs("Replaced the pinned enforce set with a monitor set, as TUNGRAL_LSM_MODE=monitor "
+              "requests. No operation is denied.\n", stderr);
+    return result;
+}
+
+static int detach(void)
+{
+    struct stat st;
+    if (lstat(PIN_ROOT, &st) && errno == ENOENT) {
+        puts("No LSM links are pinned.");
+        return EXIT_SUCCESS;
+    }
+    if (lock_pins() < 0 || remove_sets(NULL, MONITOR) || rmdir(PIN_ROOT)) {
+        fputs("Cannot detach. Stop tungral-lsm.service first and run this as root.\n", stderr);
+        return EXIT_FAILURE;
+    }
+    puts("Detached the pinned LSM links.");
+    return EXIT_SUCCESS;
+}
+
+enum verdict { SET_ABSENT, SET_PARTIAL, SET_FOREIGN, SET_MONITOR, SET_ENFORCE, SET_UNREADABLE };
+
+// A pin counts only when it is a BPF LSM link on the expected hook, its program carries the
+// expected name and the deciding programs read the pinned policy map.
+static enum verdict verify_set(const char *set, const struct btf *btf)
+{
+    char path[512], proc[64], target[64], name[64];
+    unsigned int key = 0, mode = MONITOR;
+    struct bpf_map_info map = {0};
+    __u32 length = sizeof(map);
+    if (set_path(path, sizeof(path), set, "policy"))
+        return SET_FOREIGN;
+    int policy = bpf_obj_get(path);
+    if (policy < 0)
+        return errno == ENOENT ? SET_PARTIAL : SET_UNREADABLE;
+    snprintf(proc, sizeof(proc), "/proc/self/fd/%d", policy);
+    ssize_t n = readlink(proc, target, sizeof(target) - 1);
+    target[n > 0 ? n : 0] = 0;
+    enum verdict result = SET_FOREIGN;
+    if (!strstr(target, "bpf-map") || bpf_map_get_info_by_fd(policy, &map, &length) ||
+        strcmp(map.name, "policy") || bpf_map_lookup_elem(policy, &key, &mode))
+        goto done;
+    for (size_t i = 0; i < HOOKS; i++) {
+        if (set_path(path, sizeof(path), set, hooks[i].pin))
+            goto done;
+        int fd = bpf_obj_get(path);
+        if (fd < 0) {
+            result = errno == ENOENT ? SET_PARTIAL : SET_UNREADABLE;
+            goto done;
+        }
+        snprintf(proc, sizeof(proc), "/proc/self/fd/%d", fd);
+        n = readlink(proc, target, sizeof(target) - 1);
+        target[n > 0 ? n : 0] = 0;
+        struct bpf_link_info link = {0};
+        length = sizeof(link);
+        int bad = !strstr(target, "bpf-link") || bpf_link_get_info_by_fd(fd, &link, &length);
+        close(fd);
+        snprintf(name, sizeof(name), "bpf_lsm_%s", hooks[i].hook);
+        if (bad || link.type != BPF_LINK_TYPE_TRACING ||
+            link.tracing.attach_type != BPF_LSM_MAC ||
+            (int)link.tracing.target_btf_id != btf__find_by_name_kind(btf, name, BTF_KIND_FUNC))
+            goto done;
+        int prog = bpf_prog_get_fd_by_id(link.prog_id);
+        if (prog < 0) {
+            result = SET_UNREADABLE;
+            goto done;
+        }
+        __u32 maps[8] = {0};
+        struct bpf_prog_info info = {0};
+        info.nr_map_ids = 8;
+        info.map_ids = (__u64)(unsigned long)maps;
+        length = sizeof(info);
+        bad = bpf_prog_get_info_by_fd(prog, &info, &length);
+        close(prog);
+        int decides = !strcmp(hooks[i].pin, "bpf") || !strcmp(hooks[i].pin, "trace");
+        int reads = 0;
+        for (unsigned int j = 0; j < 8 && j < info.nr_map_ids; j++)
+            reads |= maps[j] == map.id;
+        size_t stem = strlen(hooks[i].pin);
+        if (bad || info.type != BPF_PROG_TYPE_LSM || strncmp(info.name, hooks[i].pin, stem) ||
+            (decides && !reads))
+            goto done;
+    }
+    result = mode == ENFORCE ? SET_ENFORCE : SET_MONITOR;
+done:
+    close(policy);
+    return result;
+}
+
+// Prints what the kernel holds: enforce, monitor, partial, foreign or absent. The exit status is
+// nonzero when the state cannot be read.
+static int verify(void)
+{
+    static const char *const words[] = {"absent", "partial", "foreign", "monitor", "enforce"};
+    enum verdict best = SET_ABSENT;
+    DIR *dir = opendir(PIN_ROOT);
+    if (!dir) {
+        if (errno != ENOENT)
+            return EXIT_FAILURE;
+        puts(words[best]);
+        return EXIT_SUCCESS;
+    }
+    struct btf *btf = btf__load_vmlinux_btf();
+    if (!btf) {
+        closedir(dir);
+        return EXIT_FAILURE;
+    }
+    int unreadable = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            continue;
+        enum verdict found = verify_set(entry->d_name, btf);
+        if (found == SET_UNREADABLE)
+            unreadable = 1;
+        else if (found > best)
+            best = found;
+    }
+    closedir(dir);
+    btf__free(btf);
+    // One enforcing set denies, whatever else cannot be read.
+    if (unreadable && best != SET_ENFORCE)
+        return EXIT_FAILURE;
+    puts(words[best]);
+    return EXIT_SUCCESS;
 }
 
 static int snapshot(int map, unsigned long long v[COUNTER_COUNT])
@@ -176,8 +440,14 @@ int main(int argc, char **argv)
     const struct rlimit zero = {0, 0};
     if (setrlimit(RLIMIT_CORE, &zero) != 0)
         return EXIT_FAILURE;
-    if (argc != 2) {
-        fputs("Usage: tungral-monitor OBJECT\n", stderr);
+    if (argc == 2 && !strcmp(argv[1], "--detach"))
+        return detach();
+    if (argc == 2 && !strcmp(argv[1], "--verify"))
+        return verify();
+    // With --handover the process exits once the set is pinned.
+    int handover = argc == 3 && !strcmp(argv[2], "--handover");
+    if (argc != 2 && !handover) {
+        fputs("Usage: tungral-monitor OBJECT [--handover] | --verify | --detach\n", stderr);
         return EX_CONFIG;
     }
     const char *mode = getenv("TUNGRAL_LSM_MODE");
@@ -210,17 +480,43 @@ int main(int argc, char **argv)
     struct bpf_program *skip = bpf_object__find_program_by_name(obj, n == 3 ? "bpf4" : "bpf3");
     if (!skip || bpf_program__set_autoload(skip, false) || bpf_object__load(obj))
         return EXIT_FAILURE;
-    if (configure(obj, strcmp(mode, "enforce") == 0 ? ENFORCE : MONITOR))
+    unsigned int selected = strcmp(mode, "enforce") == 0 ? ENFORCE : MONITOR;
+    if (configure(obj, selected))
         return EXIT_FAILURE;
+    if (mkdir(PIN_ROOT, 0700) && errno != EEXIST) {
+        fprintf(stderr, "Cannot create " PIN_ROOT ": %s\n", strerror(errno));
+        return EXIT_FAILURE;
+    }
+    int lock = lock_pins();
+    if (lock < 0)
+        return EXIT_FAILURE;
+    static struct bpf_link *links[HOOKS];
     struct bpf_program *prog;
     bpf_object__for_each_program(prog, obj) {
-        if (prog != skip && !bpf_program__attach_lsm(prog))
+        if (prog == skip)
+            continue;
+        const char *name = bpf_program__name(prog);
+        size_t i = 0;
+        while (i < HOOKS && strncmp(name, hooks[i].pin, strlen(hooks[i].pin)))
+            i++;
+        if (i == HOOKS || !(links[i] = bpf_program__attach_lsm(prog)))
             return EXIT_FAILURE;
     }
-    // Links expire with the process descriptors. Nothing is pinned in bpffs.
+    for (size_t i = 0; i < HOOKS; i++)
+        if (!links[i])
+            return EXIT_FAILURE;
     int fd = bpf_object__find_map_fd_by_name(obj, "counts");
     if (fd < 0 || self_test(fd))
         return EXIT_FAILURE;
+    static char set[32];
+    if (pin_set(obj, links, set, sizeof(set))) {
+        fprintf(stderr, "Cannot pin the LSM links: %s\n", strerror(errno));
+        return EXIT_FAILURE;
+    }
+    if (remove_sets(set, selected))
+        fputs("Cannot remove an older pinned set\n", stderr);
+    if (handover)
+        return EXIT_SUCCESS;
     int healthy = 1;
     report(fd, mode, &healthy);
     if (ready()) {
@@ -229,6 +525,18 @@ int main(int argc, char **argv)
     }
     for (;;) {
         sleep(5);
+        if (!pinned(set)) {
+            fputs("The pinned LSM links were removed, pinning them again\n", stderr);
+            if (mkdir(PIN_ROOT, 0700) && errno != EEXIST)
+                return EXIT_FAILURE;
+            if (!holds(lock)) {
+                close(lock);
+                if ((lock = lock_pins()) < 0)
+                    return EXIT_FAILURE;
+            }
+            if (pin_set(obj, links, set, sizeof(set)))
+                return EXIT_FAILURE;
+        }
         report(fd, mode, &healthy);
     }
 }

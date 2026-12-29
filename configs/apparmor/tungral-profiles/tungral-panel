@@ -27,8 +27,9 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
     /usr/bin/{nmcli,bluetoothctl,loginctl,systemctl} rix,
     # The lock action also asks a running gpg-agent to drop cached passphrases.
     /usr/bin/gpg-connect-agent rix,
+    # It finds Grid prompts through the lists of listening sockets.
     @{PROC}/ r,
-    @{PROC}/@{pid}/status r,
+    @{PROC}/@{pid}/{comm,status,net/unix} r,
     owner @{HOME}/.gnupg/{,common.conf,gpg-connect-agent.conf} r,
     owner @{HOME}/.gnupg/S.gpg-agent rw,
     owner /run/user/@{uid}/gnupg/{,**/}S.gpg-agent rw,
@@ -41,7 +42,8 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
     include <abstractions/dri-enumerate>
     # XDG_CACHE_HOME of the panel unit: font and shader caches.
     owner /run/user/@{uid}/tungral-panel/{,**} rwkl,
-    owner /run/user/@{uid}/tungral/grid-*.sock rw,
+    # A prompt may use another runtime directory.
+    owner /**/tungral/grid-*.sock rw,
     owner /run/user/@{uid}/tungral-grid-decoy/status.json r,
     owner /run/user/@{uid}/systemd/private rw,
     owner /run/user/@{uid}/.mutter-Xwaylandauth.* r,
@@ -54,10 +56,13 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
     /proc/cmdline r,
     owner /proc/@{pid}/{mounts,mountinfo,cgroup} r,
     /sys/fs/cgroup/{,**/}cpu.max r,
-    /proc/sys/kernel/{kptr_restrict,dmesg_restrict,unprivileged_bpf_disabled,yama/ptrace_scope} r,
+    /proc/sys/kernel/{kptr_restrict,dmesg_restrict,unprivileged_bpf_disabled} r,
+    /proc/sys/kernel/{kexec_load_disabled,sysrq,yama/ptrace_scope} r,
     /proc/sys/net/core/bpf_jit_harden r,
-    /proc/sys/fs/{protected_hardlinks,protected_symlinks,suid_dumpable} r,
-    /proc/sys/vm/mmap_min_addr r,
+    /proc/sys/dev/tty/ldisc_autoload r,
+    /proc/sys/fs/protected_{fifos,hardlinks,regular,symlinks} r,
+    /proc/sys/fs/suid_dumpable r,
+    /proc/sys/vm/{mmap_min_addr,unprivileged_userfaultfd} r,
     /sys/kernel/security/{lsm,lockdown} r,
     /sys/kernel/iommu_groups/ r,
     /sys/firmware/efi/efivars/{SecureBoot,SetupMode,PK}-* r,

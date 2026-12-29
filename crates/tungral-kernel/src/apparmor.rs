@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
+mod activate;
 mod attach;
+pub use attach::{attachments, matches};
 
-use anyhow::{Result, ensure};
+pub use activate::activate;
+
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     process::Command,
@@ -325,6 +330,58 @@ pub fn conflicts(root: &Path) -> Result<(Vec<String>, Vec<String>)> {
     Ok((lines, notes))
 }
 
+// Whether a local rule names `path` with an execute permission.
+fn allowed(local: &str, path: &str) -> bool {
+    local.lines().any(|line| {
+        let mut words = line
+            .split_ascii_whitespace()
+            .skip_while(|word| matches!(*word, "allow" | "audit" | "owner"));
+        words
+            .next()
+            .is_some_and(|word| word.trim_matches('"') == path)
+            && words.next().is_some_and(|mode| mode.contains('x'))
+    })
+}
+
+/// Rules that the NetworkManager profile under `root` still needs in its local file: one for each
+/// installed VPN plugin service and for pppd, which the profile does not let it execute.
+pub fn missing_rules(root: &Path) -> Result<Vec<String>> {
+    let read = |path: &Path| match fs::read_to_string(path) {
+        Err(e) if gone(&e) => Ok(String::new()),
+        other => other.with_context(|| format!("Cannot read {}", path.display())),
+    };
+    let mut programs = BTreeSet::new();
+    for dir in ["/usr/lib/NetworkManager/VPN", "/etc/NetworkManager/VPN"] {
+        let dir = under(root, dir);
+        let entries = match fs::read_dir(&dir) {
+            Err(e) if gone(&e) => continue,
+            other => other.with_context(|| format!("Cannot list {}", dir.display()))?,
+        };
+        for entry in entries {
+            let file = entry?.path();
+            if file.extension().is_some_and(|e| e == "name") {
+                programs.extend(read(&file)?.lines().filter_map(|line| {
+                    let value = line.trim().strip_prefix("program")?.trim_start();
+                    let value = value.strip_prefix('=')?.trim();
+                    value.starts_with('/').then(|| value.to_owned())
+                }));
+            }
+        }
+    }
+    if under(root, "/usr/sbin/pppd").try_exists()? {
+        programs.insert("/usr/sbin/pppd".into());
+    }
+    let local = read(&under(root, "/etc/apparmor.d/local/tungral-NetworkManager"))?;
+    Ok(programs
+        .into_iter()
+        .filter(|path| !allowed(&local, path))
+        .map(|path| match path.contains(char::is_whitespace) {
+            true => format!("\"{path}\" Ux,"),
+            false => format!("{path} Ux,"),
+        })
+        .collect())
+}
+
 /// Judge each program by its running processes and the loaded policy under `root`.
 fn inspect(root: &Path) -> Vec<Value> {
     let list = fs::read_to_string(under(root, PROFILES));
@@ -384,9 +441,14 @@ fn inspect(root: &Path) -> Vec<Value> {
                 .map(|(pid, label)| json!({"pid":pid,"label":label}))
                 .collect();
             let file = under(root, &format!("/etc/apparmor.d/tungral.{name}")).is_file();
-            json!({"profile":label,"program":program,"program_installed":present,
+            let mut row = json!({"profile":label,"program":program,"program_installed":present,
                 "profile_installed":file,"mode":ours,"other_profiles":others,"state":state,
-                "unconfined":unconfined,"processes":found,"passed":passed})
+                "unconfined":unconfined,"processes":found,"passed":passed});
+            if name == "NetworkManager" && (file || ours == "enforce") {
+                // Null when the plugin list or the local file cannot be read.
+                row["local_rules_needed"] = json!(missing_rules(root).ok());
+            }
+            row
         })
         .collect()
 }
@@ -407,7 +469,9 @@ pub fn status(reload: bool) -> Result<Value> {
         let mut installed = Vec::new();
         for (name, _) in PROGRAMS {
             let path = format!("/etc/apparmor.d/tungral.{name}");
-            if Path::new(&path).is_file() {
+            // A profile that `activate` withdrew stays out until its link is removed.
+            let disabled = format!("/etc/apparmor.d/disable/tungral.{name}");
+            if Path::new(&path).is_file() && !Path::new(&disabled).exists() {
                 installed.push(name);
                 ensure!(
                     Command::new("/usr/sbin/apparmor_parser")
@@ -431,6 +495,39 @@ pub fn status(reload: bool) -> Result<Value> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn vpn_plugins_and_pppd_need_a_local_rule() {
+        let tree = Host(tempfile::tempdir().unwrap());
+        assert!(missing_rules(tree.0.path()).unwrap().is_empty());
+        tree.write(
+            "/usr/lib/NetworkManager/VPN/nm-openvpn-service.name",
+            "[VPN Connection]\nprogram=/usr/libexec/nm-openvpn-service\n",
+        );
+        tree.write(
+            "/etc/NetworkManager/VPN/own.name",
+            "program = /opt/own-service\n",
+        );
+        tree.write("/usr/sbin/pppd", "");
+        tree.write(
+            "/etc/apparmor.d/local/tungral-NetworkManager",
+            "# /usr/sbin/pppd Ux,\ndeny /usr/sbin/pppd x,\n/opt/own-service r,\n",
+        );
+        let all = [
+            "/opt/own-service Ux,",
+            "/usr/libexec/nm-openvpn-service Ux,",
+            "/usr/sbin/pppd Ux,",
+        ];
+        assert_eq!(missing_rules(tree.0.path()).unwrap(), all);
+        tree.write(
+            "/etc/apparmor.d/local/tungral-NetworkManager",
+            "  /usr/libexec/nm-openvpn-service Ux,\n  audit /usr/sbin/pppd Px,\n",
+        );
+        assert_eq!(
+            missing_rules(tree.0.path()).unwrap(),
+            ["/opt/own-service Ux,"]
+        );
+    }
 
     #[test]
     fn exact_label() {

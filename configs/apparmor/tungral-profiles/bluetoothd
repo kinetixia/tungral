@@ -26,6 +26,8 @@ profile tungral-bluetoothd /usr/libexec/bluetooth/bluetoothd flags=(attach_disco
     /dev/rfkill rw,
     # Keyboards and mice, and remote control keys from audio devices.
     /dev/{uhid,uinput} rw,
+    # The sixaxis plugin configures game controllers.
+    /dev/hidraw[0-9]* rw,
     /proc/sys/kernel/hostname r,
     /sys/{class,devices}/** r,
 

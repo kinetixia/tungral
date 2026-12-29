@@ -2,6 +2,11 @@
 Description=Load the Tungral BPF LSM policy and publish access counters
 ConditionPathExists=/sys/kernel/btf/vmlinux
 StartLimitIntervalSec=0
+# Start before anything that lets an ordinary user log in or run a job.
+DefaultDependencies=no
+After=local-fs.target sys-fs-bpf.mount
+Before=sysinit.target systemd-user-sessions.service display-manager.service shutdown.target
+Conflicts=shutdown.target
 
 [Service]
 Type=notify
@@ -15,8 +20,8 @@ RuntimeDirectory=tungral-lsm
 WorkingDirectory=/run/tungral-lsm
 Environment=TUNGRAL_LSM_MODE=enforce
 ExecStart=/usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o
-# Nothing is enforced between the death of the loader and its restart. Exit status
-# 78 is a configuration error that a restart cannot clear.
+# The links are pinned in /sys/fs/bpf and stay attached without the loader, also after a stop.
+# Exit status 78 is a configuration error that a restart cannot clear.
 Restart=always
 RestartSec=1s
 RestartPreventExitStatus=78
@@ -29,4 +34,4 @@ PrivateNetwork=yes
 LimitMEMLOCK=infinity
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=sysinit.target

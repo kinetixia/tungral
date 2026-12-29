@@ -202,9 +202,13 @@ impl Reader<'_> {
 
     fn file(&mut self, path: &Path) -> Result<()> {
         let bytes = fs::read(path).with_context(|| format!("Cannot read {}", path.display()))?;
+        self.text(&String::from_utf8_lossy(&bytes))
+    }
+
+    fn text(&mut self, policy: &str) -> Result<()> {
         let (mut blocks, mut parens, mut word) = (0usize, 0usize, String::new());
         let mut header = Vec::new();
-        for line in String::from_utf8_lossy(&bytes).lines() {
+        for line in policy.lines() {
             let trimmed = line.trim();
             if blocks == 0 && parens == 0 {
                 if let Some((target, optional)) = include_target(trimmed) {
@@ -265,20 +269,34 @@ impl Reader<'_> {
     }
 }
 
+// Variables can name themselves. Past these bounds the pattern matches any path.
+const EXPANDED: usize = 8192;
+
 /// Replace variables with alternations. An unset variable matches any path.
 fn substitute(pattern: &str, variables: &BTreeMap<String, Vec<String>>, depth: usize) -> String {
+    let mut budget = LIMIT;
+    replace(pattern, variables, depth, &mut budget).unwrap_or_else(|| "**".into())
+}
+
+fn replace(
+    pattern: &str,
+    variables: &BTreeMap<String, Vec<String>>,
+    depth: usize,
+    budget: &mut usize,
+) -> Option<String> {
     let Some((before, rest)) = pattern.split_once("@{") else {
-        return pattern.into();
+        return Some(pattern.into());
     };
     let Some((name, after)) = rest.split_once('}') else {
-        return "**".into();
+        return Some("**".into());
     };
+    *budget = budget.checked_sub(1)?;
     let value = match variables.get(name).filter(|_| depth < 16) {
         Some(values) => {
-            let values: Vec<_> = values
+            let values = values
                 .iter()
-                .map(|v| substitute(v, variables, depth + 1))
-                .collect();
+                .map(|v| replace(v, variables, depth + 1, budget))
+                .collect::<Option<Vec<_>>>()?;
             match values.as_slice() {
                 [one] => one.clone(),
                 many => format!("{{{}}}", many.join(",")),
@@ -286,7 +304,11 @@ fn substitute(pattern: &str, variables: &BTreeMap<String, Vec<String>>, depth: u
         }
         None => "**".into(),
     };
-    format!("{before}{value}{}", substitute(after, variables, depth))
+    let out = format!(
+        "{before}{value}{}",
+        replace(after, variables, depth, budget)?
+    );
+    (out.len() <= EXPANDED).then_some(out)
 }
 
 /// Expand `{a,b}` groups. Returns `None` when the result would be too large.
@@ -393,6 +415,23 @@ pub fn literal(pattern: &str) -> bool {
     !pattern.contains(['*', '?', '['])
 }
 
+/// The expanded attachments of one policy text. Includes are read below `root`.
+pub fn attachments(policy: &str, root: &Path) -> Result<Vec<String>> {
+    let mut reader = Reader {
+        root,
+        variables: BTreeMap::new(),
+        included: BTreeSet::new(),
+        headers: Vec::new(),
+    };
+    reader.text(policy)?;
+    Ok(reader
+        .headers
+        .iter()
+        .filter_map(|(_, attachment)| attachment.as_deref())
+        .flat_map(|a| expand(&substitute(a, &reader.variables, 0)))
+        .collect())
+}
+
 /// Every top-level profile in the policy directory under `root`.
 pub fn declared(root: &Path) -> Result<Vec<Declared>> {
     let dir = root.join(POLICY);
@@ -464,6 +503,31 @@ pub fn loaded(root: &Path) -> Result<Vec<Loaded>> {
 mod tests {
     use super::*;
 
+    // A denied read makes the audit report a setting that is in place as missing.
+    #[test]
+    fn confined_programs_can_read_every_audited_sysctl() {
+        let policies = [
+            include_str!("../../../../configs/apparmor/tungral-profiles/tungrald"),
+            include_str!("../../../../configs/apparmor/tungral-profiles/tungral-panel"),
+        ];
+        for policy in policies {
+            let readable: Vec<_> = policy
+                .lines()
+                .filter_map(|line| line.trim().strip_suffix(" r,"))
+                .filter(|rule| rule.starts_with("/proc/sys/"))
+                .flat_map(expand)
+                .collect();
+            for line in crate::SYSCTL.lines() {
+                let (key, _) = line.split_once('=').unwrap();
+                let path = format!("/proc/sys/{}", key.trim().replace('.', "/"));
+                assert!(
+                    readable.iter().any(|rule| matches(rule, &path)),
+                    "No profile rule reads {path}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn globs() {
         for (pattern, path) in [
@@ -508,6 +572,10 @@ mod tests {
             ["/usr/lib/xorg/Xorg", "/lib/xorg/Xorg"]
         );
         assert_eq!(substitute("@{unset}/x", &vars, 0), "**/x");
+        for value in ["@{a}@{a}@{a}@{a}", "/long/path/@{a}@{a}@{a}@{a}"] {
+            let vars = BTreeMap::from([("a".into(), vec![value.into()])]);
+            assert_eq!(substitute("@{a}", &vars, 0), "**");
+        }
     }
 
     #[test]
