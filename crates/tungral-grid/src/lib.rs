@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 pub mod decoy;
+mod guard;
 mod output;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use guard::Guard;
+pub use guard::run as guard;
 use memmap2::{Advice, MmapMut};
 use rand::seq::SliceRandom;
 use rustix::{
@@ -115,9 +118,9 @@ fn show(text: &str) {
     let _ = io::stderr().write_all(text.as_bytes());
 }
 
-struct Terminal(File, Termios);
-impl Terminal {
-    fn open() -> Result<Self> {
+struct Terminal<'g>(File, Termios, &'g Guard);
+impl<'g> Terminal<'g> {
+    fn open(guard: &'g Guard) -> Result<Self> {
         ensure!(
             io::stderr().is_terminal() && io::stdin().is_terminal(),
             "A terminal is required"
@@ -130,17 +133,19 @@ impl Terminal {
             .remove(LocalModes::ECHO | LocalModes::ICANON | LocalModes::ISIG | LocalModes::ECHONL);
         settings.special_codes[SpecialCodeIndex::VMIN] = 1;
         settings.special_codes[SpecialCodeIndex::VTIME] = 0;
+        guard.tell("screen")?;
         termios::tcsetattr(&tty, OptionalActions::Flush, &settings)?;
         // The alternate screen keeps the layouts out of the scrollback.
         show("\x1b[?1049h");
-        Ok(Self(tty, original))
+        Ok(Self(tty, original, guard))
     }
 }
-impl Drop for Terminal {
+impl Drop for Terminal<'_> {
     fn drop(&mut self) {
         let _ = termios::tcsetattr(&self.0, OptionalActions::Flush, &self.1);
         // Clear first for terminals without an alternate screen. History is never erased.
         show("\x1b[2J\x1b[H\x1b[?1049l");
+        let _ = self.2.tell("normal");
     }
 }
 
@@ -183,7 +188,7 @@ struct Entry<'a> {
 
 impl<'a> Entry<'a> {
     fn new(
-        terminal: &'a Terminal,
+        terminal: &'a Terminal<'_>,
         endpoint: &'a Endpoint,
         signals: &'a Signals,
         secret: &'a mut Secrets,
@@ -327,8 +332,13 @@ pub fn setup() -> Result<()> {
     Ok(())
 }
 
+fn start_guard() -> Result<Guard> {
+    Guard::start(&File::options().read(true).write(true).open("/dev/tty")?)
+}
+
 fn confirm(signals: &Signals) -> Result<()> {
-    let terminal = Terminal::open()?;
+    let guard = start_guard()?;
+    let terminal = Terminal::open(&guard)?;
     let endpoint = Endpoint::register()?;
     let mut secret = Secrets::new()?;
     let mut entry = Entry::new(&terminal, &endpoint, signals, &mut secret);
@@ -338,7 +348,8 @@ fn confirm(signals: &Signals) -> Result<()> {
         secret.0[..n] == secret.0[ENTRY_CAPACITY..ENTRY_CAPACITY + m],
         "Entries differ"
     );
-    Ok(())
+    drop(terminal);
+    guard.done()
 }
 
 fn clear_agent() -> Result<()> {
@@ -347,9 +358,10 @@ fn clear_agent() -> Result<()> {
 }
 
 /// Ask for the passphrase and hand it to the waiting GPG process.
-fn hand_over(child: &mut Child, signals: &Signals) -> Result<()> {
+fn hand_over(child: &mut Child, signals: &Signals, guard: &Guard) -> Result<()> {
     let mut pipe = child.stdin.take().context("Missing GPG input pipe")?;
-    let terminal = Terminal::open()?;
+    guard.tell(&format!("gpg {}", child.id()))?;
+    let terminal = Terminal::open(guard)?;
     let endpoint = Endpoint::register()?;
     let mut secret = Secrets::new()?;
     let n = read_grid(
@@ -365,7 +377,7 @@ fn hand_over(child: &mut Child, signals: &Signals) -> Result<()> {
     Ok(())
 }
 
-fn run_gpg(input: &Path, signals: &Signals) -> Result<()> {
+fn run_gpg(input: &Path, signals: &Signals, guard: &Guard) -> Result<()> {
     let mut command = Command::new("/usr/bin/gpg");
     command
         .args([
@@ -385,7 +397,8 @@ fn run_gpg(input: &Path, signals: &Signals) -> Result<()> {
     }
     // Start the reader before obtaining a secret so a fork cannot inherit it.
     let mut child = command.spawn()?;
-    let result = hand_over(&mut child, signals).and_then(|()| output::relay(&mut child, signals));
+    let result =
+        hand_over(&mut child, signals, guard).and_then(|()| output::relay(&mut child, signals));
     if result.is_err() {
         let _ = child.kill();
     }
@@ -400,12 +413,18 @@ pub fn decrypt(input: &Path) -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
     ensure!(input.is_file(), "A GPG input file is required");
     let signals = Signals::register()?;
+    // Started before any secret exists, so it cannot inherit one.
+    let guard = start_guard()?;
     // A cached key would let a wrong passphrase appear to work.
     clear_agent().context("Cannot clear the gpg-agent cache. Nothing was decrypted")?;
     signals.raise()?;
-    let result = run_gpg(input, &signals);
+    let result = run_gpg(input, &signals, &guard);
     let cleared =
         clear_agent().context("The gpg-agent cache was not cleared. Run gpgconf --kill gpg-agent");
+    // Otherwise the guard tries once more when this process ends.
+    if cleared.is_ok() {
+        guard.done()?;
+    }
     if signals.caught().is_some() {
         if let Err(e) = &cleared {
             let _ = writeln!(io::stderr(), "Error: {e:#}");

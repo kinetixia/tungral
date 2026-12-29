@@ -4,9 +4,11 @@ use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
     net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType, sockopt::socket_peercred},
-    process::geteuid,
+    process::{self, PidfdFlags, Signal, geteuid},
 };
 use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs,
     io::{self, ErrorKind, Read, Write},
     os::unix::{
@@ -111,9 +113,13 @@ fn agent_running(proc: &Path) -> bool {
 }
 
 fn private(path: &Path) -> Result<()> {
+    owned(path, geteuid().as_raw())
+}
+
+fn owned(path: &Path, uid: u32) -> Result<()> {
     let m = fs::symlink_metadata(path)?;
     ensure!(
-        m.is_dir() && m.uid() == geteuid().as_raw() && m.mode() & 0o777 == 0o700,
+        m.is_dir() && m.uid() == uid && m.mode() & 0o777 == 0o700,
         "Unsafe runtime directory: {}",
         path.display()
     );
@@ -217,8 +223,10 @@ impl Endpoint {
                 let Some(mut peer) = self.try_accept()? else {
                     continue;
                 };
-                // An unauthorized connection must not cancel an active prompt.
-                if !socket_peercred(&peer).is_ok_and(|cred| cred.uid == geteuid()) {
+                // Another user's connection must not cancel an active prompt. Root's may.
+                if !socket_peercred(&peer)
+                    .is_ok_and(|cred| cred.uid == geteuid() || cred.uid.is_root())
+                {
                     continue;
                 }
                 wipe();
@@ -258,7 +266,7 @@ fn connecting(stream: UnixStream, result: rustix::io::Result<()>) -> io::Result<
 }
 
 // Never wait on a single peer while other Grid prompts need cancellation.
-fn connected(peer: &UnixStream, pid: u32) -> io::Result<bool> {
+fn connected(peer: &UnixStream, pid: u32, uid: u32) -> io::Result<bool> {
     let mut fds = [PollFd::new(peer, PollFlags::OUT)];
     if poll(&mut fds, Some(&Timespec::default()))? == 0 {
         return Ok(false);
@@ -268,7 +276,7 @@ fn connected(peer: &UnixStream, pid: u32) -> io::Result<bool> {
         return Err(error);
     }
     let cred = socket_peercred(peer)?;
-    if cred.uid != geteuid() || cred.pid.as_raw_pid() as u32 != pid {
+    if cred.uid.as_raw() != uid || cred.pid.as_raw_pid() as u32 != pid {
         return Err(io::Error::new(
             ErrorKind::PermissionDenied,
             "Grid peer mismatch",
@@ -283,10 +291,12 @@ struct Report {
     acknowledged: Vec<u32>,
     failed: Vec<u32>,
     stale: Vec<u32>,
+    ended: Vec<u32>,
 }
 
 struct Pending {
     pid: u32,
+    uid: u32,
     path: PathBuf,
     socket: Option<UnixStream>,
     dispatched: bool,
@@ -299,7 +309,7 @@ impl Pending {
             None => self.socket.insert(connect(&self.path)?),
         };
         if !self.dispatched {
-            if !connected(peer, self.pid)? {
+            if !connected(peer, self.pid, self.uid)? {
                 return Ok(false);
             }
             report.requested.push(self.pid);
@@ -335,9 +345,13 @@ impl Pending {
     }
 }
 
-fn request(dir: &Path, deadline: Instant, confirm: bool, report: &mut Report) -> Result<()> {
-    private(dir)?;
-    let mut pending = Vec::new();
+// No more sockets are read from one directory or listed for one account, so that one account
+// cannot use up the descriptors.
+const SOCKETS: usize = 64;
+
+fn prompts(dir: &Path, uid: u32, pending: &mut Vec<Pending>) -> Result<()> {
+    owned(dir, uid)?;
+    let mut found = 0;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -350,14 +364,25 @@ fn request(dir: &Path, deadline: Instant, confirm: bool, report: &mut Report) ->
             continue;
         };
         if entry.file_type()?.is_socket() {
+            found += 1;
+            ensure!(
+                found <= SOCKETS,
+                "Too many Grid sockets in {}",
+                dir.display()
+            );
             pending.push(Pending {
                 pid,
+                uid,
                 path: entry.path(),
                 socket: None,
                 dispatched: false,
             });
         }
     }
+    Ok(())
+}
+
+fn request(mut pending: Vec<Pending>, deadline: Instant, confirm: bool, report: &mut Report) {
     while !pending.is_empty() {
         pending.retain_mut(|peer| {
             match peer.advance(confirm, report) {
@@ -388,7 +413,6 @@ fn request(dir: &Path, deadline: Instant, confirm: bool, report: &mut Report) ->
             );
         }
     }
-    Ok(())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -512,11 +536,349 @@ fn lock(login: Login, user: Option<u32>, deadline: Instant) -> Lock {
     }
 }
 
+/// What root needs to reach the prompts and agents of other accounts.
+struct System {
+    /// The caller's account, whose agent is flushed through its own protocol.
+    own: u32,
+    /// Holds one directory per logged-in account.
+    run_user: PathBuf,
+    proc: PathBuf,
+    /// The program a Grid prompt runs.
+    grid: PathBuf,
+    agent: PathBuf,
+}
+
+/// A process of another account, identified before it is signalled.
+#[derive(Debug, PartialEq)]
+struct Target {
+    pid: u32,
+    uid: u32,
+    started: u64,
+    exe: PathBuf,
+    args: Vec<OsString>,
+}
+
+impl Target {
+    fn read(proc: &Path, pid: u32) -> Option<Self> {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = proc.join(pid.to_string());
+        let exe = fs::read_link(dir.join("exe")).ok()?;
+        // An upgrade replaces the file under a running process.
+        let exe = exe
+            .to_str()
+            .and_then(|p| p.strip_suffix(" (deleted)"))
+            .map_or(exe.clone(), PathBuf::from);
+        let status = fs::read_to_string(dir.join("status")).ok()?;
+        let uid = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Uid:"))?
+            .split_ascii_whitespace()
+            .next()?
+            .parse()
+            .ok()?;
+        let stat = fs::read(dir.join("stat")).ok()?;
+        let stat = String::from_utf8_lossy(&stat);
+        let started = stat
+            .rsplit_once(')')?
+            .1
+            .split_whitespace()
+            .nth(19)?
+            .parse()
+            .ok()?;
+        let args = fs::read(dir.join("cmdline"))
+            .ok()?
+            .split(|&b| b == 0)
+            .map(|arg| OsString::from_vec(arg.to_vec()))
+            .collect();
+        Some(Self {
+            pid,
+            uid,
+            started,
+            exe,
+            args,
+        })
+    }
+}
+
+/// Signal a process only if it is still the one that was identified. The descriptor pins the
+/// process, so a reused PID cannot be hit. Returns once it has exited.
+fn end(proc: &Path, target: &Target, first: &[Signal]) -> Result<()> {
+    let pid = i32::try_from(target.pid)
+        .ok()
+        .and_then(process::Pid::from_raw)
+        .context("Invalid PID")?;
+    let fd = match process::pidfd_open(pid, PidfdFlags::empty()) {
+        Err(Errno::SRCH) => return Ok(()),
+        fd => fd?,
+    };
+    let exited = |limit: Duration| -> Result<bool> {
+        let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+        Ok(poll(&mut fds, Some(&Timespec::try_from(limit)?))? > 0)
+    };
+    if Target::read(proc, target.pid).as_ref() != Some(target) {
+        ensure!(
+            exited(Duration::ZERO)?,
+            "The process changed, not signalled"
+        );
+        return Ok(());
+    }
+    for signal in first {
+        match process::pidfd_send_signal(&fd, *signal) {
+            Err(Errno::SRCH) => return Ok(()),
+            sent => sent?,
+        }
+    }
+    if exited(Duration::from_millis(500))? {
+        return Ok(());
+    }
+    match process::pidfd_send_signal(&fd, Signal::KILL) {
+        Err(Errno::SRCH) => return Ok(()),
+        sent => sent?,
+    }
+    ensure!(exited(Duration::from_secs(1))?, "The process did not exit");
+    Ok(())
+}
+
+#[derive(Default)]
+struct Account {
+    requested: u32,
+    confirmed: u32,
+    unconfirmed: u32,
+    ended: u32,
+    agents_ended: u32,
+    agents_failed: u32,
+}
+
+/// Root reaches the accounts other than its own: agents are told to drop their cache and are
+/// ended, and in wipe mode so is every Grid that did not confirm.
+fn others(
+    system: &System,
+    wipe: bool,
+    report: &mut Report,
+    accounts: &mut BTreeMap<u32, Account>,
+) -> Result<()> {
+    let mut targets = Vec::new();
+    for entry in fs::read_dir(&system.proc)? {
+        let name = entry?.file_name();
+        let Some(pid) = name.to_str().and_then(|n| n.parse::<u32>().ok()) else {
+            continue;
+        };
+        if pid == std::process::id() {
+            continue;
+        }
+        let Some(target) = Target::read(&system.proc, pid) else {
+            continue;
+        };
+        let agent = target.exe == system.agent && target.uid != system.own;
+        let grid = wipe
+            && target.exe == system.grid
+            && target.args.get(1).is_some_and(|arg| arg == "grid")
+            && target
+                .args
+                .get(2)
+                .is_some_and(|arg| arg == "setup" || arg == "decrypt")
+            && !report.acknowledged.contains(&pid);
+        if agent || grid {
+            targets.push((target, agent));
+        }
+    }
+    let results = thread::scope(|scope| {
+        let tasks: Vec<_> = targets
+            .iter()
+            .map(|(target, agent)| {
+                // SIGHUP makes gpg-agent clear its cache. A Grid wipes on SIGTERM.
+                let signals: &[Signal] = if *agent {
+                    &[Signal::HUP, Signal::TERM]
+                } else {
+                    &[Signal::TERM]
+                };
+                scope.spawn(move || end(&system.proc, target, signals))
+            })
+            .collect();
+        tasks
+            .into_iter()
+            .map(|task| {
+                task.join()
+                    .unwrap_or_else(|_| Err(anyhow!("Ending a process failed")))
+            })
+            .collect::<Vec<_>>()
+    });
+    for ((target, agent), result) in targets.iter().zip(results) {
+        let account = accounts.entry(target.uid).or_default();
+        if let Err(e) = &result {
+            let _ = writeln!(io::stderr(), "Process {}: {e:#}", target.pid);
+        }
+        match (*agent, result.is_ok()) {
+            (true, true) => account.agents_ended += 1,
+            (true, false) => account.agents_failed += 1,
+            (false, true) => {
+                account.ended += 1;
+                report.failed.retain(|&pid| pid != target.pid);
+                report.ended.push(target.pid);
+            }
+            (false, false) => {
+                if !report.failed.contains(&target.pid) {
+                    report.failed.push(target.pid);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// Every account's runtime directory. One that cannot be read is reported, the others still count.
+fn runtimes(system: &System, pending: &mut Vec<Pending>) -> Result<()> {
+    let own = geteuid().as_raw();
+    let mut failed = Vec::new();
+    for entry in fs::read_dir(&system.run_user).context("Cannot list user runtime directories")? {
+        let entry = entry?;
+        let Some(uid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let dir = entry.path().join("tungral");
+        // The caller's own directory is already listed.
+        if uid != own
+            && !matches!(dir.try_exists(), Ok(false))
+            && let Err(e) = prompts(&dir, uid, pending)
+        {
+            failed.push(format!("UID {uid}: {e:#}"));
+        }
+    }
+    ensure!(failed.is_empty(), "{}", failed.join("; "));
+    Ok(())
+}
+
+fn missing(error: &anyhow::Error) -> bool {
+    error
+        .root_cause()
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
+/// Grid prompts found through the kernel's list of listening sockets, wherever their runtime
+/// directory is. A process of this program can sit in another network namespace with its own list.
+fn listeners(
+    proc: &Path,
+    only: Option<u32>,
+    pending: &mut Vec<Pending>,
+    unreached: &mut Vec<String>,
+) -> Result<()> {
+    let mut table =
+        fs::read_to_string(proc.join("net/unix")).context("Cannot list listening sockets")?;
+    // Each namespace is read once, however many processes share it. An ordinary user cannot see the
+    // namespace of a process without core dumps, so that one is read on its own.
+    let mut namespaces: BTreeSet<_> = fs::read_link(proc.join("self/ns/net"))
+        .into_iter()
+        .collect();
+    for entry in fs::read_dir(proc)? {
+        let entry = entry?;
+        // Links such as `self` name a process that is listed anyway.
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.parse::<u32>().is_ok())
+        {
+            continue;
+        }
+        let dir = entry.path();
+        if fs::read_to_string(dir.join("comm")).is_ok_and(|comm| comm == "tungral\n")
+            && fs::read_link(dir.join("ns/net"))
+                .map_or(true, |namespace| namespaces.insert(namespace))
+            && let Ok(own) = fs::read_to_string(dir.join("net/unix"))
+        {
+            table.push_str(&own);
+        }
+    }
+    let mut full = BTreeSet::new();
+    for line in table.lines() {
+        // Seven columns, then the path, which may contain spaces.
+        let mut rest = line;
+        let mut columns = [""; 7];
+        for column in &mut columns {
+            (*column, rest) = rest.trim_start().split_once(' ').unwrap_or((rest, ""));
+        }
+        let path = Path::new(rest);
+        let Some(pid) = path
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_prefix("grid-")?.strip_suffix(".sock"))
+            .and_then(|pid| pid.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let listening = columns[3] == "00010000";
+        let ours = path.is_absolute()
+            && path
+                .parent()
+                .is_some_and(|dir| dir.file_name() == Some("tungral".as_ref()));
+        if !listening || !ours {
+            continue;
+        }
+        let Ok(status) = fs::read_to_string(proc.join(pid.to_string()).join("status")) else {
+            continue;
+        };
+        let Some(uid) = status
+            .lines()
+            .find_map(|line| line.strip_prefix("Uid:"))
+            .and_then(|ids| ids.split_ascii_whitespace().next()?.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        // A file name in another account's directory can carry any PID.
+        if only.is_some_and(|only| only != uid)
+            || pending
+                .iter()
+                .any(|known| (known.pid, known.uid) == (pid, uid))
+        {
+            continue;
+        }
+        if pending.iter().filter(|known| known.uid == uid).count() >= SOCKETS {
+            if full.insert(uid) {
+                unreached.push(format!("Too many Grid sockets of UID {uid}"));
+            }
+            continue;
+        }
+        // The process may see another file system tree than the caller.
+        let through_root = proc
+            .join(pid.to_string())
+            .join("root")
+            .join(path.strip_prefix("/")?);
+        let found = [path.to_owned(), through_root]
+            .into_iter()
+            .find_map(|path| Some((fs::symlink_metadata(&path).ok()?, path)));
+        match found {
+            // A socket that another account made under this name is not this process's prompt.
+            Some((socket, path)) => {
+                if socket.file_type().is_socket()
+                    && path.parent().is_some_and(|dir| owned(dir, uid).is_ok())
+                {
+                    pending.push(Pending {
+                        pid,
+                        uid,
+                        path,
+                        socket: None,
+                        dispatched: false,
+                    });
+                }
+            }
+            None => unreached.push(format!("Cannot open the Grid socket of PID {pid}")),
+        }
+    }
+    Ok(())
+}
+
 struct Host<'a> {
     login: Login<'a>,
     /// None for root.
     user: Option<u32>,
     flush: &'a (dyn Fn(Instant) -> Result<Agent> + Sync),
+    /// Set for root only.
+    system: Option<System>,
+    /// The process file system in which listening Grid prompts are looked up.
+    listed: Option<PathBuf>,
 }
 
 fn perform(
@@ -527,6 +889,8 @@ fn perform(
 ) -> serde_json::Value {
     let deadline = Instant::now() + timeout;
     let mut report = Report::default();
+    let mut accounts = BTreeMap::<u32, Account>::new();
+    let mut unreached = Vec::new();
     // The lock, the agent and the Grid prompts share one deadline and do not wait for each other.
     let (locked, agent, grid) = thread::scope(|scope| {
         let locked = scope.spawn(|| lock(host.login, host.user, deadline));
@@ -534,7 +898,37 @@ fn perform(
         let grid = if mode == Mode::LockOnly {
             Ok(())
         } else {
-            directory().and_then(|path| request(&path, deadline, mode == Mode::Wipe, &mut report))
+            let mut pending = Vec::new();
+            let own = match directory() {
+                Ok(path) => prompts(&path, geteuid().as_raw(), &mut pending),
+                // Without that directory no prompt is registered in it.
+                Err(e) if missing(&e) && (host.system.is_some() || host.listed.is_some()) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Some(system) = &host.system
+                && let Err(e) = runtimes(system, &mut pending)
+            {
+                unreached.push(format!("{e:#}"));
+            }
+            if let Some(proc) = &host.listed
+                && let Err(e) = listeners(proc, host.user, &mut pending, &mut unreached)
+            {
+                unreached.push(format!("{e:#}"));
+            }
+            let owners: BTreeMap<u32, u32> = pending.iter().map(|p| (p.pid, p.uid)).collect();
+            request(pending, deadline, mode == Mode::Wipe, &mut report);
+            if let Some(system) = &host.system {
+                for (pid, uid) in &owners {
+                    let account = accounts.entry(*uid).or_default();
+                    account.requested += u32::from(report.requested.contains(pid));
+                    account.confirmed += u32::from(report.acknowledged.contains(pid));
+                    account.unconfirmed += u32::from(report.failed.contains(pid));
+                }
+                if let Err(e) = others(system, mode == Mode::Wipe, &mut report, &mut accounts) {
+                    unreached.push(format!("Cannot list processes: {e:#}"));
+                }
+            }
+            own
         };
         let locked = locked.join().unwrap_or_else(|_| Lock {
             accepted: Err(anyhow!("The lock request failed")),
@@ -550,6 +944,19 @@ fn perform(
     report.acknowledged.sort_unstable();
     report.failed.sort_unstable();
     report.stale.sort_unstable();
+    report.ended.sort_unstable();
+    let agents_left = accounts.values().any(|account| account.agents_failed > 0);
+    let users: serde_json::Map<_, _> = accounts
+        .iter()
+        .map(|(uid, a)| {
+            let counts = serde_json::json!({
+                "grid_requested":a.requested, "grid_confirmed":a.confirmed,
+                "grid_unconfirmed":a.unconfirmed, "grid_ended":a.ended,
+                "gpg_agents_ended":a.agents_ended, "gpg_agents_failed":a.agents_failed
+            });
+            (uid.to_string(), counts)
+        })
+        .collect();
     let agent_state = agent.as_ref().map(|result| match result {
         Ok(Agent::Flushed) => "flushed",
         Ok(Agent::NotRunning) => "not_running",
@@ -557,7 +964,7 @@ fn perform(
     });
     serde_json::json!({
         "ok":locked.accepted.is_ok() && grid.is_ok() && report.failed.is_empty()
-            && !matches!(agent, Some(Err(_))),
+            && !matches!(agent, Some(Err(_))) && !agents_left && unreached.is_empty(),
         "lock_accepted":locked.accepted.is_ok(),
         "lock_confirmed":locked.confirmed,
         "lock_error":locked.accepted.err().map(|e|format!("{e:#}")),
@@ -565,7 +972,8 @@ fn perform(
         "gpg_agent_error":agent.and_then(Result::err).map(|e|format!("{e:#}")),
         "grid_error":grid.err().map(|e|format!("{e:#}")),
         "mode":match mode {Mode::LockOnly=>"lock-only",Mode::Request=>"request",Mode::Wipe=>"wipe"},
-        "requested":report.requested, "confirmed":report.acknowledged, "unconfirmed":report.failed, "stale":report.stale
+        "requested":report.requested, "confirmed":report.acknowledged, "unconfirmed":report.failed, "stale":report.stale,
+        "ended":report.ended, "users":users, "unreached":unreached
     })
 }
 
@@ -575,6 +983,14 @@ pub fn report(mode: Mode) -> serde_json::Value {
         login: &|| Command::new("/usr/bin/loginctl"),
         user: (!uid.is_root()).then(|| uid.as_raw()),
         flush: &flush_agent,
+        listed: Some("/proc".into()),
+        system: uid.is_root().then(|| System {
+            own: uid.as_raw(),
+            run_user: "/run/user".into(),
+            proc: "/proc".into(),
+            grid: std::env::current_exe().unwrap_or_else(|_| "/usr/local/bin/tungral".into()),
+            agent: "/usr/bin/gpg-agent".into(),
+        }),
     };
     perform(mode, host, runtime, TIMEOUT)
 }
@@ -613,6 +1029,8 @@ mod tests {
             login,
             user: None,
             flush: &no_agent,
+            system: None,
+            listed: None,
         }
     }
     #[test]
@@ -678,6 +1096,8 @@ mod tests {
                 login: &client(&script),
                 user: None,
                 flush: &|_| panic!("unexpected gpg-agent request"),
+                system: None,
+                listed: None,
             },
             || panic!("unexpected Grid request"),
             TIMEOUT,
@@ -714,6 +1134,8 @@ esac"#,
             login: &client(script),
             user: Some(user),
             flush: &no_agent,
+            system: None,
+            listed: None,
         };
         perform(Mode::LockOnly, host, || unreachable!(), TIMEOUT)
     }
@@ -758,6 +1180,8 @@ esac"#,
                 login: &client(""),
                 user: None,
                 flush: &|_| bail!("no reply"),
+                system: None,
+                listed: None,
             },
             || Ok(dir.path().into()),
             TIMEOUT,
@@ -825,6 +1249,209 @@ esac"#,
         );
         assert_eq!(secret, [0; 32]);
     }
+    // A copy of the shell stands for a program of this project, so no other process matches.
+    fn blocked(dir: &Path, program: &str, args: &[&str]) -> (std::process::Child, PathBuf) {
+        let exe = dir.join(program);
+        fs::copy("/bin/sh", &exe).unwrap();
+        // Written once: rewriting it could empty the script under a shell that just opened it.
+        if !dir.join("grid").exists() {
+            fs::write(dir.join("grid"), "read line\n").unwrap();
+        }
+        // A fork in another test can hold the copy open for writing for a moment.
+        let child = loop {
+            match Command::new(&exe)
+                .args(args)
+                .current_dir(dir)
+                .stdin(Stdio::piped())
+                .spawn()
+            {
+                Err(e) if e.raw_os_error() == Some(Errno::TXTBSY.raw_os_error()) => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                child => break child.unwrap(),
+            }
+        };
+        // The arguments appear in /proc shortly after spawn has returned.
+        let cmdline = format!("/proc/{}/cmdline", child.id());
+        while fs::read(&cmdline).unwrap().is_empty() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        (child, fs::canonicalize(exe).unwrap())
+    }
+
+    #[test]
+    fn root_ends_agents_and_silent_prompts_of_other_accounts() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = private_dir();
+        let run_user = private_dir();
+        let (mut grid, grid_exe) = blocked(dir.path(), "tool", &["grid", "setup"]);
+        let mut guard = Command::new(&grid_exe)
+            .args(["grid", "guard"])
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (mut agent, agent_exe) = blocked(dir.path(), "agent", &["grid"]);
+        let (mut bystander, _) = blocked(dir.path(), "other", &["grid"]);
+        let host = Host {
+            login: &client(""),
+            user: None,
+            flush: &no_agent,
+            listed: None,
+            system: Some(System {
+                own: u32::MAX,
+                run_user: run_user.path().into(),
+                proc: "/proc".into(),
+                grid: grid_exe,
+                agent: agent_exe,
+            }),
+        };
+        // Root without a session has no runtime directory of its own.
+        let absent = dir.path().join("absent");
+        let r = perform(
+            Mode::Wipe,
+            host,
+            || private(&absent).map(|()| absent.clone()).context("runtime"),
+            TIMEOUT,
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["ended"], serde_json::json!([grid.id()]));
+        let counts = &r["users"][geteuid().as_raw().to_string()];
+        assert_eq!(counts["grid_ended"], 1, "{r}");
+        assert_eq!(counts["gpg_agents_ended"], 1, "{r}");
+        assert_eq!(grid.wait().unwrap().signal(), Some(15));
+        assert_eq!(agent.wait().unwrap().signal(), Some(1));
+        assert!(bystander.try_wait().unwrap().is_none());
+        assert!(
+            guard.try_wait().unwrap().is_none(),
+            "the guard must survive"
+        );
+        guard.kill().unwrap();
+        guard.wait().unwrap();
+        bystander.kill().unwrap();
+        bystander.wait().unwrap();
+    }
+
+    #[test]
+    fn a_process_that_is_not_the_identified_one_is_not_signalled() {
+        let dir = private_dir();
+        let (mut child, _) = blocked(dir.path(), "tool", &["grid"]);
+        let mut target = Target::read(Path::new("/proc"), child.id()).unwrap();
+        target.started += 1;
+        assert!(end(Path::new("/proc"), &target, &[Signal::TERM]).is_err());
+        assert!(child.try_wait().unwrap().is_none());
+        target.started -= 1;
+        end(Path::new("/proc"), &target, &[Signal::TERM]).unwrap();
+        assert!(child.wait().unwrap().code().is_none());
+    }
+
+    #[test]
+    fn a_prompt_with_its_own_runtime_directory_is_found_by_its_socket() {
+        use std::os::unix::fs::DirBuilderExt;
+        let base = private_dir();
+        let elsewhere = base.path().join("with space/tungral");
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&elsewhere)
+            .unwrap();
+        let _endpoint = Endpoint::bind(&elsewhere).unwrap();
+        let pid = std::process::id();
+        let proc = private_dir();
+        fs::create_dir_all(proc.path().join("net")).unwrap();
+        fs::create_dir_all(proc.path().join(pid.to_string())).unwrap();
+        let uid = geteuid().as_raw();
+        fs::write(
+            proc.path().join(pid.to_string()).join("status"),
+            format!("Name:\ttest\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+        )
+        .unwrap();
+        let socket = elsewhere.join(format!("grid-{pid}.sock"));
+        fs::write(
+            proc.path().join("net/unix"),
+            format!(
+                "Num RefCount Protocol Flags Type St Inode Path\n\
+                 0: 00000002 00000000 00010000 0001 01    42 {}\n",
+                socket.display()
+            ),
+        )
+        .unwrap();
+        let own = private_dir();
+        let ask = |user: u32| {
+            let host = Host {
+                login: &client(""),
+                user: Some(user),
+                flush: &no_agent,
+                system: None,
+                listed: Some(proc.path().into()),
+            };
+            perform(Mode::Request, host, || Ok(own.path().into()), TIMEOUT)
+        };
+        assert_eq!(ask(uid)["requested"], serde_json::json!([pid]));
+        assert_eq!(ask(uid + 1)["requested"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn one_account_cannot_crowd_out_listed_prompts() {
+        use std::os::unix::{fs::DirBuilderExt, net::UnixListener};
+        let base = private_dir();
+        let dir = base.path().join("tungral");
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let proc = private_dir();
+        fs::create_dir(proc.path().join("net")).unwrap();
+        let uid = geteuid().as_raw();
+        let mut table = String::from("Num RefCount Protocol Flags Type St Inode Path\n");
+        let mut sockets = Vec::new();
+        for pid in 1000..1000 + SOCKETS as u32 + 8 {
+            let socket = dir.join(format!("grid-{pid}.sock"));
+            sockets.push(UnixListener::bind(&socket).unwrap());
+            fs::create_dir(proc.path().join(pid.to_string())).unwrap();
+            fs::write(
+                proc.path().join(pid.to_string()).join("status"),
+                format!("Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+            )
+            .unwrap();
+            table.push_str(&format!(
+                "0: 00000002 00000000 00010000 0001 01 42 {}\n",
+                socket.display()
+            ));
+        }
+        fs::write(proc.path().join("net/unix"), table).unwrap();
+        let listed = |pending: &mut Vec<Pending>| {
+            let mut unreached = Vec::new();
+            listeners(proc.path(), None, pending, &mut unreached).unwrap();
+            unreached
+        };
+        let mut pending = Vec::new();
+        let unreached = listed(&mut pending);
+        assert_eq!(pending.len(), SOCKETS);
+        assert_eq!(unreached, [format!("Too many Grid sockets of UID {uid}")]);
+        // Another account that is at its limit, also with one of these PIDs as a file name,
+        // takes nothing from this one.
+        let mut pending: Vec<Pending> = (1000..1000 + SOCKETS as u32)
+            .map(|pid| Pending {
+                pid,
+                uid: uid + 1,
+                path: dir.join("absent"),
+                socket: None,
+                dispatched: false,
+            })
+            .collect();
+        listed(&mut pending);
+        assert_eq!(pending.iter().filter(|p| p.uid == uid).count(), SOCKETS);
+    }
+
+    #[test]
+    fn a_foreign_runtime_directory_is_not_read() {
+        let dir = private_dir();
+        let _endpoint = Endpoint::bind(dir.path()).unwrap();
+        let mut pending = Vec::new();
+        assert!(prompts(dir.path(), geteuid().as_raw() + 1, &mut pending).is_err());
+        assert!(pending.is_empty());
+        prompts(dir.path(), geteuid().as_raw(), &mut pending).unwrap();
+        assert_eq!(pending.len(), 1);
+    }
+
     #[test]
     fn request_does_not_claim_confirmation() {
         let d = private_dir();
@@ -864,11 +1491,14 @@ esac"#,
         client.set_nonblocking(true).unwrap();
         let stream = connecting(client, Err(Errno::INPROGRESS)).unwrap();
         assert_eq!(
-            connected(&stream, u32::MAX).unwrap_err().kind(),
+            connected(&stream, u32::MAX, geteuid().as_raw())
+                .unwrap_err()
+                .kind(),
             ErrorKind::PermissionDenied
         );
         let mut pending = Pending {
             pid: std::process::id(),
+            uid: geteuid().as_raw(),
             path: PathBuf::new(),
             socket: Some(stream),
             dispatched: false,

@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import termios
 import time
 from pathlib import Path
 
@@ -374,8 +375,89 @@ def check_stuck_agent(gpg):
     assert "Cannot clear the gpg-agent cache" in output, output[-500:]
 
 
+def wait_for(done):
+    deadline = time.monotonic() + 15
+    while not done():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.1)
+
+
+def cooked(process):
+    flags = termios.tcgetattr(process.child_fd)[3]
+    return flags & termios.ECHO and flags & termios.ICANON
+
+
+# A child of Grid, or a service of the user manager where one runs.
+def guards():
+    found = set()
+    for entry in Path("/proc").glob("[0-9]*"):
+        try:
+            args = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if args[1:] == [b"grid", b"guard", b""]:
+            found.add(int(entry.name))
+    return found
+
+
+def check_killed(gpg):
+    secret = gpg.encrypt("killed", b"synthetic\n" * 100000)
+    # The shell stays the session leader, as at a real prompt.
+    command = ["-c", '"$0" grid decrypt "$1" >"$2"; sleep 20', BIN, secret]
+
+    # During entry. Another program unlocks the key while it is typed.
+    process = spawn("sh", [*command, "/dev/null"], gpg.env)
+    enter(process, "x7")
+    gpg.warm(secret)
+    os.kill(endpoint_pid(gpg.env), signal.SIGKILL)
+    process.expect_exact(LEAVE_SCREEN)
+    wait_for(lambda: cooked(process) and not gpg.unlocked(secret))
+    process.terminate(force=True)
+    for stale in (Path(gpg.env["XDG_RUNTIME_DIR"]) / "tungral").glob("grid-*.sock"):
+        stale.unlink()
+
+    # The terminal is gone together with Grid, as after a logout or a killed scope.
+    before = guards()
+    process = spawn("sh", [*command, "/dev/null"], gpg.env)
+    enter(process, "x7")
+    pid = endpoint_pid(gpg.env)
+    started = list(guards() - before)
+    assert len(started) == 1, started
+    gpg.warm(secret)
+    os.kill(started[0], signal.SIGSTOP)
+    os.kill(pid, signal.SIGKILL)
+    process.close(force=True)
+    os.kill(started[0], signal.SIGCONT)
+    wait_for(lambda: not gpg.unlocked(secret))
+    for stale in (Path(gpg.env["XDG_RUNTIME_DIR"]) / "tungral").glob("grid-*.sock"):
+        stale.unlink()
+
+    # During GPG, which blocks on an output nobody reads and holds an unlocked key.
+    fifo = gpg.root / "fifo"
+    os.mkfifo(fifo)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        process = spawn("sh", [*command, str(fifo)], gpg.env)
+        enter(process, PASSPHRASE)
+        pid = endpoint_pid(gpg.env)
+        process.sendline("")
+        wait_for(lambda: gpg.unlocked(secret))
+        child = [int(found) for found in
+                 Path(f"/proc/{pid}/task/{pid}/children").read_text().split()]
+        decrypting = [c for c in child if Path(f"/proc/{c}/comm").read_text() == "gpg\n"]
+        assert decrypting, child
+        os.kill(pid, signal.SIGKILL)
+        wait_for(lambda: not Path(f"/proc/{decrypting[0]}/exe").exists())
+        wait_for(lambda: not gpg.unlocked(secret))
+        assert cooked(process)
+        process.terminate(force=True)
+    finally:
+        os.close(reader)
+
+
 CHECKS = [check_entry, check_cancel, check_screen, check_scrollback, check_input, check_signals]
-GPG_CHECKS = [check_cache, check_terminal_output, check_interrupted_output, check_stuck_agent]
+GPG_CHECKS = [check_cache, check_terminal_output, check_interrupted_output, check_stuck_agent,
+              check_killed]
 
 # Optional check names after the binary select a subset.
 names = [check.__name__ for check in CHECKS + GPG_CHECKS]

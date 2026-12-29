@@ -232,7 +232,8 @@ class Panel(Gtk.ApplicationWindow):
                     report = json.loads(result.stdout)
                     details = (f"Lock accepted: {report['lock_accepted']}. "
                                f"Confirmed: {report['confirmed']}. Unconfirmed: {report['unconfirmed']}. "
-                               f"{report.get('lock_error') or ''} {report.get('grid_error') or ''}")
+                               f"{report.get('lock_error') or ''} {report.get('grid_error') or ''} "
+                               f"{'; '.join(report.get('unreached') or [])}")
                 outcome = "Request accepted" if result.returncode == 0 else "Request failed"
                 self.notice.set_text(f"{outcome}. {details[:300]}")
             except (OSError, KeyError, ValueError, subprocess.SubprocessError) as err:
