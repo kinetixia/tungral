@@ -17,7 +17,7 @@ ReadWritePaths=%t
 PrivateTmp=yes
 BindReadOnlyPaths=-/tmp/.X11-unix
 RestrictSUIDSGID=yes
-LockPersonality=yes
+SystemCallFilter=~personality
 LimitCORE=0
 UMask=0077
 

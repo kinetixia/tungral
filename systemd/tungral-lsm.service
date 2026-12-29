@@ -1,8 +1,10 @@
 [Unit]
-Description=Tungral BPF LSM counters and optional enforcement
+Description=Tungral BPF LSM counters and enforcement
 ConditionPathExists=/sys/kernel/btf/vmlinux
 
 [Service]
+Type=notify
+TimeoutStartSec=30s
 LimitCORE=0
 RestrictSUIDSGID=yes
 LockPersonality=yes
@@ -10,7 +12,7 @@ PrivateTmp=yes
 MemoryDenyWriteExecute=yes
 RuntimeDirectory=tungral-lsm
 WorkingDirectory=/run/tungral-lsm
-Environment=TUNGRAL_LSM_MODE=monitor
+Environment=TUNGRAL_LSM_MODE=enforce
 ExecStart=/usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE
 NoNewPrivileges=yes

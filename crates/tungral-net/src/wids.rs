@@ -5,7 +5,7 @@ use std::{collections::VecDeque, time::Duration};
 
 // TShark normally emits the one-byte RSN suite type. Compare names and
 // numbers in the same representation while keeping FT and non-FT distinct.
-fn akm_type(raw: &str) -> Option<u8> {
+pub fn akm_type(raw: &str) -> Option<u8> {
     let value = raw.trim();
     if value.bytes().all(|c| c.is_ascii_digit()) {
         return value.parse().ok();

@@ -1,0 +1,22 @@
+[Unit]
+Description=Scrub a bounded pool of free memory late in shutdown
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target shutdown.target umount.target
+Conflicts=shutdown.target
+RequiresMountsFor=/usr/local
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/test -x /usr/local/libexec/tungral/ram-wipe.sh
+ExecStop=/usr/local/libexec/tungral/ram-wipe.sh
+TimeoutStopSec=45
+LimitCORE=0
+MemorySwapMax=0
+MemoryMax=600M
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ProtectHome=yes

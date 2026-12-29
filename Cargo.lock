@@ -972,17 +972,18 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "tungral-amnesia"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rustix",
  "serde_json",
  "tempfile",
+ "zeroize",
 ]
 
 [[package]]
 name = "tungral-attest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rand",
@@ -993,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "tungral-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1008,7 +1009,7 @@ dependencies = [
 
 [[package]]
 name = "tungral-grid"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "anyhow",
@@ -1026,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "tungral-kernel"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "rustix",
@@ -1038,7 +1039,7 @@ dependencies = [
 
 [[package]]
 name = "tungral-net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1049,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "tungral-sandbox"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1063,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "tungrald"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "serde_json",

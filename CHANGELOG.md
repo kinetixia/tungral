@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 — OPSEC ∞
+
+- Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.
+- Add audited user manager policy, rollback, volatile mounts, optional temporary home and a reboot path with a bounded shutdown scrub.
+- Add explicit gVisor selection, resource checks, runtime diagnostics and offline application wrappers.
+- Add doctor, selected CIS and STIG audit topics in JSON and Markdown, and guest and parser regression tests.
+- Produce a CycloneDX inventory, revision, source archive and checksums with optional GPG and cosign signatures.
+
+## Earlier changes
 
 - License changed from MIT to MPL-2.0 starting from this commit.
 - Added per-process panic reports, hardware-only TPM status and a separate simulator result file.

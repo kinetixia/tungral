@@ -41,6 +41,29 @@ class Packaging(unittest.TestCase):
             self.assertTrue((dest / "etc/dbus-1/system.d/example.conf").is_file())
             self.assertTrue((dest / "usr/local/share/tungral/configs/apparmor/tungral-profiles/example").is_file())
 
+    def test_default_and_reduced_profile_sets(self):
+        with tempfile.TemporaryDirectory() as work:
+            binaries = Path(work) / "target/release"
+            binaries.mkdir(parents=True)
+            for name in ("tungral", "tungrald", "tungral-wids", "tungral-sandbox"):
+                (binaries / name).touch(mode=0o755)
+            services = {"tungrald", "tungral-wids", "tungral-panel"}
+            system = {"Xorg", "NetworkManager", "bluetoothd", "weston", "pipewire"}
+            for option, expected in [([], services | system), (["--no-system-profiles"], services)]:
+                dest = Path(work) / str(len(expected))
+                env = dict(os.environ, DESTDIR=str(dest), CARGO_TARGET_DIR=str(binaries.parent))
+                subprocess.run([ROOT / "scripts/install.sh", *option], check=True, env=env)
+                active = (dest / "etc/apparmor.d").glob("tungral.*")
+                self.assertEqual({p.name.split(".", 1)[1] for p in active}, expected)
+                for name in ("tungral-wrap-browser", "tungral-wrap-agent", "tungral-isolated"):
+                    self.assertTrue(os.access(dest / "usr/local/bin" / name, os.X_OK))
+
+    def test_lsm_readiness(self):
+        unit = configparser.ConfigParser(interpolation=None)
+        unit.read(ROOT / "systemd/tungral-lsm.service")
+        self.assertEqual(unit["Service"]["Type"], "notify")
+        self.assertEqual(unit["Service"]["Environment"], "TUNGRAL_LSM_MODE=enforce")
+
     def test_recovery_does_not_respawn(self):
         unit = configparser.ConfigParser(interpolation=None)
         unit.read(ROOT / "systemd/tungral-recovery.service")

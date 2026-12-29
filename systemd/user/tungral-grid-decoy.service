@@ -4,7 +4,7 @@ Description=Tungral experimental synthetic cryptographic workload
 [Service]
 LimitCORE=0
 RestrictSUIDSGID=yes
-LockPersonality=yes
+SystemCallFilter=~personality
 PrivateTmp=yes
 Slice=tungral.slice
 ProtectSystem=strict

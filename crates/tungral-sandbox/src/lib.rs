@@ -21,10 +21,59 @@ use std::{
 };
 use tungral_kernel::{Backend, Profile, selected};
 
+#[derive(Clone, Copy, clap::ValueEnum, Debug)]
+enum Vm {
+    Auto,
+    Gvisor,
+}
+
+fn runtime(name: &str) -> Option<(PathBuf, String)> {
+    // Never invoke a runtime from an untrusted working directory.
+    ["/usr/local/bin", "/usr/bin"].iter().find_map(|dir| {
+        let path = Path::new(dir).join(name);
+        let out = Command::new(&path).arg("--version").output().ok()?;
+        let version = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()?
+            .trim()
+            .to_owned();
+        (out.status.success() && !version.is_empty()).then_some((path, version))
+    })
+}
+
+fn kvm_available() -> bool {
+    fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/kvm")
+        .is_ok()
+}
+
+fn platform(kvm: bool) -> &'static str {
+    if kvm {
+        "--platform=kvm"
+    } else {
+        "--platform=systrap"
+    }
+}
+
+pub fn runtimes() -> serde_json::Value {
+    let kvm = kvm_available();
+    let describe = |name| {
+        runtime(name).map(|(path, version)| serde_json::json!({"path":path,"version":version}))
+    };
+    serde_json::json!({"gvisor":describe("runsc"),"firecracker":describe("firecracker"),
+        "kvm_read_write":kvm,"platform":platform(kvm).trim_start_matches("--platform="),
+        "firecracker_backend":false})
+}
+
 #[derive(clap::Args)]
 pub struct Run {
     #[arg(long)]
     profile: Option<String>,
+    /// Require gVisor even on a native profile. Auto fails closed if runsc is absent.
+    #[arg(long, value_enum)]
+    vm: Option<Vm>,
     /// Mount a read-only directory at /work.
     #[arg(long)]
     project: Option<PathBuf>,
@@ -191,7 +240,7 @@ fn scope(p: &Profile) -> Command {
         "-p",
         "LimitCORE=0",
         "-p",
-        "LockPersonality=yes",
+        "SystemCallFilter=~personality",
         "-p",
         &format!("MemoryMax={}M", p.memory_mib),
         "-p",
@@ -254,7 +303,13 @@ fn native(p: &Profile, project: Option<&Path>, cmd: &[String]) -> Result<Command
     Ok(c)
 }
 
-fn gvisor(p: &Profile, project: Option<&Path>, cmd: &[String], bundle: &Path) -> Result<Command> {
+fn gvisor(
+    p: &Profile,
+    project: Option<&Path>,
+    cmd: &[String],
+    bundle: &Path,
+    runsc: &Path,
+) -> Result<Command> {
     use serde_json::json;
     let root = bundle.join("rootfs");
     for dir in ["usr", "dev", "tmp", "proc", "work"] {
@@ -266,6 +321,7 @@ fn gvisor(p: &Profile, project: Option<&Path>, cmd: &[String], bundle: &Path) ->
     let mut mounts = vec![
         json!({"destination":"/usr","source":"/usr","type":"bind","options":["bind","ro","nodev","nosuid"]}),
         json!({"destination":"/proc","type":"proc","source":"proc"}),
+        json!({"destination":"/proc/sys/kernel","type":"tmpfs","source":"tmpfs","options":["ro","nosuid","nodev","noexec","mode=000"]}),
         json!({"destination":"/tmp","type":"tmpfs","source":"tmpfs","options":["nosuid","nodev","noexec","mode=1777"]}),
     ];
     if let Some(path) = project {
@@ -275,24 +331,81 @@ fn gvisor(p: &Profile, project: Option<&Path>, cmd: &[String], bundle: &Path) ->
         "ociVersion":"1.0.2","root":{"path":"rootfs","readonly":true},"mounts":mounts,
         "process":{"args":cmd,"cwd":"/work","env":["PATH=/usr/bin","HOME=/tmp"],
         "user":{"uid":65534,"gid":65534},"noNewPrivileges":true,"capabilities":{}},
-        "linux":{"resources":{"memory":{"limit":u64::from(p.memory_mib)*1024*1024},"pids":{"limit":p.tasks}},
+        "linux":{"maskedPaths":["/proc/sys/kernel","/proc/kcore","/proc/keys"],"resources":{"memory":{"limit":u64::from(p.memory_mib)*1024*1024},"pids":{"limit":p.tasks}},
         "namespaces":[{"type":"pid"},{"type":"mount"},{"type":"ipc"},{"type":"uts"},{"type":"network"}]}
     });
     fs::write(bundle.join("config.json"), serde_json::to_vec(&config)?)?;
     let mut c = scope(p);
-    c.arg("/usr/local/bin/runsc")
+    let runner = std::env::current_exe()?.with_file_name("tungral-sandbox");
+    c.arg(runner)
+        .arg("gvisor")
+        .arg(&p.name)
+        .arg(runsc)
+        .arg("--")
         .arg("--root")
         .arg(bundle.join("state"))
         .args([
             "--rootless",
             "--network=none",
-            "--platform=systrap",
+            platform(kvm_available()),
             "run",
             "--bundle",
         ])
         .arg(bundle)
         .arg("tungral");
     Ok(c)
+}
+
+fn verify_limits(group: &Path, p: &Profile) -> Result<()> {
+    for (file, maximum) in [
+        ("memory.max", u64::from(p.memory_mib) * 1024 * 1024),
+        ("pids.max", u64::from(p.tasks)),
+        ("memory.swap.max", 0),
+    ] {
+        let path = group.join(file);
+        if file == "memory.swap.max"
+            && !path.try_exists()?
+            && fs::read_to_string("/proc/swaps")?.lines().count() == 1
+        {
+            continue;
+        }
+        let value = fs::read_to_string(&path).with_context(|| format!("Missing {file}"))?;
+        ensure!(
+            value.trim().parse::<u64>().is_ok_and(|v| v <= maximum),
+            "Required {file} limit is absent or too high"
+        );
+    }
+    Ok(())
+}
+
+// The unprivileged runtime cannot modify the root cgroup. Verify the unit's
+// limits before letting runsc use the already constrained process tree.
+pub fn launch_gvisor(p: &Profile, runsc: &Path, args: &[std::ffi::OsString]) -> Result<()> {
+    ensure!(
+        matches!(
+            runsc.to_str(),
+            Some("/usr/bin/runsc" | "/usr/local/bin/runsc")
+        ),
+        "Unknown runsc installation"
+    );
+    let membership = fs::read_to_string("/proc/self/cgroup")?;
+    let relative = membership
+        .lines()
+        .find_map(|s| s.strip_prefix("0::/"))
+        .context("Missing cgroup v2 membership")?;
+    ensure!(
+        !relative.is_empty()
+            && Path::new(relative)
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Invalid cgroup path"
+    );
+    verify_limits(&Path::new("/sys/fs/cgroup").join(relative), p)?;
+    Err(Command::new(runsc)
+        .arg("--ignore-cgroups")
+        .args(args)
+        .exec()
+        .into())
 }
 
 pub fn run(args: Run) -> Result<()> {
@@ -309,11 +422,25 @@ pub fn run(args: Run) -> Result<()> {
         );
     }
     let bundle = tempfile::tempdir()?;
-    let mut command = match p.backend {
-        Backend::Native => native(&p, dir.as_deref(), &args.command)?,
-        Backend::Gvisor => gvisor(&p, dir.as_deref(), &args.command, bundle.path())?,
+    let backend = if args.vm.is_some() {
+        &Backend::Gvisor
+    } else {
+        &p.backend
     };
+    let mut command = match backend {
+        Backend::Native => native(&p, dir.as_deref(), &args.command)?,
+        Backend::Gvisor => {
+            let (runsc,_) = runtime("runsc").context("gVisor requires a working runsc under /usr/local/bin or /usr/bin. Native fallback is disabled")?;
+            gvisor(&p, dir.as_deref(), &args.command, bundle.path(), &runsc)?
+        }
+    };
+    let systrap = command.get_args().any(|arg| arg == "--platform=systrap");
     let status = command.status().context("Cannot launch the sandbox")?;
+    if !status.success() && systrap {
+        eprintln!(
+            "gVisor systrap needs ptrace during startup. Enforced attach restrictions can block it. Check tungral doctor and KVM access. No native retry."
+        );
+    }
     ensure!(
         status.success(),
         "Sandbox or child process failed ({status})"
@@ -338,7 +465,14 @@ mod tests {
     fn runsc_smoke() {
         let dir = tempfile::tempdir().unwrap();
         let p = selected(Some("developer")).unwrap();
-        let c = gvisor(&p, None, &["/usr/bin/echo".into(), "ok".into()], dir.path()).unwrap();
+        let c = gvisor(
+            &p,
+            None,
+            &["/usr/bin/echo".into(), "ok".into()],
+            dir.path(),
+            Path::new("/usr/bin/runsc"),
+        )
+        .unwrap();
         let runsc = std::env::var("RUNSC").unwrap_or_else(|_| "/usr/local/bin/runsc".into());
         let out = Command::new(runsc)
             .args(c.get_args().skip_while(|a| *a != "--root"))
@@ -353,13 +487,42 @@ mod tests {
     }
 
     #[test]
+    fn refuses_missing_or_weak_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = selected(Some("tinfoil-max")).unwrap();
+        assert!(verify_limits(dir.path(), &p).is_err());
+        for (f, v) in [
+            ("memory.max", "67108864"),
+            ("pids.max", "64"),
+            ("memory.swap.max", "0"),
+        ] {
+            fs::write(dir.path().join(f), v).unwrap();
+        }
+        verify_limits(dir.path(), &p).unwrap();
+        fs::write(dir.path().join("memory.max"), "max").unwrap();
+        assert!(verify_limits(dir.path(), &p).is_err());
+    }
+    #[test]
+    fn platform_selection() {
+        assert_eq!(platform(true), "--platform=kvm");
+        assert_eq!(platform(false), "--platform=systrap");
+    }
+    #[test]
     fn isolated_bundle() {
         let dir = tempfile::tempdir().unwrap();
         let p = selected(Some("tinfoil-max")).unwrap();
-        let c = gvisor(&p, None, &["/bin/true".into()], dir.path()).unwrap();
+        let c = gvisor(
+            &p,
+            None,
+            &["/bin/true".into()],
+            dir.path(),
+            Path::new("/usr/bin/runsc"),
+        )
+        .unwrap();
         assert!(c.get_args().any(|a| a == "--network=none"));
         let spec: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.path().join("config.json")).unwrap()).unwrap();
+        assert_eq!(spec["linux"]["maskedPaths"][0], "/proc/sys/kernel");
         assert_eq!(spec["root"]["readonly"], true);
         assert_eq!(spec["process"]["noNewPrivileges"], true);
     }

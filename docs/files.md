@@ -42,7 +42,7 @@ Deployment templates. Review each policy before activation.
 | [`configs/security/limits.d/60-tungral.conf`](../configs/security/limits.d/60-tungral.conf) | Optional session core file limits |
 | [`configs/sudoers.d/99-tungral`](../configs/sudoers.d/99-tungral) | Authenticated profile selection |
 | [`configs/sysctl/99-tungral.conf`](../configs/sysctl/99-tungral.conf) | Kernel runtime baseline |
-| [`configs/systemd/user@.service.d/60-tungral.conf`](../configs/systemd/user@.service.d/60-tungral.conf) | Optional session core file limits |
+| [`configs/systemd/user@.service.d/60-tungral.conf`](../configs/systemd/user@.service.d/60-tungral.conf) | User manager hardening drop-in |
 | [`configs/sysusers/tungral.conf`](../configs/sysusers/tungral.conf) | Service account |
 | [`configs/usbguard/rules.conf`](../configs/usbguard/rules.conf) | USBGuard final block rule |
 | [`configs/wids.json`](../configs/wids.json) | Synthetic wireless baseline |
@@ -56,17 +56,23 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-amnesia/Cargo.toml`](../crates/tungral-amnesia/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-amnesia/src/lib.rs`](../crates/tungral-amnesia/src/lib.rs) | Session protection library |
 | [`crates/tungral-amnesia/src/panic.rs`](../crates/tungral-amnesia/src/panic.rs) | Session lock and acknowledged Grid cancellation |
+| [`crates/tungral-amnesia/src/scrub.rs`](../crates/tungral-amnesia/src/scrub.rs) | Bounded anonymous memory scrub |
 | [`crates/tungral-attest/Cargo.toml`](../crates/tungral-attest/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-attest/src/lib.rs`](../crates/tungral-attest/src/lib.rs) | Attestation library |
 | [`crates/tungral-attest/src/tpm.rs`](../crates/tungral-attest/src/tpm.rs) | Hardware quote and isolated simulator verification |
 | [`crates/tungral-cli/Cargo.toml`](../crates/tungral-cli/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-cli/src/audit.rs`](../crates/tungral-cli/src/audit.rs) | Evidence and selected CIS and STIG mappings |
 | [`crates/tungral-cli/src/banner.txt`](../crates/tungral-cli/src/banner.txt) | Terminal wordmark |
+| [`crates/tungral-cli/src/diagnostics.rs`](../crates/tungral-cli/src/diagnostics.rs) | Boot and runtime evidence for doctor |
+| [`crates/tungral-cli/src/emergency.rs`](../crates/tungral-cli/src/emergency.rs) | Acknowledged Grid cancellation and shutdown request |
 | [`crates/tungral-cli/src/main.rs`](../crates/tungral-cli/src/main.rs) | Command parser and execution |
 | [`crates/tungral-grid/Cargo.toml`](../crates/tungral-grid/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-grid/src/decoy.rs`](../crates/tungral-grid/src/decoy.rs) | Time-limited synthetic workload and telemetry |
 | [`crates/tungral-grid/src/lib.rs`](../crates/tungral-grid/src/lib.rs) | Locked entry buffers and GPG input |
 | [`crates/tungral-kernel/Cargo.toml`](../crates/tungral-kernel/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-kernel/src/apparmor.rs`](../crates/tungral-kernel/src/apparmor.rs) | AppArmor profile inventory and reload checks |
 | [`crates/tungral-kernel/src/deployment.rs`](../crates/tungral-kernel/src/deployment.rs) | Runtime changes, audit journal and recovery |
+| [`crates/tungral-kernel/src/deployment/managed.rs`](../crates/tungral-kernel/src/deployment/managed.rs) | Audited session and storage changes |
 | [`crates/tungral-kernel/src/lib.rs`](../crates/tungral-kernel/src/lib.rs) | Profiles, boot audit and score |
 | [`crates/tungral-net/Cargo.toml`](../crates/tungral-net/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-net/src/bin/tungral-wids.rs`](../crates/tungral-net/src/bin/tungral-wids.rs) | Frame reader and aggregate status |
@@ -97,14 +103,14 @@ Operations, limitations and verification procedures.
 
 ## ebpf
 
-An optional BPF LSM service with monitoring and enforcement modes.
+The BPF LSM service defaults to enforcement with an explicit monitoring override.
 
 | File | Purpose |
 | --- | --- |
 | [`ebpf/Makefile`](../ebpf/Makefile) | BPF and loader build |
 | [`ebpf/monitor.c`](../ebpf/monitor.c) | BTF checks, LSM attachment and counter publication |
 | [`ebpf/policy.h`](../ebpf/policy.h) | Shared policy modes and counter indices |
-| [`ebpf/tungral_lsm.bpf.c`](../ebpf/tungral_lsm.bpf.c) | Six hooks and two optional restrictions |
+| [`ebpf/tungral_lsm.bpf.c`](../ebpf/tungral_lsm.bpf.c) | Six hooks and two enforced restrictions |
 
 ## profiles
 
@@ -112,6 +118,7 @@ Policies embedded at compile time.
 
 | File | Purpose |
 | --- | --- |
+| [`profiles/amnesia.toml`](../profiles/amnesia.toml) | Offline workload profile for volatile sessions |
 | [`profiles/balanced.toml`](../profiles/balanced.toml) | Default native sandbox |
 | [`profiles/developer.toml`](../profiles/developer.toml) | Larger gVisor sandbox |
 | [`profiles/tinfoil-max.toml`](../profiles/tinfoil-max.toml) | Smaller gVisor sandbox and stricter alert thresholds |
@@ -122,16 +129,21 @@ Local build, deployment and maintenance utilities.
 
 | File | Purpose |
 | --- | --- |
-| [`scripts/audit.sh`](../scripts/audit.sh) | JSON audit wrapper |
+| [`scripts/audit.sh`](../scripts/audit.sh) | JSON and Markdown audit wrapper |
 | [`scripts/backtrack.py`](../scripts/backtrack.py) | Single-rule change and undo |
 | [`scripts/build-uki.sh`](../scripts/build-uki.sh) | Signed UKI builder |
 | [`scripts/build-verity.sh`](../scripts/build-verity.sh) | Root hash and verity tree |
 | [`scripts/install.sh`](../scripts/install.sh) | Staged or local installation |
 | [`scripts/integrity.sh`](../scripts/integrity.sh) | Signed inventory verification |
+| [`scripts/ram-wipe.sh`](../scripts/ram-wipe.sh) | Bounded shutdown scrub |
 | [`scripts/recovery-login.sh`](../scripts/recovery-login.sh) | Local recovery authentication |
 | [`scripts/recovery-session.sh`](../scripts/recovery-session.sh) | Authenticated recovery prompt |
 | [`scripts/release.sh`](../scripts/release.sh) | Release archive, inventories and signatures |
+| [`scripts/sbom.py`](../scripts/sbom.py) | Locked graph to CycloneDX conversion |
+| [`scripts/sbom.sh`](../scripts/sbom.sh) | Workspace inventory and plugin detection |
+| [`scripts/tungral-amnesia-generator.sh`](../scripts/tungral-amnesia-generator.sh) | Boot-time tmpfs units |
 | [`scripts/tungral-isolated.sh`](../scripts/tungral-isolated.sh) | Managed offline launcher |
+| [`scripts/tungral-wrap.sh`](../scripts/tungral-wrap.sh) | Browser and agent wrappers |
 | [`scripts/wids.sh`](../scripts/wids.sh) | Passive capture and decoding pipeline |
 
 ## systemd
@@ -145,6 +157,7 @@ System services and timers, plus a separate user service.
 | [`systemd/tungral-integrity.service`](../systemd/tungral-integrity.service) | File verification |
 | [`systemd/tungral-integrity.timer`](../systemd/tungral-integrity.timer) | File verification schedule |
 | [`systemd/tungral-lsm.service`](../systemd/tungral-lsm.service) | BPF LSM mode and loader |
+| [`systemd/tungral-memory-wipe.service`](../systemd/tungral-memory-wipe.service) | Arm a shutdown scrub |
 | [`systemd/tungral-panic.service`](../systemd/tungral-panic.service) | System session lock only |
 | [`systemd/tungral-recovery.service`](../systemd/tungral-recovery.service) | Recovery console |
 | [`systemd/tungral-recovery.target`](../systemd/tungral-recovery.target) | Signed recovery boot target |
@@ -164,6 +177,7 @@ Fuzz targets and local integration checks.
 | [`tests/fuzz/Cargo.toml`](../tests/fuzz/Cargo.toml) | Workspace or package manifest |
 | [`tests/fuzz/fuzz_targets/observations.rs`](../tests/fuzz/fuzz_targets/observations.rs) | Frame and modem parser fuzzing |
 | [`tests/fuzz/fuzz_targets/policy.rs`](../tests/fuzz/fuzz_targets/policy.rs) | Profile and seccomp fuzzing |
+| [`tests/hardware/README.md`](../tests/hardware/README.md) | Physical validation checklist |
 | [`tests/integration/backtrack.py`](../tests/integration/backtrack.py) | Mock firewall rollback test |
 | [`tests/integration/boot.sh`](../tests/integration/boot.sh) | Signed image and verity checks |
 | [`tests/integration/cli.py`](../tests/integration/cli.py) | Read-only CLI and banner tests |
@@ -171,10 +185,13 @@ Fuzz targets and local integration checks.
 | [`tests/integration/dbus-restart.sh`](../tests/integration/dbus-restart.sh) | Reconnection after a private bus restart |
 | [`tests/integration/firewall.sh`](../tests/integration/firewall.sh) | Private network namespace test |
 | [`tests/integration/grid.py`](../tests/integration/grid.py) | Terminal entry and cancellation |
+| [`tests/integration/guest-probe.c`](../tests/integration/guest-probe.c) | Guest kernel and TPM visibility probe |
+| [`tests/integration/guest.sh`](../tests/integration/guest.sh) | Disposable guest checks |
 | [`tests/integration/isolation.c`](../tests/integration/isolation.c) | Landlock and seccomp probe |
 | [`tests/integration/lsm.c`](../tests/integration/lsm.c) | Guest checks for BPF and ptrace decisions |
 | [`tests/integration/packaging.py`](../tests/integration/packaging.py) | Staged install, AppArmor and recovery checks |
 | [`tests/integration/panel.py`](../tests/integration/panel.py) | Headless GTK4 checks |
+| [`tests/integration/release.py`](../tests/integration/release.py) | Dry run inventory and signing checks |
 | [`tests/integration/swtpm.sh`](../tests/integration/swtpm.sh) | Disposable simulated TPM and negative tests |
 
 ## ui

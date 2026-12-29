@@ -39,9 +39,19 @@ Stunttux can save Status on a staging system before deployment, compare results 
 
 - A project appears in full at `/work`, read-only. Choose a copy free of secrets. Programs can read `/usr` and use inherited standard streams. Keep those streams away from sensitive descriptors.
 - Bubblewrap creates user, mount, PID, IPC, UTS and network namespaces. The private `/tmp` is writable. Landlock ABI 6 restricts filesystem access, TCP ports, signals and abstract Unix sockets. Seccomp denies UDP and Unix socket creation, process creation, mount, ptrace, bpf, userfaultfd, io_uring and namespace changes. Browsers and multithreaded programs may fail.
-- gVisor uses a separate OCI bundle, read-only root, private tmpfs, UID 65534 and disabled networking. A runtime or cgroup failure aborts launch. Neither backend silently falls back.
+- gVisor uses a separate OCI bundle, read-only root, private tmpfs, UID 65534 and disabled networking. A read-only tmpfs obscures the virtual kernel settings. The rootless helper checks the enclosing systemd cgroup v2 limits for memory, tasks and swap before starting runsc with internal cgroup changes disabled. Missing or loose limits stop the launch.
 - Both launch paths request memory, swap and task limits from systemd. These limits apply only to the launched unit. Kernel controls explicitly applied through `--sysctl` affect the system.
-- BPF LSM counts six hooks and preserves earlier denials. The loader checks argument counts against kernel BTF and freezes the policy map before attachment. Two hooks can issue additional denials in [enforce mode](hardening-guide.md#bpf-lsm-policy). A separate service verifies files against a signed inventory. WIDS observations expire after 30 seconds, LSM after 15 seconds and the last TPM result after 65 minutes.
+- BPF LSM counts six hooks and preserves earlier denials. After checking kernel BTF the loader freezes the policy map. [Enforcement is the default](hardening-guide.md#bpf-lsm-policy). Nonzero real UIDs cannot load BPF programs or pass attach-mode ptrace checks. This includes some diagnostic tools. A separate service verifies files against a signed inventory. WIDS observations expire after 30 seconds, LSM after 15 seconds and the last TPM result after 65 minutes.
+
+## Workloads and microVMs
+
+Qubes OS separates security domains with virtual machines. A separate guest kernel can contain failures that would compromise other applications on a shared kernel. Tungral isolates selected commands. The gVisor sentry supplies a userspace kernel with either KVM or systrap execution. Neither option builds an independent Linux guest or isolates the compositor, input devices and every desktop service. Firecracker and KVM availability are diagnostic fields. A Firecracker execution backend is outside this version.
+
+A managed launch fails on missing runsc, missing limits or a runtime error. Systrap's bootstrap attach conflicts with system-wide ptrace enforcement for ordinary users. KVM is selected when the launcher can open its device. No policy is changed to start a workload.
+
+## Session and storage lifecycle
+
+A global user manager drop-in sets core and privilege limits for new managers and descendants. Only selected services receive private temporary directories and read-only home access. A separate boot generator reads root-managed amnesia configuration and requests volatile mounts and a shutdown unit. Recovery boot skips generation. The shutdown unit scrubs a bounded allocation on stop. Neither profile selection nor storage changes restart live sessions.
 
 ## Privileged state and recovery
 

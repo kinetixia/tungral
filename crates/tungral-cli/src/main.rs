@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
+mod audit;
+mod diagnostics;
+mod emergency;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use std::{
@@ -23,6 +26,27 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Show or reload the installed AppArmor profiles.
+    Apparmor {
+        #[arg(value_parser=["status","reload"])]
+        action: String,
+    },
+    /// Preview or manage the user manager policy. Changes take effect on a fresh login.
+    SessionHarden {
+        #[arg(long)]
+        commit: bool,
+        #[arg(long, conflicts_with = "commit")]
+        rollback: bool,
+    },
+    /// Configure volatile storage for the next boot. Existing files are hidden, never erased.
+    Amnesia {
+        #[arg(value_parser=["on","off","status"])]
+        action: String,
+        #[arg(long)]
+        home_tmpfs: bool,
+    },
+    #[command(hide = true)]
+    RamWipe { kib: usize },
     /// Print the Tungral wordmark.
     Banner,
     /// Inspect local controls and the latest measurements.
@@ -31,10 +55,9 @@ enum Action {
         json: bool,
     },
     /// Print JSON. Fail on incomplete compliance with --strict.
-    Audit {
-        #[arg(long)]
-        strict: bool,
-    },
+    Audit(audit::Audit),
+    /// Inspect live boot, TPM, LSM, runtime and session evidence without changing policy.
+    Doctor(diagnostics::Doctor),
     /// Preview or select the default profile. Kernel settings are opt-in.
     Apply {
         #[arg(long)]
@@ -96,6 +119,9 @@ enum Action {
     Sandbox(Sandbox),
     /// Request a session lock and Grid cancellation. Print a JSON report.
     Panic {
+        /// Lock, confirm Grid cancellation, attempt a TPM quote, arm a bounded scrub and REBOOT.
+        #[arg(long, conflicts_with_all=["lock_only","wipe"])]
+        full_wipe: bool,
         /// Wait up to five seconds in total for Grid wipe confirmations.
         #[arg(long, conflicts_with = "lock_only")]
         wipe: bool,
@@ -121,6 +147,8 @@ enum Action {
 
 #[derive(Subcommand)]
 enum Sandbox {
+    /// Detect available runtimes, versions and KVM access.
+    Runtimes,
     /// Require the selected backend and resource limits.
     Run(tungral_sandbox::Run),
 }
@@ -153,6 +181,39 @@ fn recover(op: Operation<'_>, reason: &str) -> Result<()> {
 fn main() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
     match Cli::parse().action {
+        Action::Apparmor { action } => println!(
+            "{}",
+            serde_json::to_string_pretty(&kernel::apparmor::status(action == "reload")?)?
+        ),
+        Action::SessionHarden { commit, rollback } => {
+            if commit || rollback {
+                deployment::managed::session(!rollback)?;
+                println!(
+                    "Manager policy updated. Sign out of all sessions and start a fresh user manager."
+                );
+            } else {
+                println!(
+                    "Preview {}. Use --commit to install or --rollback to remove.",
+                    deployment::managed::SESSION
+                );
+                print!(
+                    "{}",
+                    include_str!("../../../configs/systemd/user@.service.d/60-tungral.conf")
+                );
+            }
+        }
+        Action::Amnesia { action, home_tmpfs } => {
+            ensure!(
+                !home_tmpfs || action == "on",
+                "--home-tmpfs requires amnesia on"
+            );
+            if action != "status" {
+                deployment::managed::amnesia(action == "on", home_tmpfs)?;
+                eprintln!("Storage policy saved for the next boot. Save work before rebooting.");
+            }
+            println!("{}", deployment::managed::storage_status()?);
+        }
+        Action::RamWipe { kib } => tungral_amnesia::scrub::scrub(kib)?,
         Action::Banner => {
             let banner = include_str!("banner.txt");
             if io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
@@ -180,11 +241,8 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Action::Audit { strict } => {
-            let r = net::status()?;
-            println!("{}", serde_json::to_string_pretty(&r)?);
-            ensure!(!strict || r["score"] == 100, "Incomplete audit compliance");
-        }
+        Action::Audit(opts) => audit::audit(opts)?,
+        Action::Doctor(opts) => diagnostics::doctor(opts)?,
         Action::Apply {
             profile,
             commit,
@@ -241,8 +299,14 @@ fn main() -> Result<()> {
         Action::BluetoothWatch { allow } => {
             net::bluetooth::watch(&std::fs::read_to_string(allow)?)?
         }
+        Action::Sandbox(Sandbox::Runtimes) => println!("{}", tungral_sandbox::runtimes()),
         Action::Sandbox(Sandbox::Run(args)) => tungral_sandbox::run(args)?,
-        Action::Panic { lock_only, wipe } => {
+        Action::Panic {
+            full_wipe: true, ..
+        } => emergency::full_wipe()?,
+        Action::Panic {
+            lock_only, wipe, ..
+        } => {
             use tungral_amnesia::panic::{Mode, run};
             run(if lock_only {
                 Mode::LockOnly
@@ -295,6 +359,13 @@ mod tests {
         for command in [
             "panic",
             "panic --wipe",
+            "panic --full-wipe",
+            "apparmor reload",
+            "sandbox run --vm auto -- /usr/bin/true",
+            "sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/true",
+            "session-harden --commit",
+            "session-harden --rollback",
+            "amnesia on --home-tmpfs",
             "panic --lock-only",
             "bypass --reason repair",
             "recovery --reason repair",
@@ -307,6 +378,8 @@ mod tests {
             "attest",
             "attest --trust /test --swtpm /tmp/test.sock",
             "audit --strict",
+            "audit --cis --stig --markdown",
+            "doctor",
         ] {
             Cli::try_parse_from(std::iter::once("tungral").chain(command.split_whitespace()))
                 .unwrap();
@@ -317,6 +390,7 @@ mod tests {
         Cli::try_parse_from(["tungral", "panic", "--wipe"]).unwrap();
         for args in [
             vec!["panic", "--wipe", "--lock-only"],
+            vec!["panic", "--full-wipe", "--wipe"],
             vec!["apply", "--profile", "balanced", "--sysctl-irreversible"],
             vec!["bypass"],
             vec!["recovery"],

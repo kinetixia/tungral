@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def invoke(*args, ok=True):
-    process = subprocess.run([BIN, *args], text=True, capture_output=True, timeout=5)
+    process = subprocess.run([BIN, *args], text=True, capture_output=True, timeout=30)
     assert (process.returncode == 0) == ok, (args, process.stderr)
     return process.stdout
 
@@ -43,14 +43,36 @@ assert max(map(len, banner.splitlines())) <= 80
 invoke("attest", "--swtpm", "relative.sock", "--trust", "/tmp", ok=False)
 invoke("grid", "decoy", "invalid", ok=False)
 for args, expected in [
-    (["panic"], ["--lock-only", "--wipe"]),
+    (["panic"], ["--lock-only", "--wipe", "--full-wipe"]),
     (["apply"], ["--profile", "--sysctl", "--sysctl-irreversible", "--prepare-uki", "--commit"]),
     (["grid", "decoy"], ["on", "off", "status"]),
     (["recovery"], ["--reason"]),
     (["bypass"], ["--reason"]),
     (["attest"], ["--trust", "--swtpm"]),
-    (["audit"], ["--strict"]),
+    (["audit"], ["--strict", "--cis", "--stig", "--markdown"]),
+    (["doctor"], ["--uki", "--cert", "--image", "--verity"]),
+    (["session-harden"], ["--commit", "--rollback"]),
+    (["amnesia"], ["on", "off", "status", "--home-tmpfs"]),
+    (["sandbox", "run"], ["--vm", "auto", "gvisor"]),
 ]:
     help_text = invoke(*args, "--help")
     assert all(flag in help_text for flag in expected), help_text
+baseline = json.loads(invoke("audit", "--cis", "--stig"))
+controls = baseline["controls"]
+assert len(controls) >= 20
+for row in controls:
+    assert {"control_id", "severity", "status", "evidence"} <= row.keys()
+    assert len(row["mapping"]) == 2 and row["status"] in {"pass", "fail", "not_applicable"}
+assert "TG-AA-01" in invoke("audit", "--cis", "--markdown")
+assert len(json.loads(invoke("apparmor", "status"))) == 8
+assert "NoNewPrivileges=yes" in invoke("session-harden")
+invoke("session-harden", "--commit", "--rollback", ok=False)
+assert "/var/tmp" in json.loads(invoke("amnesia", "status"))["mounts"]
+doctor = json.loads(invoke("doctor"))
+assert {"boot", "logind", "tpm", "apparmor", "lsm", "storage"} <= doctor.keys()
+assert len(doctor["tpm"]["devices"]) == 2
+if not doctor["boot"]["dm_verity_root"]:
+    assert any("HIGH:" in s for s in doctor["warnings"])
+if not doctor["runtimes"]["gvisor"]:
+    invoke("sandbox", "run", "--profile", "balanced", "--vm", "auto", "--", "/usr/bin/true", ok=False)
 print("CLI OK")

@@ -14,7 +14,7 @@ DESTDIR="$stage" scripts/install.sh
 find "$stage" -type f
 ```
 
-Review the stage first. The installer replaces program files and installs unit definitions, the D-Bus policy and the sysusers entry. It preserves local settings under `/etc/tungral`. Without a built BPF monitor the installer skips its service.
+**Secure defaults change the running host.** Review the stage first. On a live installation the installer writes unit definitions, the D-Bus policy, sysusers entry and active AppArmor files. It preserves local settings under `/etc/tungral`. Inspect [AppArmor risks](#apparmor-profiles) and [BPF LSM requirements](#bpf-lsm-policy) before proceeding. Save any existing policies. Use `sudo scripts/install.sh --no-system-profiles` to omit the five distribution services on a fresh machine. A staging root never reloads the host.
 
 ```sh
 sudo scripts/install.sh
@@ -44,7 +44,7 @@ The CLI atomically saves the default name in `/etc/tungral/active`. Changing the
 
 ## Session controls
 
-Systemd slices group processes and account for resources. Systemd applies execution restrictions to services. The installer places the optional panel and workload units in the user manager's search path. Both use `tungral.slice` with no new privileges, a private temporary directory, read-only home, strict system protection, SUID/SGID restrictions, a locked personality and zero core limits. The worker and selected system services also prohibit writable executable memory. The GTK panel leaves this setting off for graphics compatibility.
+Systemd slices account for resources. The optional panel and experimental workload run in `tungral.slice` with private temporary directories, home read-only, strict system protection, SUID/SGID restrictions, no new privileges and zero core limits. Their syscall filter denies `personality` without installing a second LockPersonality filter in an already restricted user manager. Selected services including the worker also prohibit writable executable memory.
 
 ```sh
 systemctl --user daemon-reload
@@ -55,11 +55,13 @@ systemctl --user show tungral-panel.service -p Slice -p LimitCORE -p NoNewPrivil
 
 Run the panel in an existing graphical session with its display and D-Bus environment imported into the user manager. The unit redirects its font cache to the private runtime directory under `%t/tungral-panel` while keeping the home directory read-only. User-manager filesystem protections need support for unprivileged user namespaces. Check the journal on failure. Direct desktop launches do not inherit an optional service's mount restrictions. Do not copy these settings wholesale onto the desktop or its user manager.
 
-For wider core limits, review the optional `configs/systemd/user@.service.d/60-tungral.conf` and `configs/security/limits.d/60-tungral.conf` templates. The first belongs under `/etc/systemd/system/user@.service.d/`, the second under `/etc/security/limits.d/` on systems with pam_limits. Apply after testing, reload systemd and start a fresh login and user manager. Check `ulimit -c` in the new session. Remove these drop-ins and start a new session to revert. Core limits alone cannot prevent a kernel-configured piped core collector from receiving data. Review the system collector separately. Grid also excludes its locked mapping from dumps.
+Preview `tungral session-harden`. From a separate administrator console run `sudo tungral session-harden --commit`. It installs `/etc/systemd/system/user@.service.d/60-tungral.conf` with `LimitCORE=0`, `NoNewPrivileges=yes`, `RestrictSUIDSGID=yes` and `LockPersonality=yes`. It serializes changes through `/var/lib/tungral/audit.jsonl` and restores the previous file on daemon reload failure. A conflicting local file stops the operation.
+
+Start a fresh user manager after all sessions end. Check `systemctl show user@1000.service -p NoNewPrivileges -p LimitCORE` with the appropriate UID and inspect the manager's `/proc/PID/status` and `limits`. Lingering may keep the old manager alive. These settings apply to descendants, including applications started by that manager. Setuid programs, sudo, file capabilities and some child service sandboxes may fail. Unrelated login scopes can retain different limits. Keep an independent privileged console. To undo, run `sudo tungral session-harden --rollback` and start a fresh manager. Review `configs/security/limits.d/60-tungral.conf` separately for PAM sessions. Check the system core collector, since a piped collector can still receive core data.
 
 ### AppArmor profiles
 
-All eight files in `configs/apparmor/tungral-profiles/` use default deny. The installer copies them to `/usr/local/share/tungral/configs/apparmor/tungral-profiles/`. Loading a profile affects new executions of its attached path. Existing processes retain their current labels.
+All eight profiles use default deny. The live installer puts selected files in `/etc/apparmor.d/tungral.NAME` and runs `apparmor_parser -r -T` if available. A missing parser leaves installed files inactive until loaded. Loading can fail partway through. Review `sudo tungral apparmor status`, use `sudo tungral apparmor reload` to replace and verify the installed set, and restart affected services to attach new labels. A loaded label alone cannot prove process confinement. Reference copies under `/usr/local/share/tungral/configs` are inactive.
 
 - `tungrald` reads the active profile, kernel measurements, radio state and runtime reports. The Debian base abstraction supplies the dynamic loader, cache and library rules. The daemon uses Unix sockets for D-Bus. Radio and interface status come from sysfs. It does not open a netlink socket.
 - `tungral-wids` reads the active profile and WIDS configuration, consumes the incoming stream and writes temporary files and `status.json` in its runtime directory. The capture pipeline runs dumpcap and TShark separately. This profile covers the reader only.
@@ -79,13 +81,15 @@ busctl call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 io.github
 sudo journalctl -k -g 'apparmor="DENIED"'
 ```
 
-Check the actual status values as well as the process label. For persistent loading, install only reviewed profiles under `/etc/apparmor.d/`. To roll back a new profile, remove its persistent copy, run `sudo apparmor_parser -R "$profile"` against the source file and restart the corresponding service. Restore any previous distribution profile.
+For rollback from a local recovery console, use the actual installed filename. For example, run `sudo apparmor_parser -R /etc/apparmor.d/tungral.NetworkManager` and move that file outside `/etc/apparmor.d` to prevent reloading at boot. Restore the distribution profile if applicable, restart the affected service and inspect its label. Repeat only for affected profiles. Reinstalling with `--no-system-profiles` leaves any existing active files in place. If login fails use the [recovery procedure](#refusals-and-recovery) or trusted rescue media with administrative filesystem access.
 
-**NetworkManager, Xorg, bluetoothd, PipeWire and Weston are staging templates.** Their explicit allowlists assume specific Debian paths and devices. Test network renewal, DNS updates, pairing, audio, graphics, login and suspend on the target hardware with an independent recovery console available. Additional plugins, helpers, display managers, network sysctl changes and device paths may require narrowly scoped rules. Avoid automatic activation across an existing desktop.
+**NetworkManager, Xorg, bluetoothd, PipeWire and Weston are included by default.** Their allowlists assume Debian paths and devices. Test network renewal, DNS updates, pairing, audio, graphics, login and suspend on the target hardware with an independent recovery console available. Additional plugins, display managers, network sysctl changes and devices may need narrow local rules. Resolve conflicting distribution policies before deployment.
 
 ### Managed application launches
 
-For `tinfoil-max` workstations, route managed browser and automation agent launchers through `/usr/local/bin/tungral-isolated /usr/bin/program [arguments...]`. Replace the managed menu, protocol and service entries, including background auto-starts. The wrapper always selects `tinfoil-max` and passes arguments after the option delimiter. A failed runtime launch returns an error. Do not configure an unconfined retry.
+For `tinfoil-max`, route managed menu entries, protocol handlers and autostarts through `tungral-wrap-browser firefox-esr`, `tungral-wrap-browser chromium` or `tungral-wrap-agent ollama`. These scripts select absolute executables and pass arguments through `tungral-isolated` using `--vm auto`. Use `tungral-isolated --profile balanced /usr/bin/echo test` for the explicit native option on a balanced system. Do not configure an unconfined retry.
+
+`tungral sandbox runtimes` probes known install directories, versions and caller access to KVM. Both `tungral sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/id` and `--vm auto` require runsc. The helper validates the enclosing cgroup limits before launch. The KVM platform needs a usable device and kernel support. Without access, systrap requires a bootstrap ptrace attach, which default LSM enforcement or restrictive Yama settings can block. Use a compatible KVM host. Test systrap only in a separate diagnostic guest with an explicit monitoring override. A failure never disables policy. Firecracker detection does not start a microVM.
 
 The existing gVisor profile has no external network, desktop socket or persistent browser state. Use compatible headless or offline programs. An interactive browser that needs a display or network may fail. Direct invocations outside managed launchers remain possible. Enforcing this requirement across all accounts requires separate administrator-controlled execution policy.
 
@@ -149,9 +153,21 @@ The builder embeds `tungral.recovery=1 systemd.unit=tungral-recovery.target` alo
 
 Run `tungral panic` as the user who opened Grid. It starts the logind request for all sessions in parallel with cancellation requests to active prompts under that UID's private runtime directory. The default mode reports dispatch without waiting for replies. `tungral panic --wipe` waits up to five seconds in total for confirmations. Each responding prompt zeroizes its buffers before acknowledging cancellation. No other user can send a valid request.
 
-Read the JSON on stdout even on a nonzero exit. The `requested` array lists contacted processes. Only `--wipe` waits for `confirmed` process IDs. A refused or vanished socket whose PID is absent from a working `/proc` appears under `stale`. Other connection failures and missing or invalid required replies appear under `unconfirmed`. Any such failure, unsafe directory or rejected lock makes `ok` false and the exit code nonzero. A successful logind request still depends on desktop support. Test each desktop. Ctrl+Alt+Shift+P uses `--wipe` in the panel. Assign the command in desktop settings for a global shortcut.
+Read the JSON on stdout even on a nonzero exit. The `requested` array lists contacted processes. Both `--wipe` and `--full-wipe` wait for `confirmed` process IDs. A refused or vanished socket whose PID is absent from a working `/proc` appears under `stale`. Other connection failures and missing or invalid required replies appear under `unconfirmed`. Any such failure, unsafe directory or rejected lock makes `ok` false and the exit code nonzero. A successful logind request still depends on desktop support. Test each desktop. Ctrl+Alt+Shift+P uses `--wipe` in the panel. Assign the command in desktop settings for a global shortcut.
 
-`--lock-only` and the system-level `tungral-panic.service` request only the session lock. A system service cannot acknowledge an individual user's buffers. Grid cannot retrieve data already passed to GPG or clear other processes, hibernation images, hardware keys or all RAM. The kernel flags `init_on_alloc=1` and `init_on_free=1` concern allocation and release. They provide no full-memory erasure guarantee on shutdown. Panic never reboots the machine.
+`--lock-only` and the system service request only the session lock. A system service cannot acknowledge an individual user's buffers. Grid cannot retrieve data already passed to GPG or clear other processes, hibernation images or hardware keys.
+
+## Volatile storage and shutdown
+
+Use a test installation with a verified backup. Review fstab and existing mount units for conflicts. The generator needs a kernel supporting tmpfs `noswap`. Select `sudo tungral apply --profile amnesia --commit` for the gVisor workload defaults. Separately run `sudo tungral amnesia on` and reboot to enable storage policy. On first activation use `sudo tungral amnesia on --home-tmpfs` from the intended regular local account if an empty temporary home is required. Existing data stays on disk under the mount. Keys, settings and authentication files in that home will be hidden. Do not enable this on the only recovery account.
+
+The boot generator requests `nosuid,nodev,noswap` tmpfs mounts at `/tmp` (25% cap), `/var/tmp` (15%), `/run/user` (10%) and optionally one `/home/USER` (30%). Check `tungral amnesia status`, `findmnt`, and `systemctl is-active tungral-memory-wipe.service`. The configured flag describes intent. Verify every mount and its options before handling secrets. Distribution-specific per-user submounts may have different settings. Audit logs, other homes, journals, swap and hibernation can persist. Avoid hibernation and review swap independently.
+
+To undo, save needed work elsewhere, run `sudo tungral amnesia off` and reboot. Select `balanced` separately to reset isolation. The recovery command line `tungral.recovery=1` skips the generator. Check generated units after systemd reloads. Profile recovery alone leaves session and storage policy intact.
+
+**Emergency reboot can lose unsaved work.** Run `tungral panic --full-wipe` as the Grid user with appropriate systemd authorization. Running under another UID addresses different sockets. A failed lock request or missing Grid confirmation stops the sequence. A fresh hardware quote is attempted using installed trust. Quote failure or absence is reported and does not stop reboot. Protect stdout, which can contain attestation data. The command starts and checks the shutdown service before requesting a nonblocking reboot. A request alone cannot establish completion.
+
+On normal shutdown the armed service tries sdmem when installed, otherwise it overwrites and zeroizes an anonymous allocation. The address-space cap is half of MemFree up to 512 MiB. Low memory, a timeout or abrupt power loss can prevent cleanup. This cannot guarantee physical RAM erasure or cold boot resistance. No raw memory devices or kexec are used. The kernel flags `init_on_alloc=1` and `init_on_free=1` add allocator protection.
 
 ### Experimental workload
 
@@ -213,7 +229,7 @@ Local attestation runs after boot. Enforcing PCR policy at boot requires separat
 
 ## BPF LSM policy
 
-The optional `tungral-lsm.service` requires kernel BTF and an active BPF LSM. Start in the default `monitor` mode with `sudo systemctl start tungral-lsm`. The loader checks the hook argument counts, selects the matching BPF variant and freezes a read-only policy map before attachment. Unknown modes fail startup. Every hook preserves an earlier refusal. Only operations reaching these hooks contribute to the counters.
+The default `tungral-lsm.service` needs a built object and loader, kernel BTF and an active BPF LSM. Live installation requires both BPF build products and enables and restarts the unit on a running systemd host. Otherwise protection can be absent. Verify `systemctl status tungral-lsm` and the current mode in `tungral doctor`. The service and loader both default to `enforce`. The loader checks hook signatures and freezes a read-only policy map before attachment. It signals systemd readiness only after attaching all hooks and writing the first report. Unknown modes fail startup. Every hook preserves an earlier refusal. Only operations reaching these hooks contribute to the counters.
 
 | Hook | Monitor | Enforce |
 | --- | --- | --- |
@@ -223,15 +239,37 @@ The optional `tungral-lsm.service` requires kernel BTF and an active BPF LSM. St
 
 Enforcement is system-wide. It can disrupt debuggers, process inspection, crash handlers and non-root loaders that have capabilities. The attach check also covers other kernel operations using the same mode. Read-mode ptrace checks, other BPF commands and callers with real UID 0 receive no additional denial. This policy does not revoke existing programs or tracing sessions. Validate compatibility before enabling it.
 
-Use `sudo systemctl edit tungral-lsm.service` to add this drop-in.
+For deliberate diagnostic monitoring use `sudo systemctl edit tungral-lsm.service` and add this override.
 
 ```ini
 [Service]
-Environment=TUNGRAL_LSM_MODE=enforce
+Environment=TUNGRAL_LSM_MODE=monitor
 ```
 
-Restart the service with `sudo systemctl restart tungral-lsm.service` and inspect `/run/tungral-lsm/status.json` for `mode`, `denied_bpf_load` and `denied_ptrace_attach`. The loader publishes totals every five seconds. The daemon accepts reports up to 15 seconds old. Check service health as well. If the loader stops, its unpinned links detach immediately. To return to monitoring set the override to `monitor` and restart the unit. Each start resets the counters.
+Restart with `sudo systemctl restart tungral-lsm.service` and inspect `/run/tungral-lsm/status.json` for `mode`, `denied_bpf_load` and `denied_ptrace_attach`. The loader publishes totals every five seconds. The daemon accepts reports up to 15 seconds old. If the loader stops, its unpinned links detach immediately. Remove the monitoring override and restart to restore enforcement. Each start resets counters.
 
 ## File integrity
 
 For independent file checks, prepare `/etc/tungral/integrity` with `trusted.gpg`, `files.sha256` listing absolute paths and `files.sha256.sig`. Grant the service read access, enable `tungral-integrity.timer` and inspect `journalctl -u tungral-integrity`. Use `systemctl disable --now` on the relevant timer to stop scheduled checks.
+
+## Doctor and audit coverage
+
+Run `sudo tungral doctor` for live evidence. Use `--uki FILE --cert CERT --verity TREE --image IMAGE` to inspect specific artifacts. Missing tools or inaccessible files can yield null values. A read-only root on a direct CRYPT-VERITY mapping is a heuristic. The detached tree needs a unique SHA-256 `roothash` on the running command line and a supplied image for verification. A separate tree may be absent with embedded metadata. A listed signature and UKI sections establish structure. Only `--cert` checks a supplied certificate. Independently confirm the booted image and firmware trust. Missing root protection raises a high-risk warning without blocking login. Secure Boot, requested lockdown and active lockdown are separate fields.
+
+TPM version comes from sysfs. A visible swtpm process does not prove a usable or trusted TPM. The hardware result requires a current matching device and recent verification. Session discovery probes loginctl and up to 32 sessions. Incomplete results can be unknown. Run the [physical checklist](../tests/hardware/README.md) before rollout.
+
+`sudo tungral audit --cis --stig` returns JSON. Add `--markdown` for a table or `--strict` to fail on an incomplete kernel score or a failed selected row. `scripts/audit.sh` forwards the same options. The local TG IDs map observations to selected CIS Debian 13 topics and DISA STIG themes with related NIST families. These are local interpretations. No official rule IDs, comprehensive remediation, benchmark conformance or certification are asserted.
+
+| Controls | Evidence | Gaps |
+| --- | --- | --- |
+| TG-kernel.*, TG-net.*, TG-fs.*, TG-vm.* | Nine live sysctls compared to the compiled baseline | Persistence and stricter alternative settings require review |
+| TG-AA-01, TG-LSM-01, TG-SERVICE-01 | Eight enforced labels, recent loader report, active daemon and systemd properties | Test actual process labels, hooks and user services separately |
+| TG-/etc/*, TG-mount-* | Owner, type and permission masks for three account files and nodev/nosuid on three temporary mounts | ACLs, other filesystems and mount namespaces |
+| TG-FW-01, TG-SSH-01 | Both live nftables chain policies and effective SSH root and empty-password settings | Rule order and SSH Match contexts require separate tests |
+| TG-TPM-01 and boot checks | Matching fresh hardware status, lockdown, UEFI flag, root mapping and active LSM list | Firmware ownership, enrollment and offline verification |
+
+Use an administrative console for full visibility. The absence of sshd is inapplicable. Failed access or missing evidence for other checks scores as a failure. Review each row's `severity`, `status` and `evidence`. Optional exclusions such as skipping system profiles can deliberately leave a failed row.
+
+## Release verification
+
+Obtain the checksum signature, public key fingerprint and revision through independent channels. Verify the signature and then the archive and CycloneDX checksums before staging. See the [release checklist](release.md) for generation, optional cosign support and limitations.

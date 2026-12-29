@@ -36,7 +36,7 @@ cargo test --locked -p tungral-sandbox runsc_smoke -- --ignored
 
 ## BPF LSM checks
 
-Use a disposable guest with BTF, BPF LSM and a kernel policy that permits a parent to trace its own child. Compile `cc -Wall -Wextra -Werror tests/integration/lsm.c -o /tmp/lsm-probe`. For each [LSM mode](docs/hardening-guide.md#bpf-lsm-policy), restart the service and run `/tmp/lsm-probe MODE` as root and as a regular user. The probe only targets its own child and submits an empty program request. Check the next status sample. Both denial counters should stay at zero in monitor mode and increase for the regular user in enforce mode. Other kernel policies can reject the operation before the hook. An error code alone does not establish which policy denied it.
+Use a disposable guest with BTF, BPF LSM and a kernel policy that permits a parent to trace its own child. Compile `cc -Wall -Wextra -Werror tests/integration/lsm.c -o /tmp/lsm-probe`. For each [LSM mode](docs/hardening-guide.md#bpf-lsm-policy), restart the service and run `/tmp/lsm-probe MODE` as root and as a regular user. The probe only targets its own child and loads then closes a two-instruction socket filter without attaching it. Check the next status sample. Both denial counters should stay at zero in monitor mode and increase for the regular user in enforce mode. Other kernel policies can reject the operation before the hook. An error code alone does not establish which policy denied it.
 
 ## Fuzzing
 
@@ -52,3 +52,12 @@ cargo +nightly fuzz run --fuzz-dir tests/fuzz observations "$work/observations" 
 ```
 
 The policy target parses TOML and compiles seccomp filters. Landlock and seccomp share typed profile data. The observations target processes WIDS baselines, frame fields and modem observations. Use synthetic traffic. Turn minimized failures into regression tests.
+
+## Disposable guest matrix
+
+Run `python3 tests/integration/release.py` to test the dry run without a signing key. Use an isolated QEMU image with Linux 6.12+, systemd, securityfs, AppArmor, BTF, cgroup v2, the installed binaries and a local test user with UID 1000. Boot only this image with `tungral.test=1`. Install `tests/integration/guest.sh` as `/usr/bin/guest.sh`, compile `guest-probe.c` as `/usr/bin/guest-probe` and `lsm.c` as `/usr/bin/probe`.
+
+- Run `guest.sh audit` as root before the initial profile load on a staged image. It changes kptr_restrict temporarily, loads the eight profiles, checks failure and recovery, and expects a test root without verity. Use `guest.sh profiles` separately for preloaded systems.
+- On a fresh manager without a pre-existing drop-in use `guest.sh session`. For `guest.sh lsm MODE` use the loader working directory after starting the matching mode with no concurrent tracing activity.
+- Run `guest.sh gvisor` as the test user with a user bus and delegated cgroup limits. Test KVM with enforce, or systrap with an explicit monitor override. With systrap and enforce expect refusal on attach. Confirm no native retry.
+- Enable amnesia in the guest. Boot with `tungral.pass=1` and run `guest.sh mounts`. Write a control file under persistent `/var`. On a separate disposable image only, `tungral.test_reboot=1` permits `guest.sh shutdown` to request an actual reboot. Capture serial output. Boot the same disk with `tungral.pass=2`, repeat `guest.sh mounts` and confirm only the persistent control file survived. Check shutdown logs independently.

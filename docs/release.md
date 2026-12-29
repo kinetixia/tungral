@@ -5,8 +5,9 @@ All checks run locally. The project claims no OpenSSF badge or SLSA level.
 1. Record the source revision, clean working tree, compiler versions and both lockfiles. Review dependencies with cargo-audit and a current RustSec database.
 2. Run the [contributor checks](../CONTRIBUTING.md), including negative TPM tests, isolation and fuzzing. Verify systemd units, AppArmor profiles and sudoers syntax. Document platform limits.
 3. Build two clean copies of the same revision using identical tools and paths. Compare binary SHA-256 digests and investigate differences with diffoscope. A fixed archive timestamp alone cannot establish reproducibility.
-4. Use a verified Syft build and the release owner's local GPG key. Choose a new directory outside the source tree. The release script creates a staged installation, two CycloneDX inventories, a tar archive, SHA-256 checksums and a detached signature.
-5. Verify the signature against an independently confirmed key fingerprint. Check SBOM coverage of Rust, eBPF and external runtime programs. Preserve sources, tool versions, test logs and provenance that accurately describes the build.
+4. Use a clean checkout and a new output directory outside it. Run `scripts/sbom.sh /tmp/tungral.cdx.json` or `scripts/release.sh --dry-run /tmp/tungral-review`. A dry run records HEAD and its source tarball plus the working tree SBOM. It never signs. With local modifications the two inputs can differ.
+5. For a full build set the release owner's signing key fingerprint. The script builds the workspace and BPF artifacts and stages the installation without host changes. It covers REVISION, the source archive, installation tar and inventory files with SHA256SUMS.
+6. Verify the signature against an independently confirmed key fingerprint. Check SBOM coverage of Rust, eBPF and external runtime programs. Preserve sources, tool versions, test logs and provenance that accurately describes the build.
 
 ```sh
 SIGNING_KEY="$FINGERPRINT" scripts/release.sh "$OUT"
@@ -14,6 +15,12 @@ cd "$OUT"
 gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
+
+## Inventory and signing boundaries
+
+The SBOM script tries cargo-cyclonedx in a temporary copy. It requires a workspace-wide CycloneDX 1.5 document covering the locked Linux x86_64 graph. Otherwise it builds JSON from `cargo metadata --locked`, including the eight workspace packages, package relationships and available registry SHA-256 digests. Validate against the [CycloneDX 1.5 schema](https://cyclonedx.org/schema/bom-1.5.schema.json). The graph includes build and test dependencies. External tools, firmware and OS packages require separate inventories. Syft adds a staged binary inventory when installed.
+
+A missing GPG secret key leaves a clear unsigned warning. Reject an unsigned set for authenticated distribution. Optional `COSIGN_KEY` requests a local cosign blob signature over the same file with transparency upload disabled. Verify it with `cosign verify-blob --key release.pub --signature SHA256SUMS.sig --insecure-ignore-tlog SHA256SUMS` only under a separately authenticated offline-key policy. There is no public transparency or keyless identity claim. Neither a test key nor a valid checksum alone establishes release ownership.
 
 ## OpenSSF checklist
 

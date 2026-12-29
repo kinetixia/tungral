@@ -51,7 +51,7 @@ pub fn hardware(device: &str, trust: &Path, cache: bool) -> Result<()> {
         !cache || trust == Path::new(TRUST),
         "Only the installed baseline may update hardware status"
     );
-    let result = verify(trust, &format!("device:{device}"));
+    let result = verify(trust, &format!("device:{device}")).map(|_| ());
     if cache {
         record(Source::Hardware(device), result.is_ok())?;
     }
@@ -71,7 +71,7 @@ pub fn simulated(socket: &Path, trust: &Path) -> Result<()> {
             && !fs::canonicalize(TRUST).is_ok_and(|root| trust.starts_with(root)),
         "Use a separate test baseline"
     );
-    let result = verify(&trust, &format!("swtpm:path={path}"));
+    let result = verify(&trust, &format!("swtpm:path={path}")).map(|_| ());
     record(Source::Simulator(socket), result.is_ok())?;
     result
 }
@@ -101,7 +101,16 @@ fn record_in(source: Source<'_>, verified: bool, hardware_dir: &Path) -> Result<
     Ok(())
 }
 
-fn verify(trust: &Path, tcti: &str) -> Result<()> {
+pub fn quote(device: &str) -> Result<serde_json::Value> {
+    ensure!(
+        matches!(device, "/dev/tpmrm0" | "/dev/tpm0")
+            && fs::symlink_metadata(device)?.file_type().is_char_device(),
+        "Invalid TPM"
+    );
+    verify(Path::new(TRUST), &format!("device:{device}"))
+}
+
+fn verify(trust: &Path, tcti: &str) -> Result<serde_json::Value> {
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path();
     for file in [
@@ -162,6 +171,10 @@ fn verify(trust: &Path, tcti: &str) -> Result<()> {
                 "-u", "ak.pem", "-g", "sha256", "-m", "quote", "-s", "sig", "-q", "nonce", "-f",
                 "pcr.bin", "-l", PCRS,
             ]),
+    )?;
+    Ok(
+        serde_json::json!({"nonce":nonce,"quote":fs::read(dir.join("quote"))?,
+        "signature":fs::read(dir.join("sig"))?,"pcr_selection":PCRS}),
     )
 }
 

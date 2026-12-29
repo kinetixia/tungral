@@ -335,8 +335,12 @@ fn perform(
     })
 }
 
+pub fn report(mode: Mode) -> serde_json::Value {
+    perform(mode, Command::new("/usr/bin/loginctl"), runtime, TIMEOUT)
+}
+
 pub fn run(mode: Mode) -> Result<()> {
-    let report = perform(mode, Command::new("/usr/bin/loginctl"), runtime, TIMEOUT);
+    let report = report(mode);
     println!("{report}");
     ensure!(
         report["ok"] == true,

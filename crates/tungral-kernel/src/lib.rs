@@ -5,6 +5,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, io::ErrorKind, path::Path};
+pub mod apparmor;
 pub mod deployment;
 
 const ACTIVE: &str = "/etc/tungral/active";
@@ -34,7 +35,10 @@ pub fn parse(input: &str) -> Result<Profile> {
     ensure!(input.len() <= 4096, "Profile too large");
     let p: Profile = toml::from_str(input)?;
     ensure!(
-        matches!(p.name.as_str(), "balanced" | "developer" | "tinfoil-max"),
+        matches!(
+            p.name.as_str(),
+            "balanced" | "developer" | "tinfoil-max" | "amnesia"
+        ),
         "Unknown profile name"
     );
     ensure!(
@@ -54,6 +58,7 @@ pub fn parse(input: &str) -> Result<Profile> {
 
 pub fn profile(name: &str) -> Result<Profile> {
     let source = match name {
+        "amnesia" => include_str!("../../../profiles/amnesia.toml"),
         "balanced" => include_str!("../../../profiles/balanced.toml"),
         "developer" => include_str!("../../../profiles/developer.toml"),
         "tinfoil-max" => include_str!("../../../profiles/tinfoil-max.toml"),
@@ -96,7 +101,11 @@ fn root_verity() -> Option<bool> {
     let dev = fields.get(2)?;
     let ro = fields.get(5)?.split(',').any(|opt| opt == "ro");
     let uuid = read(format!("/sys/dev/block/{dev}/dm/uuid"))?;
-    Some(ro && uuid.starts_with("CRYPT-VERITY-"))
+    Some(verity_mapping(ro, &uuid))
+}
+
+fn verity_mapping(read_only: bool, uuid: &str) -> bool {
+    read_only && uuid.starts_with("CRYPT-VERITY-") && uuid.len() > "CRYPT-VERITY-".len()
 }
 
 #[derive(Serialize, Debug)]
@@ -192,8 +201,15 @@ pub fn disable_core_dumps() -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn verity_requires_read_only_mapping() {
+        assert!(verity_mapping(true, "CRYPT-VERITY-123456-root"));
+        assert!(!verity_mapping(false, "CRYPT-VERITY-123456-root"));
+        assert!(!verity_mapping(true, "CRYPT-LUKS2-123456-root"));
+        assert!(!verity_mapping(true, "CRYPT-VERITY-"));
+    }
+    #[test]
     fn builtin_profiles() {
-        for n in ["balanced", "tinfoil-max", "developer"] {
+        for n in ["balanced", "tinfoil-max", "developer", "amnesia"] {
             assert_eq!(profile(n).unwrap().name, n);
         }
         assert!(profile("../../etc/passwd").is_err());

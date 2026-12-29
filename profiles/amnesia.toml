@@ -1,0 +1,7 @@
+name = "amnesia"
+backend = "gvisor"
+memory_mib = 1024
+tasks = 64
+tcp_connect = []
+bluetooth_idle_s = 20
+deauth_per_10s = 4

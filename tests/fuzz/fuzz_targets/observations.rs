@@ -4,6 +4,7 @@ use libfuzzer_sys::fuzz_target;
 use std::time::Duration;
 use tungral_net::wids::{Baseline, Detector};
 fuzz_target!(|data: &str| {
+    let _ = tungral_net::wids::akm_type(data);
     let example = include_str!("../../../configs/wids.json");
     let _ = tungral_net::cellular::inspect(data);
     let base = Baseline::parse(data).unwrap_or_else(|_| Baseline::parse(example).unwrap());

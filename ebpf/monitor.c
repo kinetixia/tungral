@@ -3,6 +3,9 @@
 #include <bpf/libbpf.h>
 #include <bpf/btf.h>
 #include <sys/resource.h>
+#include <stddef.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +52,29 @@ static int publish(int map, const char *mode)
     return rename("next", "status.json");
 }
 
+// Delay the systemd start barrier until all links and the first report exist.
+static int ready(void)
+{
+    const char *path = getenv("NOTIFY_SOCKET");
+    if (!path)
+        return 0;
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    size_t n = strlen(path);
+    if (n < 2 || n >= sizeof(addr.sun_path) || (*path != '/' && *path != '@'))
+        return -1;
+    memcpy(addr.sun_path, path, n);
+    if (*path == '@')
+        addr.sun_path[0] = 0;
+    int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+    static const char message[] = "READY=1";
+    ssize_t sent = sendto(fd, message, sizeof(message) - 1, MSG_NOSIGNAL,
+                          (struct sockaddr *)&addr, offsetof(struct sockaddr_un, sun_path) + n);
+    close(fd);
+    return sent == (ssize_t)sizeof(message) - 1 ? 0 : -1;
+}
+
 int main(int argc, char **argv)
 {
     const struct rlimit zero = {0, 0};
@@ -58,7 +84,7 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     const char *mode = getenv("TUNGRAL_LSM_MODE");
     if (!mode)
-        mode = "monitor";
+        mode = "enforce";
     if (strcmp(mode, "monitor") && strcmp(mode, "enforce")) {
         fputs("TUNGRAL_LSM_MODE must be monitor or enforce\n", stderr);
         return EXIT_FAILURE;
@@ -89,7 +115,12 @@ int main(int argc, char **argv)
     }
     // Links expire with the process descriptors. Nothing is pinned in bpffs.
     int fd = bpf_object__find_map_fd_by_name(obj, "counts");
-    while (fd >= 0 && !publish(fd, mode))
+    if (fd < 0 || publish(fd, mode) || ready()) {
+        fputs("Cannot publish LSM readiness\n", stderr);
+        return EXIT_FAILURE;
+    }
+    do {
         sleep(5);
+    } while (!publish(fd, mode));
     return EXIT_FAILURE;
 }
