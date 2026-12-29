@@ -1069,8 +1069,10 @@ dependencies = [
  "clap",
  "landlock",
  "libc",
+ "rustix",
  "seccompiler",
  "serde_json",
+ "signal-hook",
  "tempfile",
  "tungral-kernel",
 ]

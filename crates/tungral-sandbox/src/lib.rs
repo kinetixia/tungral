@@ -3,7 +3,14 @@
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("Linux x86_64 is required");
 
-use anyhow::{Context, Result, ensure};
+mod bundle;
+mod project;
+mod relay;
+mod runsc;
+mod supervise;
+pub use supervise::{Supervise, supervise};
+
+use anyhow::{Context, Result, bail, ensure};
 use landlock::{
     ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, NetPort, PathBeneath, PathFd,
     Ruleset, RulesetAttr, RulesetCreatedAttr, RulesetStatus, Scope,
@@ -12,10 +19,17 @@ use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule,
 };
+use signal_hook::{consts::signal::SIGPIPE, low_level};
 use std::{
     collections::BTreeMap,
-    fs,
-    os::unix::process::CommandExt,
+    fs, io,
+    os::{
+        fd::AsFd,
+        unix::{
+            ffi::OsStrExt,
+            process::{CommandExt, ExitStatusExt},
+        },
+    },
     path::{Path, PathBuf},
     process::Command,
 };
@@ -29,7 +43,7 @@ enum Vm {
 
 fn runtime(name: &str) -> Option<(PathBuf, String)> {
     // Never invoke a runtime from an untrusted working directory.
-    ["/usr/local/bin", "/usr/bin"].iter().find_map(|dir| {
+    runsc::DIRS.iter().find_map(|dir| {
         let path = Path::new(dir).join(name);
         let out = Command::new(&path).arg("--version").output().ok()?;
         let version = String::from_utf8_lossy(&out.stdout)
@@ -59,10 +73,13 @@ fn platform(kvm: bool) -> &'static str {
 
 pub fn runtimes() -> serde_json::Value {
     let kvm = kvm_available();
-    let describe = |name| {
-        runtime(name).map(|(path, version)| serde_json::json!({"path":path,"version":version}))
-    };
-    serde_json::json!({"gvisor":describe("runsc"),"firecracker":describe("firecracker"),
+    let gvisor = runsc::find(&runsc::DIRS).map(|found| {
+        serde_json::json!({"path":found.path,"version":found.version,
+            "supported":found.problem.is_none(),"required":runsc::required(),"problem":found.problem})
+    });
+    let firecracker = runtime("firecracker")
+        .map(|(path, version)| serde_json::json!({"path":path,"version":version}));
+    serde_json::json!({"gvisor":gvisor,"firecracker":firecracker,
         "kvm_read_write":kvm,"platform":platform(kvm).trim_start_matches("--platform="),
         "firecracker_backend":false})
 }
@@ -75,9 +92,15 @@ pub struct Run {
     /// Require gVisor even on a native profile. Auto fails closed if runsc is absent.
     #[arg(long, value_enum)]
     vm: Option<Vm>,
-    /// Expose the entire directory read-only at /work. Remove secrets first.
+    /// Expose the entire directory read-only at /work. Remove secrets first. Links in the
+    /// path, home directories, key directories and system trees are refused.
     #[arg(long)]
     project: Option<PathBuf>,
+    /// Hand the standard descriptors to the program itself. It can then read the terminal, also
+    /// after it was meant to have ended, write any control sequence to it, and truncate or
+    /// reread redirected files. Only for trusted programs.
+    #[arg(long)]
+    raw_terminal: bool,
     #[arg(last=true,required=true,num_args=1..)]
     command: Vec<String>,
 }
@@ -143,6 +166,8 @@ pub fn filter(tcp: bool) -> Result<BpfProgram> {
         SYS_rt_sigaction,
         SYS_rt_sigprocmask,
         SYS_rt_sigreturn,
+        // The kernel resumes an interrupted sleep or wait through this after a freeze or stop.
+        SYS_restart_syscall,
         SYS_sigaltstack,
         SYS_futex,
         SYS_arch_prctl,
@@ -225,7 +250,13 @@ pub fn confine(profile: &Profile, cmd: &[String]) -> Result<()> {
     Err(Command::new(&cmd[0]).args(&cmd[1..]).exec().into())
 }
 
-fn scope(p: &Profile) -> Command {
+// The arguments of `tungral-sandbox supervise` that both backends share.
+fn unit_command(
+    p: &Profile,
+    unit: &str,
+    project: Option<&project::Project>,
+    tasks: u32,
+) -> Result<Command> {
     let mut c = Command::new("/usr/bin/systemd-run");
     c.args([
         "--user",
@@ -234,6 +265,8 @@ fn scope(p: &Profile) -> Command {
         "--collect",
         "--quiet",
         "--expand-environment=no",
+        "--unit",
+        unit,
         "-p",
         "NoNewPrivileges=yes",
         "-p",
@@ -242,71 +275,51 @@ fn scope(p: &Profile) -> Command {
         "LimitCORE=0",
         "-p",
         "SystemCallFilter=~personality",
+        // A program that ignores SIGTERM is killed shortly after the unit stops.
+        "-p",
+        "TimeoutStopSec=2s",
         "-p",
         &format!("MemoryMax={}M", p.memory_mib),
         "-p",
-        &format!("TasksMax={}", p.tasks),
+        &format!("TasksMax={tasks}"),
         "--",
-    ]);
-    c
+        // A mount made later under the project or /usr would propagate into the sandbox,
+        // without its read-only flag. The unit starts from a private copy of the mount tree.
+        "/usr/bin/unshare",
+        "--user",
+        "--map-current-user",
+        "--mount",
+        "--propagation",
+        "private",
+        "--",
+    ])
+    .arg(std::env::current_exe()?.with_file_name("tungral-sandbox"))
+    .args(["supervise", &p.name, "--launcher"])
+    .arg(supervise::Process::current()?.to_string());
+    if let Some(project) = project {
+        c.arg("--project")
+            .arg(&project.path)
+            .arg("--identity")
+            .arg(project.identity.to_string());
+    }
+    Ok(c)
 }
 
-fn native(p: &Profile, project: Option<&Path>, cmd: &[String]) -> Result<Command> {
-    let runner = std::env::current_exe()?.with_file_name("tungral-sandbox");
-    let mut c = scope(p);
-    c.args([
-        "/usr/bin/bwrap",
-        "--unshare-all",
-        "--unshare-user",
-        "--disable-userns",
-        "--new-session",
-        "--die-with-parent",
-        "--cap-drop",
-        "ALL",
-        "--clearenv",
-        "--setenv",
-        "PATH",
-        "/usr/bin",
-        "--setenv",
-        "HOME",
-        "/tmp",
-        "--ro-bind",
-        "/usr",
-        "/usr",
-        "--symlink",
-        "usr/bin",
-        "/bin",
-        "--symlink",
-        "usr/lib",
-        "/lib",
-        "--symlink",
-        "usr/lib64",
-        "/lib64",
-        "--dev",
-        "/dev",
-        "--proc",
-        "/proc",
-        "--tmpfs",
-        "/tmp",
-        "--ro-bind",
-    ])
-    .arg(runner)
-    .arg("/runner");
-    if let Some(dir) = project {
-        c.arg("--ro-bind").arg(dir).arg("/work");
-    } else {
-        c.args(["--dir", "/work"]);
-    }
-    c.args([
-        "--chdir", "/work", "--", "/runner", "confine", &p.name, "--",
-    ])
-    .args(cmd);
+fn native(
+    p: &Profile,
+    unit: &str,
+    project: Option<&project::Project>,
+    cmd: &[String],
+) -> Result<Command> {
+    let mut c = unit_command(p, unit, project, p.tasks)?;
+    c.arg("--").args(cmd);
     Ok(c)
 }
 
 fn gvisor(
     p: &Profile,
-    project: Option<&Path>,
+    unit: &str,
+    project: Option<&project::Project>,
     cmd: &[String],
     bundle: &Path,
     runsc: &Path,
@@ -325,23 +338,27 @@ fn gvisor(
         json!({"destination":"/proc/sys/kernel","type":"tmpfs","source":"tmpfs","options":["ro","nosuid","nodev","noexec","mode=000"]}),
         json!({"destination":"/tmp","type":"tmpfs","source":"tmpfs","options":["nosuid","nodev","noexec","mode=1777"]}),
     ];
-    if let Some(path) = project {
-        mounts.push(json!({"destination":"/work","type":"bind","source":path,"options":["bind","ro","nosuid","nodev"]}));
+    if project.is_some() {
+        // The supervisor binds the checked descriptor here. runsc only accepts paths.
+        let pinned = bundle.join(supervise::PINNED);
+        fs::create_dir(&pinned)?;
+        mounts.push(json!({"destination":"/work","type":"bind","source":pinned,"options":["bind","ro","nosuid","nodev"]}));
     }
     let config = json!({
         "ociVersion":"1.0.2","root":{"path":"rootfs","readonly":true},"mounts":mounts,
         "process":{"args":cmd,"cwd":"/work","env":["PATH=/usr/bin","HOME=/tmp"],
-        "user":{"uid":65534,"gid":65534},"noNewPrivileges":true,"capabilities":{}},
+        "user":{"uid":65534,"gid":65534},"noNewPrivileges":true,"capabilities":{},
+        // Guest threads are not host tasks. The sentry holds them to the profile's number.
+        "rlimits":[{"type":"RLIMIT_NPROC","hard":p.tasks,"soft":p.tasks}]},
         "linux":{"maskedPaths":["/proc/sys/kernel","/proc/kcore","/proc/keys"],"resources":{"memory":{"limit":u64::from(p.memory_mib)*1024*1024},"pids":{"limit":p.tasks}},
         "namespaces":[{"type":"pid"},{"type":"mount"},{"type":"ipc"},{"type":"uts"},{"type":"network"}]}
     });
     fs::write(bundle.join("config.json"), serde_json::to_vec(&config)?)?;
-    let mut c = scope(p);
-    let runner = std::env::current_exe()?.with_file_name("tungral-sandbox");
-    c.arg(runner)
-        .arg("gvisor")
-        .arg(&p.name)
+    let mut c = unit_command(p, unit, project, supervise::gvisor_tasks(p))?;
+    c.arg("--runsc")
         .arg(runsc)
+        .arg("--bundle")
+        .arg(bundle)
         .arg("--")
         .arg("--root")
         .arg(bundle.join("state"))
@@ -357,56 +374,62 @@ fn gvisor(
     Ok(c)
 }
 
-fn verify_limits(group: &Path, p: &Profile) -> Result<()> {
-    for (file, maximum) in [
-        ("memory.max", u64::from(p.memory_mib) * 1024 * 1024),
-        ("pids.max", u64::from(p.tasks)),
-        ("memory.swap.max", 0),
-    ] {
-        let path = group.join(file);
-        if file == "memory.swap.max"
-            && !path.try_exists()?
-            && fs::read_to_string("/proc/swaps")?.lines().count() == 1
-        {
-            continue;
-        }
-        let value = fs::read_to_string(&path).with_context(|| format!("Missing {file}"))?;
-        ensure!(
-            value.trim().parse::<u64>().is_ok_and(|v| v <= maximum),
-            "Required {file} limit is absent or too high"
-        );
-    }
-    Ok(())
+fn unit_name() -> Result<String> {
+    let random = fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+    Ok(format!(
+        "tungral-sandbox-{}.service",
+        random.trim().replace('-', "")
+    ))
 }
 
-// The unprivileged runtime cannot modify the root cgroup. Verify the unit's
-// limits before letting runsc use the already constrained process tree.
-pub fn launch_gvisor(p: &Profile, runsc: &Path, args: &[std::ffi::OsString]) -> Result<()> {
-    ensure!(
-        matches!(
-            runsc.to_str(),
-            Some("/usr/bin/runsc" | "/usr/local/bin/runsc")
-        ),
-        "Unknown runsc installation"
-    );
-    let membership = fs::read_to_string("/proc/self/cgroup")?;
-    let relative = membership
-        .lines()
-        .find_map(|s| s.strip_prefix("0::/"))
-        .context("Missing cgroup v2 membership")?;
-    ensure!(
-        !relative.is_empty()
-            && Path::new(relative)
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_))),
-        "Invalid cgroup path"
-    );
-    verify_limits(&Path::new("/sys/fs/cgroup").join(relative), p)?;
-    Err(Command::new(runsc)
-        .arg("--ignore-cgroups")
-        .args(args)
-        .exec()
-        .into())
+fn launch(
+    mut command: Command,
+    raw: bool,
+    signals: &relay::Signals,
+    unit: &str,
+) -> Result<relay::End> {
+    let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
+    let mut input = None;
+    let mut outputs = Vec::new();
+    if !raw {
+        let kind = relay::classify(stdin.as_fd())?;
+        if kind != relay::Stream::Direct {
+            let (relayed, source) = relay::Input::new(stdin.as_fd(), kind)?;
+            command.stdin(source);
+            input = Some(relayed);
+        }
+        let (first, second) = (
+            relay::classify(stdout.as_fd())?,
+            relay::classify(stderr.as_fd())?,
+        );
+        // One pipe for both streams of the same place keeps their order.
+        let shared = first != relay::Stream::Direct && relay::same(stdout.as_fd(), stderr.as_fd())?;
+        if first != relay::Stream::Direct {
+            let (source, sink) = io::pipe()?;
+            if shared {
+                command.stderr(sink.try_clone()?);
+            }
+            command.stdout(sink);
+            outputs.push(relay::Output::new(source, stdout.as_fd(), first));
+        }
+        if second != relay::Stream::Direct && !shared {
+            let (source, sink) = io::pipe()?;
+            command.stderr(sink);
+            outputs.push(relay::Output::new(source, stderr.as_fd(), second));
+        }
+    }
+    // Terminal signals reach the launcher alone, which then stops the unit.
+    let mut child = command
+        .process_group(0)
+        .spawn()
+        .context("Cannot launch the sandbox")?;
+    // The command holds the write ends of the pipes.
+    drop(command);
+    let end = relay::relay(&mut child, input, outputs, signals);
+    if !matches!(end, Ok(relay::End::Exited(_))) {
+        relay::stop(unit, &mut child);
+    }
+    end
 }
 
 pub fn run(args: Run) -> Result<()> {
@@ -415,37 +438,77 @@ pub fn run(args: Run) -> Result<()> {
         "cgroup v2 is required"
     );
     let p = selected(args.profile.as_deref())?;
-    let dir = args.project.map(fs::canonicalize).transpose()?;
-    if let Some(path) = &dir {
-        ensure!(
-            path.is_dir() && path.parent().is_some(),
-            "Invalid project directory"
-        );
-    }
-    let bundle = tempfile::tempdir()?;
+    let project = match &args.project {
+        Some(dir) => {
+            let project = project::open(dir, false)?;
+            project::check(&project, &project::homes()?)?;
+            eprintln!(
+                "Project directory: {}",
+                tungral_kernel::visible::line(project.path.as_os_str().as_bytes())
+            );
+            Some(project)
+        }
+        None => None,
+    };
+    let signals = relay::Signals::register()?;
+    let mut bundle = None;
+    let unit = unit_name()?;
     let backend = if args.vm.is_some() {
         &Backend::Gvisor
     } else {
         &p.backend
     };
-    let mut command = match backend {
-        Backend::Native => native(&p, dir.as_deref(), &args.command)?,
+    let command = match backend {
+        Backend::Native => native(&p, &unit, project.as_ref(), &args.command)?,
         Backend::Gvisor => {
-            let (runsc,_) = runtime("runsc").context("gVisor requires a working runsc under /usr/local/bin or /usr/bin. Native fallback is disabled")?;
-            gvisor(&p, dir.as_deref(), &args.command, bundle.path(), &runsc)?
+            let Some(found) = runsc::find(&runsc::DIRS) else {
+                bail!(
+                    "gVisor requires runsc {} or later under /usr/local/bin or /usr/bin. Native fallback is disabled",
+                    runsc::required()
+                );
+            };
+            if let Some(problem) = found.problem {
+                bail!("{problem}. Native fallback is disabled");
+            }
+            let bundle = bundle.insert(bundle::create()?);
+            gvisor(
+                &p,
+                &unit,
+                project.as_ref(),
+                &args.command,
+                bundle.path(),
+                &found.path,
+            )?
         }
     };
     let systrap = command.get_args().any(|arg| arg == "--platform=systrap");
-    let status = command.status().context("Cannot launch the sandbox")?;
-    if !status.success() && systrap {
-        eprintln!(
-            "gVisor systrap needs ptrace during startup. Enforced attach restrictions can block it. Check tungral doctor and KVM access. No native retry."
+    let status = match launch(command, args.raw_terminal, &signals, &unit)? {
+        relay::End::Exited(status) => status,
+        end => {
+            // Ending by the signal skips destructors.
+            drop(bundle);
+            let signal = match end {
+                relay::End::Signal(signal) => signal,
+                _ => SIGPIPE,
+            };
+            low_level::emulate_default_handler(signal)?;
+            bail!("Interrupted");
+        }
+    };
+    if !status.success() {
+        if systrap {
+            eprintln!(
+                "gVisor systrap needs ptrace during startup. Enforced attach restrictions can block it. Check tungral doctor and KVM access. No native retry."
+            );
+        }
+        eprintln!("Sandbox or child process failed ({status})");
+        drop(bundle);
+        std::process::exit(
+            status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap_or(0)),
         );
     }
-    ensure!(
-        status.success(),
-        "Sandbox or child process failed ({status})"
-    );
     Ok(())
 }
 
@@ -453,12 +516,28 @@ pub fn run(args: Run) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn command_is_data() {
+    fn both_backends_start_through_the_supervisor() {
         let p = selected(Some("balanced")).unwrap();
-        let c = native(&p, None, &["--share-net".into()]).unwrap();
+        let unit = unit_name().unwrap();
+        assert!(unit.starts_with("tungral-sandbox-") && unit.ends_with(".service"));
+        assert_ne!(unit, unit_name().unwrap());
+        let c = native(&p, &unit, None, &["--share-net".into()]).unwrap();
         let a: Vec<_> = c.get_args().map(|s| s.to_str().unwrap()).collect();
-        assert!(a.contains(&"--unshare-all") && a.contains(&"--disable-userns"));
-        assert!(a.ends_with(&["confine", "balanced", "--", "--share-net"]));
+        assert!(a.windows(2).any(|w| w == ["--unit", &unit]));
+        assert!(a.windows(2).any(|w| w == ["supervise", "balanced"]));
+        // Both backends are built on this command, inside a private mount namespace.
+        let private = a.iter().position(|w| *w == "/usr/bin/unshare").unwrap();
+        assert!(a[private..].starts_with(&[
+            "/usr/bin/unshare",
+            "--user",
+            "--map-current-user",
+            "--mount",
+            "--propagation",
+            "private",
+            "--"
+        ]));
+        assert!(private < a.iter().position(|w| *w == "supervise").unwrap());
+        assert!(a.ends_with(&["--", "--share-net"]));
         assert!(filter(true).unwrap().len() > filter(false).unwrap().len());
     }
     #[test]
@@ -468,6 +547,7 @@ mod tests {
         let p = selected(Some("developer")).unwrap();
         let c = gvisor(
             &p,
+            "test.service",
             None,
             &["/usr/bin/echo".into(), "ok".into()],
             dir.path(),
@@ -476,6 +556,8 @@ mod tests {
         .unwrap();
         let runsc = std::env::var("RUNSC").unwrap_or_else(|_| "/usr/local/bin/runsc".into());
         let out = Command::new(runsc)
+            // The test process has no delegated cgroup.
+            .arg("--ignore-cgroups")
             .args(c.get_args().skip_while(|a| *a != "--root"))
             .output()
             .unwrap();
@@ -488,22 +570,6 @@ mod tests {
     }
 
     #[test]
-    fn refuses_missing_or_weak_limits() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = selected(Some("tinfoil-max")).unwrap();
-        assert!(verify_limits(dir.path(), &p).is_err());
-        for (f, v) in [
-            ("memory.max", "67108864"),
-            ("pids.max", "64"),
-            ("memory.swap.max", "0"),
-        ] {
-            fs::write(dir.path().join(f), v).unwrap();
-        }
-        verify_limits(dir.path(), &p).unwrap();
-        fs::write(dir.path().join("memory.max"), "max").unwrap();
-        assert!(verify_limits(dir.path(), &p).is_err());
-    }
-    #[test]
     fn platform_selection() {
         assert_eq!(platform(true), "--platform=kvm");
         assert_eq!(platform(false), "--platform=systrap");
@@ -514,6 +580,7 @@ mod tests {
         let p = selected(Some("tinfoil-max")).unwrap();
         let c = gvisor(
             &p,
+            "test.service",
             None,
             &["/bin/true".into()],
             dir.path(),
@@ -526,5 +593,6 @@ mod tests {
         assert_eq!(spec["linux"]["maskedPaths"][0], "/proc/sys/kernel");
         assert_eq!(spec["root"]["readonly"], true);
         assert_eq!(spec["process"]["noNewPrivileges"], true);
+        assert_eq!(spec["process"]["rlimits"][0]["hard"], p.tasks);
     }
 }
