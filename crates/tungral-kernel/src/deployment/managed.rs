@@ -3,7 +3,7 @@
 use super::{Store, atomic, timestamp};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::process::geteuid;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -12,7 +12,6 @@ use std::{
 };
 
 pub const SESSION: &str = "/etc/systemd/system/user@.service.d/60-tungral.conf";
-pub const AMNESIA: &str = "/etc/tungral/amnesia.conf";
 
 fn current(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
@@ -22,9 +21,11 @@ fn current(path: &Path) -> Result<Option<String>> {
             path.display()
         ),
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
+        Err(e) => return Err(e).with_context(|| format!("Cannot inspect {}", path.display())),
     }
-    Ok(Some(fs::read_to_string(path)?))
+    fs::read_to_string(path)
+        .map(Some)
+        .with_context(|| format!("Preserving unreadable content at {}", path.display()))
 }
 
 fn save(path: &Path, contents: Option<&str>) -> Result<()> {
@@ -34,36 +35,33 @@ fn save(path: &Path, contents: Option<&str>) -> Result<()> {
     }
 }
 
-fn change(
+/// `needed` judges the content found at `path` and returns false when it can stay as it is.
+pub(super) fn change(
     store: &Store,
     path: &Path,
     operation: &str,
-    template: &str,
-    enable: bool,
+    target: Option<&str>,
+    needed: impl Fn(Option<&str>) -> Result<bool>,
     reload: impl Fn() -> Result<()>,
 ) -> Result<()> {
     let mut log = store.open_log()?;
-    let before = current(path)?;
-    let target = enable.then_some(template);
+    let present = path.symlink_metadata().is_ok();
+    let before = current(path);
     let mut record = |result: &str, error: Option<String>| -> Result<()> {
         writeln!(
             log,
             "{}",
             json!({"unix_time":timestamp()?,"boot_id":store.boot,
             "uid":geteuid().as_raw(),"sudo_uid":std::env::var("SUDO_UID").ok(),
-            "operation":operation,"reason":if enable {"explicit activation"} else {"explicit rollback"},
-            "path":path,"before":before.is_some(),"after":path.exists(),"result":result,"error":error})
+            "operation":operation,"reason":if target.is_some() {"explicit activation"} else {"explicit rollback"},
+            "path":path,"before":present,"after":path.exists(),"result":result,"error":error})
         )?;
         Ok(log.sync_all()?)
     };
     record("begin", None)?;
     let result = (|| -> Result<()> {
-        ensure!(
-            before.is_none() || before.as_deref() == Some(template),
-            "Preserving an existing or locally edited file at {}",
-            path.display()
-        );
-        if before.as_deref() != target {
+        let before = before?;
+        if needed(before.as_deref())? {
             save(path, target)?;
             if let Err(err) = reload() {
                 save(path, before.as_deref()).context("Configuration rollback failed")?;
@@ -91,107 +89,36 @@ pub fn session_template() -> &'static str {
         .map_or(source, |(_, body)| body)
 }
 
+fn drop_in(
+    store: &Store,
+    path: &Path,
+    enable: bool,
+    reload: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let target = enable.then_some(session_template());
+    let needed = |before: Option<&str>| {
+        ensure!(
+            before.is_none_or(|text| text == session_template()),
+            "Preserving an existing or locally edited file at {}",
+            path.display()
+        );
+        Ok(before != target)
+    };
+    change(store, path, "session-harden", target, needed, reload)
+}
+
 pub fn session(enable: bool) -> Result<()> {
     ensure!(geteuid().is_root(), "Administrator privileges required");
-    change(
-        &Store::host()?,
-        Path::new(SESSION),
-        "session-harden",
-        session_template(),
-        enable,
-        || {
-            ensure!(
-                Command::new("/usr/bin/systemctl")
-                    .arg("daemon-reload")
-                    .status()?
-                    .success(),
-                "systemctl daemon-reload failed"
-            );
-            Ok(())
-        },
-    )
-}
-
-fn home_spec(uid: u32, passwd: &str) -> Result<String> {
-    ensure!((1000..65534).contains(&uid), "Use a regular local account");
-    for line in passwd.lines() {
-        let f: Vec<_> = line.split(':').collect();
-        if f.len() == 7 && f[2].parse::<u32>() == Ok(uid) {
-            let name = f[0];
-            ensure!(
-                !name.is_empty()
-                    && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-                    && f[5] == format!("/home/{name}"),
-                "Expected a simple /home/USER path"
-            );
-            let gid = f[3].parse::<u32>()?;
-            return Ok(format!("{name} {uid} {gid}"));
-        }
-    }
-    bail!("No matching local account")
-}
-
-const HEADER: &str = "# Managed by Tungral amnesia\n";
-
-pub fn amnesia(enable: bool, home: bool) -> Result<()> {
-    ensure!(geteuid().is_root(), "Administrator privileges required");
-    let path = Path::new(AMNESIA);
-    let spec = if home {
-        let uid = std::env::var("SUDO_UID")
-            .context("Run via sudo from the intended account")?
-            .parse()?;
-        let spec = home_spec(uid, &fs::read_to_string("/etc/passwd")?)?;
-        let dir = Path::new("/home").join(spec.split_whitespace().next().context("Missing login")?);
+    drop_in(&Store::host()?, Path::new(SESSION), enable, || {
         ensure!(
-            dir.canonicalize()? == dir && dir.is_dir(),
-            "Unsafe home directory"
+            Command::new("/usr/bin/systemctl")
+                .arg("daemon-reload")
+                .status()?
+                .success(),
+            "systemctl daemon-reload failed"
         );
-        spec
-    } else {
-        "none".into()
-    };
-    let mut template = format!("{HEADER}{spec}\n");
-    if !enable && let Some(old) = current(path)? {
-        ensure!(
-            old.starts_with(HEADER),
-            "Preserving unmanaged amnesia configuration"
-        );
-        template = old;
-    }
-    if enable {
-        ensure!(
-            Path::new("/usr/local/lib/systemd/system-generators/tungral-amnesia").is_file()
-                && Path::new("/usr/local/lib/systemd/system/tungral-memory-wipe.service").is_file(),
-            "Install the amnesia generator and shutdown unit first"
-        );
-    }
-    change(&Store::host()?, path, "amnesia", &template, enable, || {
         Ok(())
     })
-}
-
-pub fn storage_status() -> Result<Value> {
-    let cfg = current(Path::new(AMNESIA))?;
-    let mounts = fs::read_to_string("/proc/self/mountinfo")?;
-    let mut paths = vec!["/tmp".to_owned(), "/var/tmp".into(), "/run/user".into()];
-    if let Some(name) = cfg
-        .as_deref()
-        .and_then(|s| s.lines().nth(1))
-        .and_then(|s| s.split_once(' ').map(|p| p.0))
-    {
-        paths.push(format!("/home/{name}"));
-    }
-    let mut observed = serde_json::Map::new();
-    for dir in paths {
-        let fs = mounts
-            .lines()
-            .rev()
-            .find(|line| line.split_whitespace().nth(4) == Some(&dir))
-            .and_then(|line| line.split_once(" - "))
-            .and_then(|p| p.1.split_whitespace().next());
-        observed.insert(dir, json!(fs));
-    }
-    Ok(json!({"configured":cfg.is_some(),"mounts":observed}))
 }
 
 #[cfg(test)]
@@ -215,16 +142,7 @@ mod tests {
             boot: "test".into(),
         };
         let file = dir.path().join("manager.d/control.conf");
-        let apply = |on| {
-            change(
-                &store,
-                &file,
-                "session-harden",
-                session_template(),
-                on,
-                || Ok(()),
-            )
-        };
+        let apply = |on| drop_in(&store, &file, on, || Ok(()));
         apply(true).unwrap();
         assert!(
             fs::read_to_string(&file)
@@ -233,17 +151,7 @@ mod tests {
         );
         apply(false).unwrap();
         assert!(!file.exists());
-        assert!(
-            change(
-                &store,
-                &file,
-                "session-harden",
-                session_template(),
-                true,
-                || bail!("mock failure")
-            )
-            .is_err()
-        );
+        assert!(drop_in(&store, &file, true, || bail!("mock failure")).is_err());
         assert!(!file.exists());
         fs::write(&file, "local setting").unwrap();
         assert!(apply(true).is_err());
@@ -251,15 +159,5 @@ mod tests {
         let rows = fs::read_to_string(store.state.join("audit.jsonl")).unwrap();
         assert_eq!(rows.lines().count(), 8);
         assert!(rows.contains("\"result\":\"failed\""));
-    }
-
-    #[test]
-    fn only_dedicated_homes() {
-        assert_eq!(
-            home_spec(1000, "alice:x:1000:1001::/home/alice:/bin/sh").unwrap(),
-            "alice 1000 1001"
-        );
-        assert!(home_spec(0, "root:x:0:0::/root:/bin/sh").is_err());
-        assert!(home_spec(1000, "alice:x:1000:1001::/var:/bin/sh").is_err());
     }
 }

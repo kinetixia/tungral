@@ -2,6 +2,7 @@
 //! Only the embedded sysctl baseline supplies writable keys and target values.
 //! Apply reversible settings first and record changes for recovery during the same boot.
 pub mod managed;
+pub mod storage;
 use super::{SYSCTL, profile};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{

@@ -143,6 +143,15 @@ fn boot(state: &Value, opts: &Doctor) -> Value {
         "lockdown_cmdline":passed(state,"lockdown=confidentiality"),"lockdown_active":passed(state,"lockdown")})
 }
 
+fn storage_warning(state: &str) -> Option<&'static str> {
+    match state {
+        "degraded" => Some("HIGH: requested volatile storage is not fully active"),
+        "pending_reboot" => Some("Volatile storage changes take effect after a reboot"),
+        "recovery" => Some("Recovery boot: volatile storage is not active"),
+        _ => None,
+    }
+}
+
 pub fn doctor(opts: Doctor) -> Result<()> {
     let state = tungral_net::status()?;
     let boot = boot(&state, &opts);
@@ -159,15 +168,25 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     {
         warnings.push("Signed UKI not confirmed");
     }
+    let storage = tungral_kernel::deployment::storage::status()?;
+    warnings.extend(storage["state"].as_str().and_then(storage_warning));
     let report = json!({"boot":boot,"warnings":warnings,"tpm":hardware(),"attestation":state["attestation_status"],
         "logind":sessions(),"apparmor":apparmor::status(false)?,"lsm":state["lsm"],"active_lsms":read("/sys/kernel/security/lsm"),
-        "runtimes":tungral_sandbox::runtimes(),"storage":tungral_kernel::deployment::managed::storage_status()?});
+        "runtimes":tungral_sandbox::runtimes(),"storage":storage});
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn storage_states_that_need_a_warning() {
+        let warn = super::storage_warning;
+        assert!(warn("degraded").is_some_and(|w| w.starts_with("HIGH:")));
+        assert!(warn("pending_reboot").is_some() && warn("recovery").is_some());
+        assert!(warn("off").is_none() && warn("active").is_none());
+    }
+
     #[test]
     fn signatures_need_a_record() {
         assert!(!super::signature_present("No signature table present"));

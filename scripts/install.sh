@@ -24,8 +24,10 @@ for item in tungral tungrald tungral-sandbox tungral-wids; do
 done
 install -d "$dest/etc/tungral" "$dest/usr/local/bin" "$dest/usr/local/libexec/tungral"
 install -m 755 "$bin"/{tungral,tungrald,tungral-sandbox,tungral-wids} "$dest/usr/local/bin/"
-install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh} "$dest/usr/local/libexec/tungral/"
-install -Dm755 scripts/tungral-amnesia-generator.sh "$dest/usr/local/lib/systemd/system-generators/tungral-amnesia"
+install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh,user-runtime.sh} "$dest/usr/local/libexec/tungral/"
+# /etc is available when generators run even if /usr/local is a separate file system.
+install -Dm755 scripts/tungral-amnesia-generator.sh "$dest/etc/systemd/system-generators/tungral-amnesia"
+rm -f "$dest/usr/local/lib/systemd/system-generators/tungral-amnesia"
 install -Dm755 scripts/tungral-isolated.sh "$dest/usr/local/bin/tungral-isolated"
 for kind in browser agent; do
     install -Dm755 scripts/tungral-wrap.sh "$dest/usr/local/bin/tungral-wrap-$kind"

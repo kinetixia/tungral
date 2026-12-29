@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """CLI checks that require no administrator privileges."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -15,6 +16,53 @@ def invoke(*args, ok=True):
     process = subprocess.run([BIN, *args], text=True, capture_output=True, timeout=30)
     assert (process.returncode == 0) == ok, (args, process.stderr)
     return process.stdout
+
+
+# Throwaway /etc and /var/lib in a private namespace. Nothing reaches the host.
+NAMESPACE = ["unshare", "--user", "--map-root-user", "--mount", "--propagation", "private", "sh", "-c"]
+SCRIPT = """mount -t tmpfs tmpfs /etc && mount -t tmpfs tmpfs /var/lib && mkdir /etc/tungral || exit 125
+cat >/etc/tungral/amnesia.conf && chmod 644 /etc/tungral/amnesia.conf || exit 125
+"$@"
+code=$?
+echo --config-- >&2
+cat /etc/tungral/amnesia.conf >&2 2>/dev/null
+exit $code"""
+
+
+def private(config, *args):
+    process = subprocess.run([*NAMESPACE, SCRIPT, "sh", BIN, *args], input=config,
+                             text=True, capture_output=True, timeout=30)
+    error, marker, after = process.stderr.partition("--config--\n")
+    assert marker and process.returncode != 125, process.stderr
+    return process.returncode, process.stdout, error, after
+
+
+def check_saved_requests():
+    probe = subprocess.run([*NAMESPACE, "mount -t tmpfs tmpfs /etc"], capture_output=True, timeout=30)
+    if probe.returncode:
+        print("SKIP: no private namespace, saved storage requests not checked", file=sys.stderr)
+        return
+    header = "# Managed by Tungral amnesia\n"
+    boot = "boot 00000000-0000-4000-8000-000000000000\n"
+    for request in (header + "none\n", header + "none\n" + boot):
+        code, _, error, after = private(request, "amnesia", "off")
+        assert code == 0 and after == "", ("managed request not removed", error, after)
+    for edited in (header + "none\n# local note\n", header + "none\n" + boot + "keep\n",
+                   header + "none", header + "alice 01000 1000\n"):
+        code, _, error, after = private(edited, "amnesia", "off")
+        assert after == edited, ("local edit deleted", edited)
+        assert code != 0 and "/etc/tungral/amnesia.conf" in error, error
+    # A saved request without the mounts it asks for is not protection.
+    code, out, error, _ = private(header + "tungral_absent 1000 1000\n" + boot, "amnesia", "status")
+    report = json.loads(out)
+    assert report.get("state") == "degraded" and report["issues"], ("presence reported", report)
+    assert code != 0, ("degraded storage exits zero", error)
+    assert report["requested"] and report["home"] == "tungral_absent"
+    assert report["mounts"]["/home/tungral_absent"] is None
+    code, out, error, _ = private("local setting\n", "amnesia", "status")
+    report = json.loads(out)
+    assert code != 0 and report["state"] == "degraded" and not report["requested"], report
+    assert report["configured"], report
 
 
 manifest = tomllib.loads((ROOT / "crates/tungral-cli/Cargo.toml").read_text())
@@ -70,8 +118,21 @@ assert "TG-AA-01" in invoke("audit", "--cis", "--markdown")
 assert len(json.loads(invoke("apparmor", "status"))) == 8
 assert "NoNewPrivileges=yes" in invoke("session-harden")
 invoke("session-harden", "--commit", "--rollback", ok=False)
-assert "/var/tmp" in json.loads(invoke("amnesia", "status"))["mounts"]
+check_saved_requests()
+status = subprocess.run([BIN, "amnesia", "status"], text=True, capture_output=True, timeout=30)
+storage = json.loads(status.stdout)
+assert set(storage) == {"state", "requested", "configured", "home", "recovery_boot", "issues",
+                        "mounts", "user_runtime", "swap_active", "scrub_unit"}, storage
+assert storage["state"] in {"off", "active", "degraded", "pending_reboot", "recovery"}
+assert (status.returncode == 0) == (storage["state"] != "degraded"), status.stderr
+assert {"/tmp", "/var/tmp", "/run/user"} <= storage["mounts"].keys()
+assert storage["state"] != "off" or not storage["issues"]
+if os.geteuid() != 0:
+    invoke("amnesia", "off", ok=False)
 doctor = json.loads(invoke("doctor"))
+assert doctor["storage"].keys() == storage.keys()
+assert any("olatile storage" in s for s in doctor["warnings"]) == (
+    doctor["storage"]["state"] in {"degraded", "pending_reboot", "recovery"})
 assert {"boot", "logind", "tpm", "apparmor", "lsm", "storage"} <= doctor.keys()
 assert len(doctor["tpm"]["devices"]) == 2
 if not doctor["boot"]["dm_verity_root"]:

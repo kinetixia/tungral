@@ -52,11 +52,20 @@ class Packaging(unittest.TestCase):
             for option, expected in [([], services | system), (["--no-system-profiles"], services)]:
                 dest = Path(work) / str(len(expected))
                 env = dict(os.environ, DESTDIR=str(dest), CARGO_TARGET_DIR=str(binaries.parent))
+                # An earlier release put the generator under /usr/local.
+                old = dest / "usr/local/lib/systemd/system-generators/tungral-amnesia"
+                old.parent.mkdir(parents=True)
+                old.touch(mode=0o755)
                 subprocess.run([ROOT / "scripts/install.sh", *option], check=True, env=env)
+                self.assertFalse(old.exists())
+                generator = dest / "etc/systemd/system-generators/tungral-amnesia"
+                self.assertTrue(os.access(generator, os.X_OK))
                 active = (dest / "etc/apparmor.d").glob("tungral.*")
                 self.assertEqual({p.name.split(".", 1)[1] for p in active}, expected)
                 for name in ("tungral-wrap-browser", "tungral-wrap-agent", "tungral-isolated"):
                     self.assertTrue(os.access(dest / "usr/local/bin" / name, os.X_OK))
+                # The generated user-runtime-dir@ drop-in runs this path.
+                self.assertTrue(os.access(dest / "usr/local/libexec/tungral/user-runtime.sh", os.X_OK))
 
     def test_desktop_entry(self):
         launcher = configparser.ConfigParser(interpolation=None)

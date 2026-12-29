@@ -207,11 +207,23 @@ fn main() -> Result<()> {
                 !home_tmpfs || action == "on",
                 "--home-tmpfs requires amnesia on"
             );
-            if action != "status" {
-                deployment::managed::amnesia(action == "on", home_tmpfs)?;
+            let changed = action != "status";
+            if changed {
+                deployment::storage::amnesia(action == "on", home_tmpfs)?;
                 eprintln!("Storage policy saved for the next boot. Save work before rebooting.");
             }
-            println!("{}", deployment::managed::storage_status()?);
+            match deployment::storage::status() {
+                Ok(report) => {
+                    println!("{report}");
+                    ensure!(
+                        changed || report["state"] != "degraded",
+                        "Volatile storage is degraded"
+                    );
+                }
+                // The change is on disk, so a failed report must not read as a failed change.
+                Err(e) if changed => eprintln!("Storage status is unavailable: {e:#}"),
+                Err(e) => return Err(e),
+            }
         }
         Action::RamWipe { kib } => tungral_amnesia::scrub::scrub(kib)?,
         Action::Banner => {
