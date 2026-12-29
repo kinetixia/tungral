@@ -41,6 +41,7 @@ impl Source<'_> {
     }
 }
 
+/// Verify a device quote. Only the installed trust directory may update the shared result.
 pub fn hardware(device: &str, trust: &Path, cache: bool) -> Result<()> {
     ensure!(
         matches!(device, "/dev/tpmrm0" | "/dev/tpm0")
@@ -58,6 +59,7 @@ pub fn hardware(device: &str, trust: &Path, cache: bool) -> Result<()> {
     result
 }
 
+/// Save simulator evidence beside the socket, outside the hardware status directory.
 pub fn simulated(socket: &Path, trust: &Path) -> Result<()> {
     ensure!(
         socket.is_absolute() && fs::symlink_metadata(socket)?.file_type().is_socket(),

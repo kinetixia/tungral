@@ -69,12 +69,13 @@ pub fn runtimes() -> serde_json::Value {
 
 #[derive(clap::Args)]
 pub struct Run {
+    /// Override the selected profile for this launch only.
     #[arg(long)]
     profile: Option<String>,
     /// Require gVisor even on a native profile. Auto fails closed if runsc is absent.
     #[arg(long, value_enum)]
     vm: Option<Vm>,
-    /// Mount a read-only directory at /work.
+    /// Expose the entire directory read-only at /work. Remove secrets first.
     #[arg(long)]
     project: Option<PathBuf>,
     #[arg(last=true,required=true,num_args=1..)]

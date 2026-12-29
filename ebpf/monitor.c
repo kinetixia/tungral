@@ -22,6 +22,7 @@ static int arguments(const struct btf *btf, const char *name)
     return proto && btf_is_func_proto(proto) ? btf_vlen(proto) : -1;
 }
 
+// Freeze the selected mode before attaching any hook. Changing it requires a new loader.
 static int configure(struct bpf_object *obj, unsigned int mode)
 {
     unsigned int key = 0;

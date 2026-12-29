@@ -2,7 +2,8 @@
 use anyhow::{Result, ensure};
 use zeroize::Zeroize;
 
-// Anonymous pages only. This cannot reach pinned memory or other processes.
+/// Fill and clear up to 512 MiB of newly allocated anonymous pages.
+/// This leaves pinned pages and memory owned by other processes untouched.
 pub fn scrub(kib: usize) -> Result<()> {
     ensure!((1..=524288).contains(&kib), "Invalid scrub size");
     let bytes = kib * 1024;

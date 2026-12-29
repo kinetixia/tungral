@@ -1,3 +1,4 @@
+# Require gVisor and report a burst of four deauthentication or disassociation frames.
 name = "tinfoil-max"
 backend = "gvisor"
 memory_mib = 1024

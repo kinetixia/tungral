@@ -1,5 +1,7 @@
 [package]
 name = "tungral-sandbox"
+description = "Offline application isolation with Landlock, seccomp or gVisor"
+repository.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

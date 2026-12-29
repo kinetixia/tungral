@@ -1,6 +1,8 @@
 [Desktop Entry]
 Type=Application
 Name=Tungral
+GenericName=Security Monitor
+Comment=Review boot checks, device status and security alerts
 Exec=/usr/local/bin/tungral-panel
 Icon=security-high
 Categories=System;Security;

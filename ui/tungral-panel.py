@@ -91,7 +91,7 @@ class Panel(Gtk.ApplicationWindow):
         scoreline = box()
         self.score = label("—", "score")
         scoreline.append(self.score)
-        scoreline.append(label("/ 100    OpSec Score", "subtle"))
+        scoreline.append(label("/ 100    Kernel and boot checks", "subtle"))
         summary.append(scoreline)
         self.meter = Gtk.ProgressBar()
         summary.append(self.meter)

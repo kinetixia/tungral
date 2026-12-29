@@ -4,7 +4,7 @@
 set -euo pipefail
 grep -qw 'tungral.test=1' /proc/cmdline || exit 77
 export PATH=/usr/local/bin:/usr/bin:/usr/sbin
-case $1 in
+case ${1:-} in
     audit)
         old=$(cat /proc/sys/kernel/kptr_restrict)
         trap 'echo "$old" > /proc/sys/kernel/kptr_restrict' EXIT
@@ -72,5 +72,7 @@ case $1 in
         if [[ $mode == enforce ]]; then count=1; fi
         grep -F "\"mode\":\"$mode\",\"denied_bpf_load\":$count,\"denied_ptrace_attach\":$count" status.json
         echo "LSM_OK $mode" ;;
-    *) exit 2 ;;
+    *)
+        echo 'Expected audit, session, mounts, shutdown, gvisor, profiles or lsm MODE' >&2
+        exit 2 ;;
 esac

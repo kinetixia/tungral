@@ -1,3 +1,4 @@
+# Match the WireGuard interface, packet mark and endpoint port to the local tunnel.
 add table inet tungral
 flush table inet tungral
 table inet tungral {

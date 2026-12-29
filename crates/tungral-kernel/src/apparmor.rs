@@ -29,6 +29,8 @@ pub fn mode<'a>(list: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|s| s.strip_prefix(&prefix)?.strip_suffix(')'))
 }
 
+/// Report the installed files and live kernel modes separately.
+/// Reload only installed profiles and require confirmation of enforcement.
 pub fn status(reload: bool) -> Result<Value> {
     let mut installed = Vec::new();
     for name in NAMES {

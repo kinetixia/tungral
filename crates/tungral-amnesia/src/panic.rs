@@ -46,7 +46,8 @@ pub fn runtime() -> Result<PathBuf> {
     Ok(dir)
 }
 
-// An authenticated connection requests cancellation. No secrets cross this socket.
+/// A private Grid cancellation socket for one process.
+/// A same-user connection requests cancellation. No passphrase crosses the socket.
 pub struct Endpoint {
     listener: UnixListener,
     path: PathBuf,
@@ -95,6 +96,7 @@ impl Endpoint {
         }
     }
 
+    /// Handle cancellation before returning to the prompt. Acknowledge only after wiping.
     pub fn wait_input(&self, tty: &fs::File, wipe: impl FnOnce()) -> Result<()> {
         let mut fds = [
             PollFd::new(&self.listener, PollFlags::IN),

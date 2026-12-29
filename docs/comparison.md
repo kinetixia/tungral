@@ -1,6 +1,6 @@
 # Comparing protection boundaries
 
-Use the smallest boundary that contains the risk. A score from one Linux installation cannot rank operating systems. Version, hardware, ownership of the boot keys and recovery procedures all affect the result.
+Choose an isolation boundary based on what a compromised application could reach. For example, isolating a single process leaves the desktop and device drivers on the host. A deployment that needs separate USB and network domains requires a different boundary. The local kernel and boot score cannot rank these systems.
 
 | System | Main boundary | Where Tungral helps | Remaining difference |
 | --- | --- | --- | --- |

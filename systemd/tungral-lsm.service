@@ -1,5 +1,5 @@
 [Unit]
-Description=Tungral BPF LSM counters and enforcement
+Description=Load the Tungral BPF LSM policy and publish access counters
 ConditionPathExists=/sys/kernel/btf/vmlinux
 
 [Service]

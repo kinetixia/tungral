@@ -14,7 +14,7 @@ volatile_mount() {
     local unit=$1 where=$2 options=$3
     cat > "$out/$unit.mount" <<UNIT
 [Unit]
-Description=Tungral volatile $where
+Description=Mount $where in temporary memory for this boot
 Before=local-fs.target
 
 [Mount]

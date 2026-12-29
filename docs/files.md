@@ -97,7 +97,9 @@ Operations, limitations and verification procedures.
 | [`docs/comparison.md`](../docs/comparison.md) | Scope of platform comparisons |
 | [`docs/files.md`](../docs/files.md) | Repository map |
 | [`docs/hardening-guide.md`](../docs/hardening-guide.md) | Installation, refusal conditions and recovery |
-| [`docs/opsec-score.md`](../docs/opsec-score.md) | Scoring method |
+| [`docs/images/banner-still.webp`](../docs/images/banner-still.webp) | Static terminal example for readers who prefer reduced motion |
+| [`docs/images/banner.webp`](../docs/images/banner.webp) | Animated command overview |
+| [`docs/opsec-score.md`](../docs/opsec-score.md) | Kernel and boot score calculation |
 | [`docs/release.md`](../docs/release.md) | Release checklist |
 | [`docs/threat-model.md`](../docs/threat-model.md) | Controls and residual risks |
 
@@ -148,7 +150,7 @@ Local build, deployment and maintenance utilities.
 
 ## systemd
 
-System services and timers, plus a separate user service.
+System services, timers and a user slice for the panel and optional Grid workload.
 
 | File | Purpose |
 | --- | --- |

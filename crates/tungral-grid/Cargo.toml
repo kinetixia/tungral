@@ -1,5 +1,7 @@
 [package]
 name = "tungral-grid"
+description = "Terminal passphrase entry and GPG decryption"
+repository.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

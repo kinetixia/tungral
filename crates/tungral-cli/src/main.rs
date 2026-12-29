@@ -18,7 +18,7 @@ use tungral_kernel::{
 use tungral_net as net;
 
 #[derive(Parser)]
-#[command(version, about = "Local Linux hardening and diagnostics")]
+#[command(version, about)]
 struct Cli {
     #[command(subcommand)]
     action: Action,
@@ -42,6 +42,7 @@ enum Action {
     Amnesia {
         #[arg(value_parser=["on","off","status"])]
         action: String,
+        /// Hide the invoking user's home under a temporary filesystem on the next boot.
         #[arg(long)]
         home_tmpfs: bool,
     },
@@ -60,6 +61,7 @@ enum Action {
     Doctor(diagnostics::Doctor),
     /// Preview or select the default profile. Kernel settings are opt-in.
     Apply {
+        /// Select balanced, developer, tinfoil-max or amnesia.
         #[arg(long)]
         profile: String,
         /// Confirm profile selection and any requested sysctl writes.
@@ -91,6 +93,7 @@ enum Action {
     Firewall {
         #[arg(long)]
         commit: bool,
+        /// Use the WireGuard policy for wg0.
         #[arg(long)]
         tunnel: bool,
     },
@@ -196,10 +199,7 @@ fn main() -> Result<()> {
                     "Preview {}. Use --commit to install or --rollback to remove.",
                     deployment::managed::SESSION
                 );
-                print!(
-                    "{}",
-                    include_str!("../../../configs/systemd/user@.service.d/60-tungral.conf")
-                );
+                print!("{}", deployment::managed::session_template());
             }
         }
         Action::Amnesia { action, home_tmpfs } => {
@@ -354,6 +354,33 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn published_profile_limits_match_the_templates() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        for entry in std::fs::read_dir(root.join("profiles")).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "toml") {
+                continue;
+            }
+            let source = std::fs::read_to_string(path).unwrap();
+            let profile: toml::Table = toml::from_str(&source).unwrap();
+            let name = profile["name"].as_str().unwrap();
+            let row = readme
+                .lines()
+                .find(|line| line.starts_with(&format!("| `{name}`")))
+                .unwrap();
+            let limits = format!(
+                "| {} MiB / {} | {} s | {} |",
+                profile["memory_mib"],
+                profile["tasks"],
+                profile["bluetooth_idle_s"],
+                profile["deauth_per_10s"]
+            );
+            assert!(row.ends_with(&limits), "Update the README entry for {name}");
+        }
+    }
+
     #[test]
     fn advertised_commands_parse() {
         for command in [

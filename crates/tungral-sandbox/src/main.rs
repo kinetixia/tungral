@@ -3,12 +3,14 @@
 use clap::{Parser, Subcommand};
 use tungral_sandbox::{Run, confine, run};
 #[derive(Parser)]
+#[command(version, about)]
 struct Cli {
     #[command(subcommand)]
     action: Action,
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Run one command offline using the selected profile.
     Run(Run),
     #[command(hide = true)]
     Gvisor {

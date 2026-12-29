@@ -2,6 +2,10 @@
 
 Explain changes to security controls in the threat model. Cover success, refusal and missing hardware in tests. Use safe Rust interfaces. Review dependency versions and checksums in both lockfiles.
 
+## Public text
+
+Write commit subjects, documentation, interface labels and diagnostics in English. Use a short description of the change as the commit subject. GitHub displays it beside each affected path. Use version numbers for release headings. Describe what each control checks and what the result can establish.
+
 ## Local checks
 
 ```sh

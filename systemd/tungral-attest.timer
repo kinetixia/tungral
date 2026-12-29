@@ -1,5 +1,5 @@
 [Unit]
-Description=Schedule local boot measurements
+Description=Schedule hourly verification of the local TPM quote
 
 [Timer]
 OnBootSec=2min

@@ -1,5 +1,7 @@
 [package]
 name = "tungral-amnesia"
+description = "Session locking, Grid cancellation and bounded memory scrubbing"
+repository.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

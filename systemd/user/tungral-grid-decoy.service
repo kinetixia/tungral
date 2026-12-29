@@ -1,5 +1,5 @@
 [Unit]
-Description=Tungral experimental synthetic cryptographic workload
+Description=Run the time-limited Tungral Grid workload
 
 [Service]
 LimitCORE=0

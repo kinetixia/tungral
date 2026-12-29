@@ -33,7 +33,7 @@ busctl call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 io.github
 
 The daemon reads radio switches and the wg0 interface from sysfs. Its only socket family is `AF_UNIX` for D-Bus. On a lost connection or a failed notification it logs the error, reconnects after 1 to 30 seconds of exponential backoff and publishes a fresh snapshot. The service uses `Type=exec` so losing the bus name does not terminate the process. Check the bus method for readiness.
 
-Stunttux can save Status on a staging system before deployment, compare results after reboot and run `tungral attest`. Backtrack records single-rule changes in `/var/lib/tungral/changes.jsonl`. Clients such as bugrook, fpsfit, getaway, looplynx, npcbit and playermind can call `sandbox run --project DIR -- PROGRAM`. Integrations use local commands without application extensions.
+Deployment tools can save the `Status` response before a change, compare it with a fresh reading after reboot and run `tungral attest`. Backtrack records individual rule changes in `/var/lib/tungral/changes.jsonl`. To expose a project to an isolated command, use `tungral sandbox run --project DIR -- PROGRAM`.
 
 ## Process boundaries
 

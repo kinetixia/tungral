@@ -16,10 +16,11 @@ openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Tungral Test/'
 scripts/build-uki.sh "${1:?kernel}" "${2:?initrd}" "$work/meta/cmdline-root" "$work/key.pem" "$work/cert.pem" "$work/test.efi"
 objcopy --dump-section .cmdline="$work/flags" "$work/test.efi" "$work/copy.efi"
 grep -aFq "$(<"$work/meta/roothash")" "$work/flags"
-grep -aFq lockdown=confidentiality "$work/flags"
+baseline=$(paste -sd ' ' configs/kernel/cmdline-tungral.txt)
+grep -aFq "$baseline" "$work/flags"
 if grep -aq tungral.recovery= "$work/flags"; then exit 1; fi
 scripts/build-uki.sh --recovery "$1" "$2" "$work/meta/cmdline-root" "$work/key.pem" "$work/cert.pem" "$work/recovery.efi"
 objcopy --dump-section .cmdline="$work/recovery-flags" "$work/recovery.efi" "$work/recovery-copy.efi"
-grep -aFq 'tungral.recovery=1 systemd.unit=tungral-recovery.target' "$work/recovery-flags"
+grep -aFq "$baseline tungral.recovery=1 systemd.unit=tungral-recovery.target" "$work/recovery-flags"
 grep -aFq "$(<"$work/meta/roothash")" "$work/recovery-flags"
 echo 'Normal and recovery UKIs and dm-verity OK (test images)'

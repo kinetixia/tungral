@@ -12,7 +12,6 @@ use std::{
 };
 
 pub const SESSION: &str = "/etc/systemd/system/user@.service.d/60-tungral.conf";
-const DROP_IN: &str = include_str!("../../../../configs/systemd/user@.service.d/60-tungral.conf");
 pub const AMNESIA: &str = "/etc/tungral/amnesia.conf";
 
 fn current(path: &Path) -> Result<Option<String>> {
@@ -83,13 +82,22 @@ fn change(
     }
 }
 
+/// Keep the template's introductory help out of the byte-for-byte rollback check.
+pub fn session_template() -> &'static str {
+    let source = include_str!("../../../../configs/systemd/user@.service.d/60-tungral.conf");
+    source
+        .strip_prefix("## ")
+        .and_then(|intro| intro.split_once('\n'))
+        .map_or(source, |(_, body)| body)
+}
+
 pub fn session(enable: bool) -> Result<()> {
     ensure!(geteuid().is_root(), "Administrator privileges required");
     change(
         &Store::host()?,
         Path::new(SESSION),
         "session-harden",
-        DROP_IN,
+        session_template(),
         enable,
         || {
             ensure!(
@@ -190,6 +198,14 @@ pub fn storage_status() -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
+    fn session_policy_matches_existing_installations() {
+        assert_eq!(
+            session_template(),
+            "# Managed by Tungral session-harden\n[Service]\nLimitCORE=0\nNoNewPrivileges=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n"
+        );
+    }
+
+    #[test]
     fn reversible_and_logged() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store {
@@ -199,7 +215,16 @@ mod tests {
             boot: "test".into(),
         };
         let file = dir.path().join("manager.d/control.conf");
-        let apply = |on| change(&store, &file, "session-harden", DROP_IN, on, || Ok(()));
+        let apply = |on| {
+            change(
+                &store,
+                &file,
+                "session-harden",
+                session_template(),
+                on,
+                || Ok(()),
+            )
+        };
         apply(true).unwrap();
         assert!(
             fs::read_to_string(&file)
@@ -209,9 +234,14 @@ mod tests {
         apply(false).unwrap();
         assert!(!file.exists());
         assert!(
-            change(&store, &file, "session-harden", DROP_IN, true, || bail!(
-                "mock failure"
-            ))
+            change(
+                &store,
+                &file,
+                "session-harden",
+                session_template(),
+                true,
+                || bail!("mock failure")
+            )
             .is_err()
         );
         assert!(!file.exists());

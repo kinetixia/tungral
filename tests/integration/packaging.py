@@ -58,6 +58,14 @@ class Packaging(unittest.TestCase):
                 for name in ("tungral-wrap-browser", "tungral-wrap-agent", "tungral-isolated"):
                     self.assertTrue(os.access(dest / "usr/local/bin" / name, os.X_OK))
 
+    def test_desktop_entry(self):
+        launcher = configparser.ConfigParser(interpolation=None)
+        launcher.read(ROOT / "ui/tungral.desktop")
+        entry = launcher["Desktop Entry"]
+        self.assertEqual(entry["Name"], "Tungral")
+        self.assertEqual(entry["Exec"], "/usr/local/bin/tungral-panel")
+        self.assertTrue(entry["Comment"].strip())
+
     def test_lsm_readiness(self):
         unit = configparser.ConfigParser(interpolation=None)
         unit.read(ROOT / "systemd/tungral-lsm.service")

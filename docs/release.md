@@ -16,6 +16,18 @@ gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
 
+## Review the source archive
+
+Check the archive against the revision in `REVISION` before sharing it. A version number alone cannot distinguish two builds of the same version. Run the check in a clean checkout with `OUT` set to the release directory.
+
+```bash
+set -e
+revision=$(cat "$OUT/REVISION")
+test "$revision" = "$(git rev-parse HEAD)" || exit 1
+version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+cmp <(git archive --prefix="tungral-$version/" "$revision") <(gzip -dc "$OUT/tungral-$version-source.tar.gz")
+```
+
 ## Inventory and signing boundaries
 
 The SBOM script tries cargo-cyclonedx in a temporary copy. It requires a workspace-wide CycloneDX 1.5 document covering the locked Linux x86_64 graph. Otherwise it builds JSON from `cargo metadata --locked`, including the eight workspace packages, package relationships and available registry SHA-256 digests. Validate against the [CycloneDX 1.5 schema](https://cyclonedx.org/schema/bom-1.5.schema.json). The graph includes build and test dependencies. External tools, firmware and OS packages require separate inventories. Syft adds a staged binary inventory when installed.

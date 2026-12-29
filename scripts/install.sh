@@ -5,7 +5,11 @@ shopt -s nullglob
 cd "$(dirname "$0")/.."
 system_profiles=yes
 if [[ ${1:-} == --no-system-profiles ]]; then system_profiles=no; shift; fi
-if (( $# )); then echo 'Usage: install.sh [--no-system-profiles]' >&2; exit 2; fi
+if (( $# )); then
+    echo 'Usage: install.sh [--no-system-profiles]' >&2
+    echo 'Set DESTDIR to an absolute staging directory to inspect files before a live install.' >&2
+    exit 2
+fi
 dest=${DESTDIR:-}
 if [[ -n $dest && $(realpath -m "$dest") == / ]]; then dest=; fi
 bin=${CARGO_TARGET_DIR:-target}/release

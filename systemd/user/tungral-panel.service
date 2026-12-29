@@ -1,5 +1,5 @@
 [Unit]
-Description=Tungral desktop security panel
+Description=Display Tungral security checks for the current desktop session
 PartOf=graphical-session.target
 After=graphical-session-pre.target
 

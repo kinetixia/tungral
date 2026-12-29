@@ -10,4 +10,6 @@ Record model, firmware, distribution, kernel, active policy, test date and sanit
 - [ ] With enforcement enabled test the two non-root denials and a KVM-backed gVisor launch. Check the actual service labels and kernel denials. Verify failure on missing runsc without native fallback.
 - [ ] On a disposable image only, check amnesia across reboot with one persistent control file and one volatile marker. Test recovery without volatile home mounts. Confirm shutdown service completion from independent logs. Do not infer full RAM erasure from a clean reboot.
 
-A checked box requires a dated test record. Emulation, a sandboxed fixture or a signed test image alone is insufficient.
+## Evidence to retain
+
+Record the build revision, expected result, observed result and date for each physical test. Mark missing hardware as untested. Keep emulator runs separate so reviewers can tell which conclusions apply to the workstation.

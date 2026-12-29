@@ -14,6 +14,8 @@ DESTDIR="$stage" scripts/install.sh
 find "$stage" -type f
 ```
 
+Inspect the staged files in `$stage/usr/local/share/tungral`. The profile and configuration copies there serve as references. The CLI reads its built-in profiles and kernel baseline from the compiled binary. After changing the source templates, rebuild and reinstall before comparing `tungral apply --profile balanced` with the template.
+
 **Secure defaults change the running host.** Review the stage first. On a live installation the installer writes unit definitions, the D-Bus policy, sysusers entry and active AppArmor files. It preserves local settings under `/etc/tungral`. Inspect [AppArmor risks](#apparmor-profiles) and [BPF LSM requirements](#bpf-lsm-policy) before proceeding. Save any existing policies. Use `sudo scripts/install.sh --no-system-profiles` to omit the five distribution services on a fresh machine. A staging root never reloads the host.
 
 ```sh

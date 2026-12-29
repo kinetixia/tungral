@@ -124,6 +124,8 @@ fn check(control: &str, expected: &str, actual: Option<String>) -> Check {
     }
 }
 
+/// Return the percentage of passing kernel and boot checks, rounded down.
+/// Missing observations count toward the total. An empty set scores zero.
 pub fn score(checks: &[Check]) -> usize {
     (100 * checks.iter().filter(|c| c.passed).count())
         .checked_div(checks.len())

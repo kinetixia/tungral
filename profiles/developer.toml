@@ -1,3 +1,4 @@
+# Larger gVisor limits for development tools. The sandbox still requires runsc.
 name = "developer"
 backend = "gvisor"
 memory_mib = 4096

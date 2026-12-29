@@ -1,6 +1,11 @@
+# Rust and eBPF build outputs
 /target/
 /tests/fuzz/target/
+/ebpf/build/
+
+# Local fuzz inputs and crash reproductions
 /tests/fuzz/artifacts/
 /tests/fuzz/corpus/
-/ebpf/build/
+
+# Python bytecode
 __pycache__/

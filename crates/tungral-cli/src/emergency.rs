@@ -7,6 +7,8 @@ use std::{
 };
 use tungral_amnesia::panic::{Mode, report};
 
+/// Request a reboot only after Grid and logind succeed and the shutdown scrub is armed.
+/// The TPM quote is best effort. A reboot request cannot confirm completion of the scrub.
 pub fn full_wipe() -> Result<()> {
     let mut result = report(Mode::Wipe);
     result["mode"] = json!("full-wipe");

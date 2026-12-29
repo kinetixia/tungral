@@ -15,7 +15,9 @@ fi
 root=$(<"$3")
 config=$(dirname "$0")/../configs/kernel/cmdline-tungral.txt
 if [[ ! -f $config ]]; then config=/usr/local/share/tungral/configs/kernel/cmdline-tungral.txt; fi
+# Join the memory, isolation and CPU mitigation groups into one UKI command line.
 flags=$(<"$config")
+flags=${flags//$'\n'/ }
 [[ " $root " =~ [[:space:]]roothash=[0-9a-fA-F]{64}[[:space:]] ]] || { echo 'A SHA-256 roothash is required' >&2; exit 2; }
 [[ " $root " == *" ro "* && " $root " != *" rw "* ]] || exit 2
 if [[ $recovery == true ]]; then

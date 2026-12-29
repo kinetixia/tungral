@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The installed policy is the only source of writable keys and target values.
+//! Only the embedded sysctl baseline supplies writable keys and target values.
+//! Apply reversible settings first and record changes for recovery during the same boot.
 pub mod managed;
 use super::{SYSCTL, profile};
 use anyhow::{Context, Result, bail, ensure};

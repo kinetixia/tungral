@@ -2,7 +2,7 @@
   "ssid_hex": "74657374",
   "bssids": ["02:00:00:00:00:01"],
   "frequency_mhz": 5180,
-  "akm": "8",
+  "akm": "sae",
   "gateway_ip": "192.0.2.1",
   "gateway_mac": "02:00:00:00:00:02",
   "dhcp": "192.0.2.1"

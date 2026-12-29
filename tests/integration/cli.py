@@ -17,6 +17,9 @@ def invoke(*args, ok=True):
     return process.stdout
 
 
+manifest = tomllib.loads((ROOT / "crates/tungral-cli/Cargo.toml").read_text())
+assert manifest["package"]["description"] in invoke("--help")
+assert "WireGuard" in invoke("firewall", "--help")
 state = json.loads(invoke("status", "--json"))
 assert state["schema"] == 1
 for source in (ROOT / "profiles").glob("*.toml"):

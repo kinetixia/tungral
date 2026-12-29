@@ -78,11 +78,13 @@ fn sessions() -> Value {
 
 #[derive(clap::Args)]
 pub struct Doctor {
+    /// Unified kernel image to inspect for sections and signatures.
     #[arg(long, default_value = "/boot/efi/EFI/Linux/tungral.efi")]
     uki: PathBuf,
     /// Optional trusted certificate for sbverify.
     #[arg(long)]
     cert: Option<PathBuf>,
+    /// Detached dm-verity hash tree to check with --image.
     #[arg(long, default_value = "/boot/tungral/root.verity")]
     verity: PathBuf,
     /// Verify a detached tree against an image and the running roothash.

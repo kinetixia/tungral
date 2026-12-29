@@ -14,7 +14,9 @@ with tempfile.TemporaryDirectory() as temp:
     subprocess.run([root / "scripts/release.sh", "--dry-run", out], check=True)
     assert not any(out.glob("*.asc")) and not any(out.glob("*.sig"))
     with tarfile.open(next(out.glob("*-source.tar.gz"))) as source:
-        assert any(p.endswith("/LICENSE") for p in source.getnames())
+        for filename in ("LICENSE", "README.md", "CHANGELOG.md", "TRADEMARK.md",
+                         "docs/images/banner.webp", "docs/images/banner-still.webp"):
+            assert any(p.endswith("/" + filename) for p in source.getnames()), filename
     doc = json.loads((out / "sources.cdx.json").read_text())
     assert doc["bomFormat"] == "CycloneDX" and doc["specVersion"] == "1.5"
     packages = {(c["name"], c["version"]) for c in doc["components"]}

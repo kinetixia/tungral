@@ -1,5 +1,7 @@
 [package]
 name = "tungrald"
+description = "Read-only system security reports over D-Bus"
+repository.workspace = true
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

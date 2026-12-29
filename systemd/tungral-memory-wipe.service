@@ -1,5 +1,5 @@
 [Unit]
-Description=Scrub a bounded pool of free memory late in shutdown
+Description=Scrub a bounded memory allocation during shutdown
 DefaultDependencies=no
 After=local-fs.target
 Before=sysinit.target shutdown.target umount.target

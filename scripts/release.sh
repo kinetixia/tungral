@@ -15,7 +15,7 @@ scripts/sbom.sh "$out/sources.cdx.json"
 git archive --format=tar --prefix="tungral-$version/" HEAD | gzip -n > "$out/tungral-$version-source.tar.gz"
 git rev-parse HEAD > "$out/REVISION"
 if [[ $dry == yes ]]; then
-    echo 'Dry run. HEAD source archive and working-tree SBOM only. No signing attempted.'
+    echo 'Dry run complete. The archive uses HEAD and the SBOM uses the working tree. No files were signed.'
     exit 0
 fi
 cargo build --locked --release --workspace

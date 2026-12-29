@@ -1,6 +1,6 @@
-# OpSec Score
+# Kernel and boot score
 
-The score measures compliance with the local kernel and boot baseline. Every check has equal weight. The calculation rounds `100 × passed / total` down to an integer and returns zero for an empty list. Missing readings stay in the denominator. The JSON report includes the expected value, the observation or `null` and the pass flag.
+The panel shows the percentage of local kernel and boot checks that passed. Every check has equal weight. The calculation rounds `100 × passed / total` down to an integer and returns zero for an empty list. Missing readings stay in the denominator. The JSON report includes the expected value, the observation or `null` and the pass flag.
 
 | Scope | Checks | Pass condition |
 | --- | ---: | --- |

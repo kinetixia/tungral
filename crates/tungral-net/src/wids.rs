@@ -3,8 +3,8 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::VecDeque, time::Duration};
 
-// TShark normally emits the one-byte RSN suite type. Compare names and
-// numbers in the same representation while keeping FT and non-FT distinct.
+/// Normalize a baseline name or TShark suite number to the one-byte RSN type.
+/// For example, SAE is 8 and FT-SAE is 9. They are distinct authentication methods.
 pub fn akm_type(raw: &str) -> Option<u8> {
     let value = raw.trim();
     if value.bytes().all(|c| c.is_ascii_digit()) {
@@ -147,6 +147,12 @@ mod tests {
     #[test]
     fn named_and_numeric_akm_match_the_same_frames() {
         let template = include_str!("../../../configs/wids.json");
+        assert_eq!(Baseline::parse(template).unwrap().akm, 8);
+        let with_akm = |input: &str| {
+            let mut config: serde_json::Value = serde_json::from_str(template).unwrap();
+            config["akm"] = serde_json::from_str(input).unwrap();
+            Baseline::parse(&config.to_string())
+        };
         for (name, number) in [
             ("802.1x", 1),
             ("psk", 2),
@@ -160,12 +166,12 @@ mod tests {
                 format!(r#""{number}""#),
                 number.to_string(),
             ] {
-                let baseline = Baseline::parse(&template.replace(r#""8""#, &input)).unwrap();
+                let baseline = with_akm(&input).unwrap();
                 assert_eq!(baseline.akm, number);
             }
         }
         for input in [r#""sae""#, r#""SAE""#, r#""8""#, "8"] {
-            let baseline = Baseline::parse(&template.replace(r#""8""#, input)).unwrap();
+            let baseline = with_akm(input).unwrap();
             let mut d = Detector::default();
             for observed in ["8", "sae", "SaE", "ft-sae", "2", "unknown", ""] {
                 let line = format!("8\t74657374\t02:00:00:00:00:01\t{observed}\t5180\t\t\t");
@@ -180,7 +186,7 @@ mod tests {
             }
         }
         for invalid in [r#""bogus""#, r#""""#, r#""256""#, "-1", "256", "null"] {
-            assert!(Baseline::parse(&template.replace(r#""8""#, invalid)).is_err());
+            assert!(with_akm(invalid).is_err());
         }
     }
 

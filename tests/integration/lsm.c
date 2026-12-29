@@ -13,8 +13,10 @@
 
 int main(int argc, char **argv)
 {
-    if (argc != 2 || (strcmp(argv[1], "monitor") && strcmp(argv[1], "enforce")))
+    if (argc != 2 || (strcmp(argv[1], "monitor") && strcmp(argv[1], "enforce"))) {
+        fputs("Usage: probe monitor|enforce\n", stderr);
         return 2;
+    }
     int restricted = getuid() != 0 && !strcmp(argv[1], "enforce");
     pid_t child = fork();
     if (child < 0)

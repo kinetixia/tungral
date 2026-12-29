@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Select a complete workspace BOM or emit CycloneDX 1.5 from the locked graph."""
+"""Select a workspace inventory or build CycloneDX 1.5 from locked Cargo metadata.
+
+The inventory covers the Rust dependency graph for the target platform.
+Collect system tools and installed binaries separately.
+"""
 import json
 from pathlib import Path
 import sys

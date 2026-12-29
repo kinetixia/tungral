@@ -16,6 +16,7 @@ pub struct Audit {
     /// Include DISA hardening topics with related NIST control families.
     #[arg(long)]
     stig: bool,
+    /// Print the selected CIS or STIG checks as a Markdown table instead of JSON.
     #[arg(long)]
     markdown: bool,
 }

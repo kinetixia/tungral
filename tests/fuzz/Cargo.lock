@@ -498,6 +498,7 @@ name = "tungral-fuzz"
 version = "0.2.0"
 dependencies = [
  "libfuzzer-sys",
+ "serde_json",
  "tungral-kernel",
  "tungral-net",
  "tungral-sandbox",

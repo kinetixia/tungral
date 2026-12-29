@@ -1,3 +1,4 @@
+# The native sandbox runs offline. The TCP allowlist does not provide a network route.
 name = "balanced"
 backend = "native"
 memory_mib = 2048

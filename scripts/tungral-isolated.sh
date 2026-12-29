@@ -4,7 +4,8 @@ set -euo pipefail
 profile=tinfoil-max
 if [[ ${1:-} == --profile ]]; then profile=${2:?missing profile}; shift 2; fi
 if [[ $# == 0 || ! $1 =~ ^/usr/(local/)?bin/[a-zA-Z0-9._+-]+$ || ! -x $1 || ! -f $1 ]]; then
-    echo 'Usage: tungral-isolated [--profile NAME] /usr/bin/program [arguments...]' >&2
+    echo 'Usage: tungral-isolated [--profile balanced|tinfoil-max|amnesia] /absolute/path/to/program [arguments...]' >&2
+    echo 'Use an executable in /usr/bin or /usr/local/bin.' >&2
     exit 2
 fi
 case $profile in
