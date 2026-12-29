@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Only change files owned by these operations. Never restart a live user manager.
-use super::{Store, atomic, timestamp};
+use super::{SYSCTL, Store, atomic, irreversible, settings, timestamp};
+use crate::meets;
 use anyhow::{Context, Result, bail, ensure};
 use rustix::process::geteuid;
 use serde_json::json;
@@ -13,6 +14,12 @@ use std::{
 
 const SESSION: &str = "/etc/systemd/system/user@.service.d/60-tungral.conf";
 const LIMITS: &str = "/etc/security/limits.d/60-tungral.conf";
+/// The published drop-in. Its `RestrictSUIDSGID=` makes `openat2` fail with ENOSYS, which stops
+/// bubblewrap. Commit replaces it and rollback removes it.
+pub const PUBLISHED_SESSION: &str = "# Managed by Tungral session-harden\n[Service]\n\
+LimitCORE=0\nNoNewPrivileges=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n";
+/// Sorts after `99-sysctl.conf`, so these values are applied last.
+const PERSIST: &str = "/etc/sysctl.d/99-tungral.conf";
 
 fn current(path: &Path) -> Result<Option<String>> {
     match fs::symlink_metadata(path) {
@@ -174,8 +181,9 @@ fn session_policy(
     let targets = files.map(|(path, text)| (path, enable.then_some(text)));
     let needed = |path: &Path, before: Option<&str>| {
         let written = files.iter().find(|f| f.0 == path).map(|f| f.1);
+        let published = path == files[0].0 && before == Some(PUBLISHED_SESSION);
         ensure!(
-            before.is_none() || before == written,
+            before.is_none() || before == written || published,
             "Preserving an existing or locally edited file at {}",
             path.display()
         );
@@ -199,17 +207,276 @@ pub fn session(enable: bool) -> Result<()> {
     })
 }
 
+/// Change several files as one. A file that exists must carry one of the marks. `apply` reads
+/// the files and brings the running system in line, after the change and after a rollback.
+pub fn transaction(
+    operation: &str,
+    files: &[(std::path::PathBuf, Option<String>)],
+    marks: &[&str],
+    apply: impl Fn() -> Result<()>,
+) -> Result<()> {
+    ensure!(geteuid().is_root(), "Administrator privileges required");
+    owned_transaction(&Store::host()?, operation, files, marks, apply)
+}
+
+fn owned_transaction(
+    store: &Store,
+    operation: &str,
+    files: &[(std::path::PathBuf, Option<String>)],
+    marks: &[&str],
+    apply: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let targets: Vec<(&Path, Option<&str>)> = files
+        .iter()
+        .map(|(path, text)| (path.as_path(), text.as_deref()))
+        .collect();
+    let needed = |path: &Path, before: Option<&str>| {
+        ensure!(
+            before.is_none_or(|text| marks.iter().any(|mark| text.contains(mark))),
+            "Preserving a file that Tungral did not write at {}",
+            path.display()
+        );
+        let wanted = targets.iter().any(|(p, t)| *p == path && t.is_some());
+        Ok(before.is_some() || wanted)
+    };
+    change_all(store, operation, &targets, needed, apply)
+}
+
+pub const FIREWALL: &str = "/etc/tungral/firewall.nft";
+/// First line of a saved policy. A file without it is not ours to replace or remove.
+pub const FIREWALL_MARK: &str = "# Saved by tungral firewall --commit --persist.\n";
+
+fn saved_firewall(
+    store: &Store,
+    path: &Path,
+    target: Option<&str>,
+    reload: impl Fn() -> Result<()>,
+) -> Result<()> {
+    let needed = |before: Option<&str>| {
+        ensure!(
+            before.is_none_or(|text| text.starts_with(FIREWALL_MARK)),
+            "Preserving a file that Tungral did not write at {}",
+            path.display()
+        );
+        // The unit state is brought in line even when the text is unchanged.
+        Ok(target.is_some() || before.is_some())
+    };
+    change(store, path, "firewall-persist", target, needed, reload)
+}
+
+/// Save the policy and enable its boot unit, or remove both for a target of None.
+pub fn firewall(target: Option<&str>) -> Result<()> {
+    ensure!(geteuid().is_root(), "Administrator privileges required");
+    let systemctl = |args: &[&str]| -> Result<()> {
+        let status = Command::new("/usr/bin/systemctl").args(args).status()?;
+        ensure!(status.success(), "systemctl {} failed", args.join(" "));
+        Ok(())
+    };
+    // The unit follows the file, so the same step also serves a rollback.
+    let reload = || {
+        systemctl(&["daemon-reload"])?;
+        if Path::new(FIREWALL).exists() {
+            systemctl(&["enable", "tungral-firewall.service"])?;
+            systemctl(&["restart", "tungral-firewall.service"])
+        } else {
+            systemctl(&["disable", "--now", "tungral-firewall.service"])?;
+            // A failed load stays on record until it is reset, although nothing loads now.
+            let failed = Command::new("/usr/bin/systemctl")
+                .args(["is-failed", "--quiet", "tungral-firewall.service"])
+                .status()?;
+            if failed.success() {
+                systemctl(&["reset-failed", "tungral-firewall.service"])?;
+            }
+            Ok(())
+        }
+    };
+    saved_firewall(&Store::host()?, Path::new(FIREWALL), target, reload)?;
+    if target.is_none() {
+        reload()?;
+    }
+    Ok(())
+}
+
+/// The saved policy. A live value that is stricter than the baseline is kept.
+fn persisted_text(store: &Store, include_locks: bool) -> Result<String> {
+    let mut text = String::from("# Managed by Tungral sysctl-persist\n");
+    for (key, target) in settings(SYSCTL)? {
+        if irreversible(key) && !include_locks {
+            continue;
+        }
+        let value = match store.value(key) {
+            Ok(live) if meets(key, live, target) => live,
+            _ => target,
+        };
+        text.push_str(&format!("{key} = {value}\n"));
+    }
+    Ok(text)
+}
+
+/// The copy in the state directory records what was written. Any other content is not ours.
+fn persist(store: &Store, path: &Path, text: Option<&str>) -> Result<()> {
+    let record = store.state.join("sysctl-persist.conf");
+    let recorded = current(&record)?;
+    let found = current(path)?;
+    let foreign = found.is_some() && found != recorded && found.as_deref() != text;
+    // A refused file keeps its record, so that restoring its content makes it removable again.
+    let needed = |file: &Path, before: Option<&str>| {
+        ensure!(
+            !foreign || file == record,
+            "Preserving an existing or locally edited file at {}",
+            path.display()
+        );
+        Ok(!foreign && before != text)
+    };
+    // The record is written first and removed last.
+    let mut files = [(record.as_path(), text), (path, text)];
+    if text.is_none() {
+        files.reverse();
+    }
+    change_all(store, "sysctl-persist", &files, needed, || Ok(()))
+}
+
+/// The path and content that `sysctl_persist` would write.
+pub fn persisted_file(include_locks: bool) -> Result<(&'static str, String)> {
+    Ok((PERSIST, persisted_text(&Store::host()?, include_locks)?))
+}
+
+/// Save the sysctl policy for later boots, or remove the saved file. Live values do not change.
+pub fn sysctl_persist(enable: bool, include_locks: bool) -> Result<()> {
+    ensure!(geteuid().is_root(), "Administrator privileges required");
+    let store = Store::host()?;
+    let text = enable
+        .then(|| persisted_text(&store, include_locks))
+        .transpose()?;
+    persist(&store, Path::new(PERSIST), text.as_deref())
+}
+
+const MODULES: &str = "/etc/modprobe.d/60-tungral.conf";
+const MODULE_RULES: &str = include_str!("../../../../configs/modprobe.d/60-tungral.conf");
+const IPSEC_RULES: &str = include_str!("../../../../configs/modprobe.d/60-tungral-ipsec.conf");
+
+/// The path and content that `modules` would write.
+pub fn module_file(block_ipsec: bool) -> (&'static str, String) {
+    let extra = if block_ipsec { IPSEC_RULES } else { "" };
+    (MODULES, format!("{MODULE_RULES}{extra}"))
+}
+
+/// Listed modules that are loaded now. A rule only stops later loading. None when unknown.
+pub fn loaded_modules(block_ipsec: bool) -> Option<Vec<String>> {
+    let loaded = crate::read("/proc/modules")?;
+    let loaded: Vec<&str> = loaded
+        .lines()
+        .filter_map(|line| line.split_ascii_whitespace().next())
+        .collect();
+    Some(
+        module_file(block_ipsec)
+            .1
+            .lines()
+            .filter_map(|line| line.strip_prefix("install ")?.split_once(' '))
+            .filter(|(name, _)| loaded.contains(name))
+            .map(|(name, _)| name.to_owned())
+            .collect(),
+    )
+}
+
+/// Only the two published variants count as written by this command.
+fn module_policy(store: &Store, path: &Path, enable: bool, block_ipsec: bool) -> Result<()> {
+    let ours = [module_file(false).1, module_file(true).1];
+    let target = enable.then(|| module_file(block_ipsec).1);
+    let needed = |file: &Path, before: Option<&str>| {
+        ensure!(
+            before.is_none_or(|text| ours.iter().any(|known| known == text)),
+            "Preserving an existing or locally edited file at {}",
+            file.display()
+        );
+        Ok(before != target.as_deref())
+    };
+    let files = [(path, target.as_deref())];
+    change_all(store, "module-harden", &files, needed, || Ok(()))
+}
+
+pub fn modules(enable: bool, block_ipsec: bool) -> Result<()> {
+    ensure!(geteuid().is_root(), "Administrator privileges required");
+    module_policy(&Store::host()?, Path::new(MODULES), enable, block_ipsec)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{cell::Cell, path::PathBuf};
 
     #[test]
+    fn a_transaction_is_applied_again_after_rollback() {
+        let f = fixture();
+        let first = f.drop_in.with_file_name("first");
+        let second = f.drop_in.with_file_name("second");
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        fs::write(&first, "mark old").unwrap();
+        let files = [
+            (first.clone(), Some("mark new".to_owned())),
+            (second.clone(), Some("mark".to_owned())),
+        ];
+        let calls = Cell::new(0);
+        let apply = || {
+            calls.set(calls.get() + 1);
+            ensure!(calls.get() > 1, "service failed");
+            Ok(())
+        };
+        assert!(owned_transaction(&f.store, "test", &files, &["mark"], apply).is_err());
+        assert_eq!(calls.get(), 2);
+        assert_eq!(fs::read_to_string(&first).unwrap(), "mark old");
+        assert!(!second.exists());
+        fs::write(&second, "theirs").unwrap();
+        assert!(owned_transaction(&f.store, "test", &files, &["mark"], || Ok(())).is_err());
+        assert_eq!(fs::read_to_string(&first).unwrap(), "mark old");
+    }
+
+    #[test]
+    fn saved_firewall_replaces_only_its_own_file_and_rolls_back() {
+        let f = fixture();
+        let path = f.drop_in.with_file_name("firewall.nft");
+        let first = format!("{FIREWALL_MARK}first\n");
+        let second = format!("{FIREWALL_MARK}second\n");
+        saved_firewall(&f.store, &path, Some(&first), || Ok(())).unwrap();
+        let failing = Cell::new(true);
+        let reload = || {
+            ensure!(!failing.replace(false), "unit failed");
+            Ok(())
+        };
+        assert!(saved_firewall(&f.store, &path, Some(&second), reload).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), first);
+        saved_firewall(&f.store, &path, None, || Ok(())).unwrap();
+        assert!(!path.exists());
+        fs::write(&path, "flush ruleset\n").unwrap();
+        for target in [Some(second.as_str()), None] {
+            assert!(saved_firewall(&f.store, &path, target, || Ok(())).is_err());
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), "flush ruleset\n");
+    }
+
+    #[test]
     fn session_policy_matches_existing_installations() {
         assert_eq!(
             session_files()[0].1,
-            "# Managed by Tungral session-harden\n[Service]\nLimitCORE=0\nNoNewPrivileges=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n"
+            "# Managed by Tungral session-harden\n[Service]\nLimitCORE=0\nNoNewPrivileges=yes\nLockPersonality=yes\n"
         );
+    }
+
+    #[test]
+    fn the_published_drop_in_is_replaced_and_removed() {
+        let f = fixture();
+        put(&f.drop_in, PUBLISHED_SESSION);
+        f.apply(true, || Ok(())).unwrap();
+        assert_eq!(f.found(), written());
+        put(&f.drop_in, PUBLISHED_SESSION);
+        f.apply(false, || Ok(())).unwrap();
+        assert_eq!(f.found(), [None, None]);
+        put(&f.drop_in, PUBLISHED_SESSION);
+        assert!(f.apply(true, || bail!("mock failure")).is_err());
+        assert_eq!(f.found(), [Some(PUBLISHED_SESSION.to_owned()), None]);
+        // The old text in the other file is not this command's.
+        put(&f.limits, PUBLISHED_SESSION);
+        assert!(f.apply(true, || Ok(())).is_err());
     }
 
     #[test]
@@ -332,6 +599,82 @@ mod tests {
         f.apply(true, || Ok(())).unwrap();
         assert!(f.apply(false, || bail!("mock failure")).is_err());
         assert_eq!(f.found(), written());
+    }
+
+    #[test]
+    fn saved_sysctls_are_removed_only_while_unchanged() {
+        let f = fixture();
+        let path = f.drop_in.as_path();
+        persist(&f.store, path, Some("a = 1\n")).unwrap();
+        persist(&f.store, path, Some("a = 2\n")).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "a = 2\n");
+        put(path, "a = 3\n");
+        for text in [None, Some("a = 2\n"), Some("a = 4\n")] {
+            // Content equal to the recorded copy would be accepted, "a = 3" is neither.
+            assert!(persist(&f.store, path, text).is_err(), "{text:?}");
+            assert_eq!(fs::read_to_string(path).unwrap(), "a = 3\n");
+        }
+        put(path, "a = 2\n");
+        persist(&f.store, path, None).unwrap();
+        assert!(!path.exists() && !f.store.state.join("sysctl-persist.conf").exists());
+        put(path, "local setting");
+        assert!(persist(&f.store, path, Some("a = 1\n")).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "local setting");
+    }
+
+    #[test]
+    fn module_rules_are_reversible_and_keep_foreign_files() {
+        let f = fixture();
+        let path = f.drop_in.as_path();
+        for ipsec in [false, true] {
+            module_policy(&f.store, path, true, ipsec).unwrap();
+            let text = fs::read_to_string(path).unwrap();
+            assert_eq!(text.contains("install esp4 "), ipsec);
+        }
+        module_policy(&f.store, path, false, false).unwrap();
+        assert!(!path.exists());
+        put(path, "blacklist pcspkr\n");
+        for enable in [true, false] {
+            assert!(module_policy(&f.store, path, enable, false).is_err());
+        }
+        assert_eq!(fs::read_to_string(path).unwrap(), "blacklist pcspkr\n");
+        assert!(f.log().contains("module-harden"));
+    }
+
+    #[test]
+    fn module_rules_leave_needed_modules_alone() {
+        let text = module_file(true).1;
+        let names: Vec<&str> = text
+            .lines()
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                let words: Vec<_> = line.split(' ').collect();
+                assert_eq!((words[0], words[2]), ("install", "/bin/false"), "{line}");
+                words[1]
+            })
+            .collect();
+        for needed in [
+            "algif_hash",
+            "algif_skcipher",
+            "af_alg",
+            "dm_crypt",
+            "dm_verity",
+            "vfat",
+            "ext4",
+            "nls_cp437",
+            "bluetooth",
+            "cfg80211",
+            "tun",
+            "wireguard",
+            "nf_tables",
+            "autofs4",
+            "fuse",
+            "efivarfs",
+            "bnep",
+        ] {
+            assert!(!names.contains(&needed), "{needed}");
+        }
+        assert!(names.contains(&"algif_aead") && names.contains(&"rxrpc"));
     }
 
     #[test]

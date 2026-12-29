@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Only the embedded sysctl baseline supplies writable keys and target values.
 //! Apply reversible settings first and record changes for recovery during the same boot.
+pub mod kernel_args;
 pub mod managed;
 pub mod storage;
 use super::{SYSCTL, profile};
@@ -29,7 +30,9 @@ pub struct Change {
 fn irreversible(key: &str) -> bool {
     matches!(
         key,
-        "kernel.yama.ptrace_scope" | "kernel.unprivileged_bpf_disabled"
+        "kernel.yama.ptrace_scope"
+            | "kernel.unprivileged_bpf_disabled"
+            | "kernel.kexec_load_disabled"
     )
 }
 
@@ -99,8 +102,22 @@ impl Store {
                 .to_owned(),
         })
     }
+    fn path(&self, key: &str) -> PathBuf {
+        self.sys.join(key.replace('.', "/"))
+    }
+    /// Baseline keys that this kernel does not have. Apply leaves them out and audit fails them.
+    fn absent(&self) -> Result<Vec<String>> {
+        Ok(settings(SYSCTL)?
+            .into_iter()
+            .filter(|(key, _)| {
+                matches!(fs::symlink_metadata(self.path(key)),
+                    Err(e) if e.kind() == ErrorKind::NotFound)
+            })
+            .map(|(key, _)| key.to_owned())
+            .collect())
+    }
     fn value(&self, key: &str) -> Result<u64> {
-        let path = self.sys.join(key.replace('.', "/"));
+        let path = self.path(key);
         fs::read_to_string(path)
             .with_context(|| format!("Cannot read {key}"))?
             .trim()
@@ -115,12 +132,13 @@ impl Store {
     }
     fn plan(&self, include_locks: bool) -> Result<Vec<Change>> {
         let mut changes = Vec::new();
+        let absent = self.absent()?;
         for (key, after) in settings(SYSCTL)? {
-            if irreversible(key) && !include_locks {
+            if irreversible(key) && !include_locks || absent.iter().any(|k| k == key) {
                 continue;
             }
             let before = self.value(key)?;
-            if before == after || (key == "vm.mmap_min_addr" && before > after) {
+            if super::meets(key, before, after) {
                 continue;
             }
             changes.push(Change {
@@ -345,7 +363,14 @@ pub fn log_recovery_boot() -> Result<()> {
             "Recovery boot required"
         );
     }
-    let store = Store::host()?;
+    // A recovery is most needed when storage is broken, so a lost record must not withhold it.
+    if let Err(e) = Store::host().and_then(|store| record_recovery_boot(&store)) {
+        eprintln!("Warning: the recovery boot is not recorded in the audit log: {e:#}");
+    }
+    Ok(())
+}
+
+fn record_recovery_boot(store: &Store) -> Result<()> {
     let mut log = store.open_log()?;
     let profile = super::read(&store.active).unwrap_or_else(|| "balanced".to_owned());
     let event = json!({"operation":"recovery-boot","uid":0,"boot_id":store.boot,
@@ -354,6 +379,10 @@ pub fn log_recovery_boot() -> Result<()> {
     writeln!(log, "{event}")?;
     log.sync_all()?;
     Ok(())
+}
+
+pub fn absent() -> Result<Vec<String>> {
+    Store::host()?.absent()
 }
 
 pub fn preview(include_locks: bool) -> Result<Vec<Change>> {
@@ -378,7 +407,8 @@ mod tests {
         for (key, after) in settings(SYSCTL).unwrap() {
             let p = s.sys.join(key.replace('.', "/"));
             fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, if after == 0 { "1" } else { "0" }).unwrap();
+            let loose = after == 0 || key == "kernel.sysrq";
+            fs::write(p, if loose { "1" } else { "0" }).unwrap();
         }
         s
     }
@@ -410,8 +440,8 @@ mod tests {
     fn apply_recover_preserves_edits() {
         let d = tempfile::tempdir().unwrap();
         let s = fixture(d.path());
-        assert_eq!(s.plan(false).unwrap().len(), 7);
-        assert_eq!(s.plan(true).unwrap().len(), 9);
+        assert_eq!(s.plan(false).unwrap().len(), 12);
+        assert_eq!(s.plan(true).unwrap().len(), 15);
         s.execute(Action::Apply("developer", Some(false)), "apply")
             .unwrap();
         assert_eq!(s.value("kernel.kptr_restrict").unwrap(), 2);
@@ -422,6 +452,49 @@ mod tests {
         assert_eq!(s.value("kernel.dmesg_restrict").unwrap(), 0);
         assert_eq!(super::super::read(&s.active).unwrap(), "balanced");
         assert!(s.execute(Action::Recovery, "repeat").unwrap().is_empty());
+    }
+    #[test]
+    fn absent_keys_are_skipped_by_apply_and_recovery() {
+        let d = tempfile::tempdir().unwrap();
+        let s = fixture(d.path());
+        fs::remove_file(s.path("vm.unprivileged_userfaultfd")).unwrap();
+        s.execute(Action::Apply("developer", Some(false)), "apply")
+            .unwrap();
+        assert_eq!(s.value("fs.protected_fifos").unwrap(), 2);
+        assert_eq!(s.absent().unwrap(), ["vm.unprivileged_userfaultfd"]);
+        assert!(s.execute(Action::Recovery, "repair").unwrap().is_empty());
+        assert_eq!(s.value("fs.protected_fifos").unwrap(), 0);
+    }
+    #[test]
+    fn stricter_values_are_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let s = fixture(d.path());
+        s.write("vm.mmap_min_addr", 131072).unwrap();
+        s.write("kernel.sysrq", 0).unwrap();
+        let keys: Vec<_> = s.plan(true).unwrap().into_iter().map(|c| c.key).collect();
+        assert!(!keys.contains(&"vm.mmap_min_addr".to_owned()));
+        assert!(!keys.contains(&"kernel.sysrq".to_owned()));
+        for (value, passes) in [(0, true), (16, true), (176, true), (1, false), (438, false)] {
+            assert_eq!(
+                super::super::meets("kernel.sysrq", value, 176),
+                passes,
+                "{value}"
+            );
+        }
+        assert!(!super::super::meets("vm.mmap_min_addr", 4096, 65536));
+    }
+    #[test]
+    fn an_unwritable_recovery_record_is_an_error_of_its_own() {
+        let d = tempfile::tempdir().unwrap();
+        let s = fixture(d.path());
+        record_recovery_boot(&s).unwrap();
+        let log = fs::read_to_string(s.state.join("audit.jsonl")).unwrap();
+        assert!(log.contains("authentication-required"));
+        let broken = Store {
+            state: PathBuf::from("/proc/tungral-test-state"),
+            ..s
+        };
+        assert!(record_recovery_boot(&broken).is_err());
     }
     #[test]
     fn reason_and_reset() {
@@ -455,7 +528,8 @@ mod tests {
         s.execute(Action::Apply("developer", Some(true)), "test")
             .unwrap();
         let issues = s.execute(Action::Recovery, "recover").unwrap();
-        assert_eq!(issues.len(), 2);
+        assert_eq!(issues.len(), 3);
+        assert_eq!(s.value("kernel.kexec_load_disabled").unwrap(), 1);
         assert_eq!(s.value("kernel.yama.ptrace_scope").unwrap(), 3);
         assert_eq!(s.value("kernel.unprivileged_bpf_disabled").unwrap(), 1);
     }
@@ -472,7 +546,7 @@ mod tests {
             s.execute(Action::Apply("balanced", Some(false)), "test")
                 .is_err()
         );
-        assert_eq!(s.plan(false).unwrap().len(), 7);
+        assert_eq!(s.plan(false).unwrap().len(), 12);
     }
 
     #[test]

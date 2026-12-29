@@ -527,7 +527,9 @@ pub fn residue_warnings(report: &Value) -> Vec<String> {
     let tail = "freed memory beyond the bounded scrub keeps its content after shutdown";
     match report["init_on_free"].as_bool() {
         Some(true) => {}
-        Some(false) => found.push(format!("init_on_free=1 is not in effect, so {tail}.")),
+        Some(false) => found.push(format!(
+            "init_on_free=1 is not in effect, so {tail}. With GRUB, `sudo tungral kernel-args` shows how to set it."
+        )),
         None => found.push(format!(
             "init_on_free=1 cannot be confirmed. Without it {tail}."
         )),

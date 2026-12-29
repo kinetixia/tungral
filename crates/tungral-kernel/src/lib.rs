@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use std::{fs, io::ErrorKind, path::Path};
 pub mod apparmor;
 pub mod deployment;
+pub mod host;
+pub mod visible;
 
 const ACTIVE: &str = "/etc/tungral/active";
 const EFIVARS: &str = "/sys/firmware/efi/efivars";
@@ -131,7 +133,7 @@ fn overridden(cmd: &str, key: &str) -> bool {
     }
 }
 
-fn boot_matches(cmd: &str, flag: &str) -> bool {
+pub(crate) fn boot_matches(cmd: &str, flag: &str) -> bool {
     let key = parameter(flag);
     cmd.split_ascii_whitespace()
         .filter(|word| parameter(word) == key)
@@ -258,6 +260,16 @@ fn check(control: &str, expected: &str, actual: Option<String>) -> Check {
     }
 }
 
+/// True when `actual` is at least as strict as the baseline value of `key`.
+pub(crate) fn meets(key: &str, actual: u64, target: u64) -> bool {
+    match key {
+        "vm.mmap_min_addr" => actual >= target,
+        // 1 enables every SysRq function. Other values are a mask of the enabled ones.
+        "kernel.sysrq" => actual != 1 && actual & !target == 0,
+        _ => actual == target,
+    }
+}
+
 /// Return the percentage of passing kernel and boot checks, rounded down.
 /// Missing observations count toward the total. An empty set scores zero.
 pub fn score(checks: &[Check]) -> usize {
@@ -279,7 +291,15 @@ pub fn audit() -> Result<Value> {
         let (key, value) = line.split_once('=').context("Invalid sysctl")?;
         let key = key.trim();
         let actual = read(format!("/proc/sys/{}", key.replace('.', "/")));
-        checks.push(check(key, value.trim(), actual));
+        let target = value.trim().parse().context("Invalid sysctl value")?;
+        let passed = actual
+            .as_deref()
+            .and_then(|v| v.parse().ok())
+            .is_some_and(|v| meets(key, v, target));
+        checks.push(Check {
+            passed,
+            ..check(key, value.trim(), actual)
+        });
     }
     let boot = read("/proc/cmdline");
     for flag in CMDLINE.split_ascii_whitespace() {
