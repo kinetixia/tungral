@@ -2,12 +2,13 @@
 //! The main process of the transient unit. It ends with the sandbox or with the launcher,
 //! and systemd then kills whatever is left in the unit.
 
+use crate::outcome::{self, Failure, Outcome, Stage};
 use crate::project::{self, Identity};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fd::OwnedFd,
-    io::Errno,
+    io::{Errno, FdFlags, fcntl_setfd},
     process::{Pid, PidfdFlags, pidfd_open},
 };
 use std::{
@@ -151,7 +152,13 @@ fn own_cgroup() -> Result<PathBuf> {
     Ok(Path::new("/sys/fs/cgroup").join(relative))
 }
 
-pub fn bwrap(p: &Profile, runner: &Path, project: Option<RawFd>, cmd: &[OsString]) -> Command {
+pub fn bwrap(
+    p: &Profile,
+    runner: &Path,
+    project: Option<RawFd>,
+    report: Option<(&Path, RawFd)>,
+    cmd: &[OsString],
+) -> Command {
     let mut c = Command::new("/usr/bin/bwrap");
     c.args([
         "--unshare-all",
@@ -195,6 +202,13 @@ pub fn bwrap(p: &Profile, runner: &Path, project: Option<RawFd>, cmd: &[OsString
     } else {
         c.args(["--dir", "/work"]);
     }
+    if let Some((dir, status)) = report {
+        c.arg("--bind")
+            .arg(dir.join(outcome::CONFINE_REPORT))
+            .arg("/report")
+            .arg("--json-status-fd")
+            .arg(status.to_string());
+    }
     c.args([
         "--chdir", "/work", "--", "/runner", "confine", &p.name, "--",
     ])
@@ -204,7 +218,12 @@ pub fn bwrap(p: &Profile, runner: &Path, project: Option<RawFd>, cmd: &[OsString
 
 // runsc takes mount sources as paths. A private mount namespace binds the checked
 // descriptor to a fixed path first, so renaming the original has no effect.
-fn gvisor(runsc: &Path, pin: Option<(RawFd, PathBuf)>, args: &[OsString]) -> Command {
+fn gvisor(
+    runsc: &Path,
+    pin: Option<(RawFd, PathBuf)>,
+    bundle: Option<&Path>,
+    args: &[OsString],
+) -> Command {
     let mut c = match pin {
         Some((fd, target)) => {
             let mut c = Command::new("/usr/bin/bwrap");
@@ -219,7 +238,13 @@ fn gvisor(runsc: &Path, pin: Option<(RawFd, PathBuf)>, args: &[OsString]) -> Com
     };
     // The unprivileged runtime cannot modify the root cgroup. The limits of the
     // enclosing unit were verified instead.
-    c.arg("--ignore-cgroups").args(args);
+    c.arg("--ignore-cgroups");
+    if let Some(bundle) = bundle {
+        c.arg("--log")
+            .arg(bundle.join(outcome::RUNSC_LOG))
+            .arg("--log-format=json");
+    }
+    c.args(args);
     c
 }
 
@@ -235,14 +260,37 @@ fn code(status: ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
-/// Run the sandbox and return its exit status.
+/// Run the sandbox, record what happened and return its exit status.
 pub fn supervise(args: Supervise) -> Result<i32> {
+    let mut stage = Stage::Setup;
+    let result = confined(&args, &mut stage);
+    // The directory is gone if the launcher ended.
+    if let Some(dir) = args.bundle.as_deref().filter(|dir| dir.is_dir()) {
+        match &result {
+            Ok(outcome) => outcome.write(dir)?,
+            Err(e) => Outcome {
+                status: 1,
+                failure: Some(Failure {
+                    stage,
+                    detail: format!("{e:#}"),
+                }),
+            }
+            .write(dir)?,
+        }
+    }
+    Ok(result?.status)
+}
+
+fn confined(args: &Supervise, stage: &mut Stage) -> Result<Outcome> {
     let mut p = tungral_kernel::profile(&args.profile)?;
     if args.runsc.is_some() {
         p.tasks = gvisor_tasks(&p);
     }
+    *stage = Stage::Cgroup;
     let group = own_cgroup()?;
+    *stage = Stage::Limits;
     verify_limits(&group, &p)?;
+    *stage = Stage::Setup;
     let launcher = match args.launcher.watch() {
         Ok(launcher) => launcher,
         Err(e) => {
@@ -255,6 +303,7 @@ pub fn supervise(args: Supervise) -> Result<i32> {
         _ => None,
     };
     let fd = project.as_ref().map(|p| p.dir.as_raw_fd());
+    let mut status_file = None;
     let mut command = match &args.runsc {
         Some(runsc) => {
             ensure!(
@@ -268,17 +317,30 @@ pub fn supervise(args: Supervise) -> Result<i32> {
                 (Some(_), None) => bail!("Missing runtime directory"),
                 (None, _) => None,
             };
-            gvisor(runsc, pin, &args.args)
+            gvisor(runsc, pin, args.bundle.as_deref(), &args.args)
         }
-        None => bwrap(&p, &std::env::current_exe()?, fd, &args.args),
+        None => {
+            let report = match &args.bundle {
+                Some(dir) => {
+                    fs::write(dir.join(outcome::CONFINE_REPORT), "")?;
+                    let file = fs::File::create(dir.join(outcome::BWRAP_STATUS))?;
+                    fcntl_setfd(&file, FdFlags::empty())?;
+                    Some((dir.as_path(), status_file.insert(file).as_raw_fd()))
+                }
+                None => None,
+            };
+            bwrap(&p, &std::env::current_exe()?, fd, report, &args.args)
+        }
     };
     // The sandbox gets a cgroup of its own, which can be frozen while this process runs on.
     // It inherits the group of its parent, so the supervisor enters it for the spawn.
+    *stage = Stage::Cgroup;
     let inner = group.join("sandbox");
     fs::create_dir(&inner).context("Cannot create the sandbox cgroup")?;
     fs::write(inner.join("cgroup.procs"), "0").context("Cannot enter the sandbox cgroup")?;
     let spawned = command.spawn();
     fs::write(group.join("cgroup.procs"), "0").context("Cannot leave the sandbox cgroup")?;
+    *stage = Stage::Setup;
     let mut child = spawned.context("Cannot launch the sandbox")?;
     let sandbox = pidfd_open(Pid::from_child(&child), PidfdFlags::empty())?;
     let mut fds = [
@@ -294,7 +356,15 @@ pub fn supervise(args: Supervise) -> Result<i32> {
             Err(e) => bail!("Cannot watch the sandbox: {e}"),
         }
         if !fds[0].revents().is_empty() {
-            return Ok(code(child.wait()?));
+            let status = child.wait()?;
+            let failure = args.bundle.as_deref().and_then(|dir| match args.runsc {
+                Some(_) => outcome::runsc_failure(dir, status),
+                None => outcome::bwrap_failure(dir, status),
+            });
+            return Ok(Outcome {
+                status: code(status),
+                failure,
+            });
         }
         if !fds[1].revents().is_empty() {
             child.kill()?;
@@ -319,10 +389,22 @@ mod tests {
     #[test]
     fn command_is_data() {
         let p = selected(Some("balanced")).unwrap();
-        let c = bwrap(&p, Path::new("/runner"), Some(7), &["--share-net".into()]);
+        let report = Some((Path::new("/run/b"), 9));
+        let c = bwrap(
+            &p,
+            Path::new("/runner"),
+            Some(7),
+            report,
+            &["--share-net".into()],
+        );
         let a: Vec<_> = c.get_args().map(|s| s.to_str().unwrap()).collect();
         assert!(a.contains(&"--unshare-all") && a.contains(&"--disable-userns"));
         assert!(a.windows(3).any(|w| w == ["--ro-bind-fd", "7", "/work"]));
+        assert!(
+            a.windows(3)
+                .any(|w| w == ["--bind", "/run/b/report", "/report"])
+        );
+        assert!(a.windows(2).any(|w| w == ["--json-status-fd", "9"]));
         assert!(a.ends_with(&["confine", "balanced", "--", "--share-net"]));
     }
 
@@ -331,6 +413,7 @@ mod tests {
         let c = gvisor(
             Path::new("/usr/bin/runsc"),
             Some((7, "/tmp/b/project".into())),
+            Some(Path::new("/tmp/b")),
             &["run".into()],
         );
         let a: Vec<_> = c.get_args().map(|s| s.to_str().unwrap()).collect();
@@ -339,7 +422,15 @@ mod tests {
             a.windows(3)
                 .any(|w| w == ["--ro-bind-fd", "7", "/tmp/b/project"])
         );
-        assert!(a.ends_with(&["--", "/usr/bin/runsc", "--ignore-cgroups", "run"]));
+        assert!(a.ends_with(&[
+            "--",
+            "/usr/bin/runsc",
+            "--ignore-cgroups",
+            "--log",
+            "/tmp/b/runsc.log",
+            "--log-format=json",
+            "run"
+        ]));
     }
 
     #[test]

@@ -228,6 +228,55 @@ def exit_status():
     assert terminal([], ["/usr/bin/sh", "-c", "exit 9"])[0] == 9
 
 
+def outcome_of(backend):
+    """A program's own status is reported as such, also the values that runsc uses itself."""
+    for status in (1, 128, 137):
+        done = run(backend, ["/usr/bin/sh", "-c", f"exit {status}"])
+        said = f"ran in the sandbox and ended with status {status}".encode()
+        assert done.returncode == status and said in done.stderr, done
+        assert b"failed to start" not in done.stderr, done
+    done = run(backend, ["/usr/bin/tungral-no-such-program"])
+    assert done.returncode != 0 and b"failed to start" in done.stderr, done
+    assert b"ran in the sandbox" not in done.stderr, done
+
+
+def program_outcome():
+    outcome_of([])
+
+
+def gvisor_program_outcome():
+    outcome_of(GVISOR)
+
+
+def check():
+    out = subprocess.run([TUNGRAL, "sandbox", "check", "--profile", "developer"], env=ENV,
+                         capture_output=True, text=True, timeout=120)
+    return out.returncode, json.loads(out.stdout)
+
+
+def left_behind():
+    bundles = Path(ENV["XDG_RUNTIME_DIR"]) / "tungral-sandbox"
+    return units() + (os.listdir(bundles) if bundles.is_dir() else []) + processes("tungral-sandbox-")
+
+
+def gvisor_check():
+    code, report = check()
+    assert code == 0 and report["result"] == "ok", report
+    assert wait_for(lambda: not left_behind(), 5), left_behind()
+
+
+def gvisor_refused():
+    """Where gVisor cannot start, both commands say so and why, and nothing stays."""
+    code, report = check()
+    assert code != 0 and report["result"] == "failed" and report["cause"], report
+    done = run(GVISOR, ["/usr/bin/echo", "started"])
+    assert done.returncode != 0 and b"started" not in done.stdout, done
+    assert b"failed to start, the program did not run" in done.stderr, done
+    if report["platform"] == "systrap" and report["ptrace_attach_restricted"]:
+        assert report["cause"] == "attach_denied" and b"ptrace attach" in done.stderr, (report, done)
+    assert wait_for(lambda: not left_behind(), 5), left_behind()
+
+
 def pipes_are_exact():
     data = os.urandom(1 << 20) + b"\x1b\r\n\0"
     done = run([], ["/usr/bin/cat"], input=data)
@@ -378,7 +427,7 @@ tests = [project_links, project_home, project_mounted, terminal_not_inherited, r
          terminal_output_is_escaped, terminal_input_and_tail, exit_status, pipes_are_exact,
          files_are_not_handed_over,
          interrupt, terminate, hangup, quit_signal, keyboard_interrupt, killed_launcher,
-         stopped_launcher]
+         stopped_launcher, program_outcome]
 failed = []
 fuse = bool(shutil.which("bindfs")) and os.access("/dev/fuse", os.W_OK)
 try:
@@ -386,12 +435,16 @@ try:
         tests.append(later_mounts_stay_out)
     else:
         print("skip later mount checks: no bindfs or /dev/fuse", flush=True)
-    if gvisor_available():
+    if not gvisor_available():
+        print("skip gVisor checks: no supported runsc", flush=True)
+    elif check()[1]["result"] != "ok":
+        print(f"gVisor cannot start here, only the refusal is checked: {check()[1]}", flush=True)
+        tests.append(gvisor_refused)
+    else:
         if fuse:
             tests.append(gvisor_later_mounts_stay_out)
-        tests += [gvisor_project, gvisor_task_limit, gvisor_interrupt, gvisor_killed_launcher]
-    else:
-        print("skip gVisor checks: no supported runsc", flush=True)
+        tests += [gvisor_check, gvisor_program_outcome, gvisor_project, gvisor_task_limit,
+                  gvisor_interrupt, gvisor_killed_launcher]
     for test in tests:
         try:
             test()

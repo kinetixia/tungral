@@ -52,7 +52,10 @@ pub fn find(dirs: &[&str]) -> Option<Installation> {
 }
 
 fn probe(path: PathBuf) -> Installation {
-    let version = Command::new(&path)
+    // A runtime that hangs must not hang its callers.
+    let version = Command::new("/usr/bin/timeout")
+        .args(["--signal=KILL", "10"])
+        .arg(&path)
         .arg("--version")
         .output()
         .ok()

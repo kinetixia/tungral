@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The directory that describes a gVisor sandbox lives in the user's runtime directory.
-//! Its name carries the launcher, so a leftover can be told from one in use.
+//! Each sandbox has a directory in the user's runtime directory, for gVisor the OCI bundle and
+//! for both backends the record of the outcome. Its name carries the launcher, so a leftover
+//! can be told from one in use.
 
 use crate::supervise::{self, Process};
 use anyhow::{Context, Result, ensure};

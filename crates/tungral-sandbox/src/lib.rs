@@ -4,10 +4,13 @@
 compile_error!("Linux x86_64 is required");
 
 mod bundle;
+mod check;
+mod outcome;
 mod project;
 mod relay;
 mod runsc;
 mod supervise;
+pub use check::check;
 pub use supervise::{Supervise, supervise};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -31,7 +34,7 @@ use std::{
         },
     },
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus},
 };
 use tungral_kernel::{Backend, Profile, selected};
 
@@ -79,8 +82,9 @@ pub fn runtimes() -> serde_json::Value {
     });
     let firecracker = runtime("firecracker")
         .map(|(path, version)| serde_json::json!({"path":path,"version":version}));
+    let device = fs::symlink_metadata("/dev/kvm").is_ok();
     serde_json::json!({"gvisor":gvisor,"firecracker":firecracker,
-        "kvm_read_write":kvm,"platform":platform(kvm).trim_start_matches("--platform="),
+        "kvm_device":{"present":device,"read_write":kvm},"kvm_read_write":kvm,"platform":platform(kvm).trim_start_matches("--platform="),
         "firecracker_backend":false})
 }
 
@@ -250,10 +254,15 @@ pub fn confine(profile: &Profile, cmd: &[String]) -> Result<()> {
     Err(Command::new(&cmd[0]).args(&cmd[1..]).exec().into())
 }
 
+struct Unit<'a> {
+    name: &'a str,
+    seconds: Option<u32>,
+}
+
 // The arguments of `tungral-sandbox supervise` that both backends share.
 fn unit_command(
     p: &Profile,
-    unit: &str,
+    unit: &Unit,
     project: Option<&project::Project>,
     tasks: u32,
 ) -> Result<Command> {
@@ -266,7 +275,7 @@ fn unit_command(
         "--quiet",
         "--expand-environment=no",
         "--unit",
-        unit,
+        unit.name,
         "-p",
         "NoNewPrivileges=yes",
         "-p",
@@ -282,6 +291,11 @@ fn unit_command(
         &format!("MemoryMax={}M", p.memory_mib),
         "-p",
         &format!("TasksMax={tasks}"),
+    ]);
+    if let Some(seconds) = unit.seconds {
+        c.args(["-p", &format!("RuntimeMaxSec={seconds}s")]);
+    }
+    c.args([
         "--",
         // A mount made later under the project or /usr would propagate into the sandbox,
         // without its read-only flag. The unit starts from a private copy of the mount tree.
@@ -307,18 +321,19 @@ fn unit_command(
 
 fn native(
     p: &Profile,
-    unit: &str,
+    unit: &Unit,
     project: Option<&project::Project>,
     cmd: &[String],
+    dir: &Path,
 ) -> Result<Command> {
     let mut c = unit_command(p, unit, project, p.tasks)?;
-    c.arg("--").args(cmd);
+    c.arg("--bundle").arg(dir).arg("--").args(cmd);
     Ok(c)
 }
 
 fn gvisor(
     p: &Profile,
-    unit: &str,
+    unit: &Unit,
     project: Option<&project::Project>,
     cmd: &[String],
     bundle: &Path,
@@ -432,6 +447,34 @@ fn launch(
     end
 }
 
+// Says whether the sandbox failed or the program ran and ended on its own.
+fn report(outcome: Option<outcome::Outcome>, status: ExitStatus, systrap: bool) {
+    match outcome {
+        Some(outcome::Outcome {
+            failure: Some(failure),
+            ..
+        }) => {
+            let detail = tungral_kernel::visible::line(failure.detail.as_bytes());
+            if failure.stage == outcome::Stage::Runtime {
+                eprintln!("The sandbox stopped without a status of the program: {detail}");
+            } else {
+                eprintln!("The sandbox failed to start, the program did not run: {detail}");
+            }
+            let cause = check::cause(&failure, systrap, check::ptrace_attach_restricted());
+            eprintln!("{} No native retry.", cause.advice());
+        }
+        Some(outcome) => eprintln!(
+            "The program ran in the sandbox and ended with status {}",
+            outcome.status
+        ),
+        None if !check::user_manager() => eprintln!(
+            "The sandbox failed to start. {}",
+            check::Cause::NoUserManager.advice()
+        ),
+        None => eprintln!("The sandbox did not report whether the program ran ({status})"),
+    }
+}
+
 pub fn run(args: Run) -> Result<()> {
     ensure!(
         Path::new("/sys/fs/cgroup/cgroup.controllers").exists(),
@@ -451,15 +494,32 @@ pub fn run(args: Run) -> Result<()> {
         None => None,
     };
     let signals = relay::Signals::register()?;
-    let mut bundle = None;
     let unit = unit_name()?;
+    let unit_spec = Unit {
+        name: &unit,
+        seconds: None,
+    };
     let backend = if args.vm.is_some() {
         &Backend::Gvisor
     } else {
         &p.backend
     };
-    let command = match backend {
-        Backend::Native => native(&p, &unit, project.as_ref(), &args.command)?,
+    // Without a user manager there is often no runtime directory either.
+    let runtime_dir = || {
+        bundle::create().map_err(|e| {
+            if check::user_manager() {
+                e
+            } else {
+                e.context(check::Cause::NoUserManager.advice())
+            }
+        })
+    };
+    let (command, bundle) = match backend {
+        Backend::Native => {
+            let dir = runtime_dir()?;
+            let command = native(&p, &unit_spec, project.as_ref(), &args.command, dir.path())?;
+            (command, dir)
+        }
         Backend::Gvisor => {
             let Some(found) = runsc::find(&runsc::DIRS) else {
                 bail!(
@@ -470,15 +530,16 @@ pub fn run(args: Run) -> Result<()> {
             if let Some(problem) = found.problem {
                 bail!("{problem}. Native fallback is disabled");
             }
-            let bundle = bundle.insert(bundle::create()?);
-            gvisor(
+            let dir = runtime_dir()?;
+            let command = gvisor(
                 &p,
-                &unit,
+                &unit_spec,
                 project.as_ref(),
                 &args.command,
-                bundle.path(),
+                dir.path(),
                 &found.path,
-            )?
+            )?;
+            (command, dir)
         }
     };
     let systrap = command.get_args().any(|arg| arg == "--platform=systrap");
@@ -496,12 +557,7 @@ pub fn run(args: Run) -> Result<()> {
         }
     };
     if !status.success() {
-        if systrap {
-            eprintln!(
-                "gVisor systrap needs ptrace during startup. Enforced attach restrictions can block it. Check tungral doctor and KVM access. No native retry."
-            );
-        }
-        eprintln!("Sandbox or child process failed ({status})");
+        report(outcome::Outcome::read(bundle.path()), status, systrap);
         drop(bundle);
         std::process::exit(
             status
@@ -515,13 +571,28 @@ pub fn run(args: Run) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    const TEST_UNIT: Unit = Unit {
+        name: "test.service",
+        seconds: None,
+    };
     #[test]
     fn both_backends_start_through_the_supervisor() {
         let p = selected(Some("balanced")).unwrap();
         let unit = unit_name().unwrap();
         assert!(unit.starts_with("tungral-sandbox-") && unit.ends_with(".service"));
         assert_ne!(unit, unit_name().unwrap());
-        let c = native(&p, &unit, None, &["--share-net".into()]).unwrap();
+        let spec = Unit {
+            name: &unit,
+            seconds: None,
+        };
+        let c = native(
+            &p,
+            &spec,
+            None,
+            &["--share-net".into()],
+            Path::new("/run/b"),
+        )
+        .unwrap();
         let a: Vec<_> = c.get_args().map(|s| s.to_str().unwrap()).collect();
         assert!(a.windows(2).any(|w| w == ["--unit", &unit]));
         assert!(a.windows(2).any(|w| w == ["supervise", "balanced"]));
@@ -547,7 +618,7 @@ mod tests {
         let p = selected(Some("developer")).unwrap();
         let c = gvisor(
             &p,
-            "test.service",
+            &TEST_UNIT,
             None,
             &["/usr/bin/echo".into(), "ok".into()],
             dir.path(),
@@ -580,7 +651,7 @@ mod tests {
         let p = selected(Some("tinfoil-max")).unwrap();
         let c = gvisor(
             &p,
-            "test.service",
+            &TEST_UNIT,
             None,
             &["/bin/true".into()],
             dir.path(),

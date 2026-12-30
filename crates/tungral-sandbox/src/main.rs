@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand};
+use std::{fs, io::Write};
 use tungral_sandbox::{Run, Supervise, confine, run, supervise};
 #[derive(Parser)]
 #[command(version, about)]
@@ -26,6 +27,15 @@ fn main() -> anyhow::Result<()> {
     match Cli::parse().action {
         Action::Run(args) => run(args),
         Action::Supervise(args) => std::process::exit(supervise(args)?),
-        Action::Confine { profile, cmd } => confine(&tungral_kernel::profile(&profile)?, &cmd),
+        Action::Confine { profile, cmd } => {
+            // Only present in a sandbox. Closed by the exec, so the program never holds it.
+            let report = fs::OpenOptions::new().write(true).open("/report").ok();
+            let result =
+                tungral_kernel::profile(&profile).and_then(|profile| confine(&profile, &cmd));
+            if let (Err(e), Some(mut report)) = (&result, report) {
+                write!(report, "cannot confine or execute the program: {e:#}")?;
+            }
+            result
+        }
     }
 }
