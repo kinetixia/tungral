@@ -94,6 +94,8 @@ RUNSC=none tests/integration/guest-test.sh WORK          # without gVisor
 | `rollback` | A profile load that fails during an upgrade leaves the earlier profiles and files in place. |
 | `lsm-monitor`, `lsm-enforce` | The loader is killed, hung, stopped, started without BTF and given a damaged object, and the unprivileged probes get the same decision throughout. |
 | `lsm-inactive`, `lsm-failing` | Without `bpf` in the `lsm=` list, and with a damaged object at boot, the state is reported as failed and never as enforced. |
+| `home-account`, `home-locked`, `home-missing` | A requested volatile home that is missing stops the boot before a login or a user service, with the reason on the console: after a change of the account, with an edited request, without the boot generator, with a mount that fails and with a masked emergency console. The machine is repaired with the root password at the emergency console, or with `tungral.recovery=1` when root is locked. |
+| `lsm-missing` | Quiet boots without `bpf` in the `lsm=` list and with a loader that keeps failing complete with a user session, name the state once on the console and report `degraded` in `status`, `doctor` and the daemon. The next boot with `bpf` is `enforced`. |
 | `desktop` | `desktop.sh`: NetworkManager, hwsim Wi-Fi, vhci Bluetooth, PipeWire, Xorg, Weston and the Tungral programs under enforced profiles with no denial, one result per step. It also runs the `wifi` command up to Suite B 192, firewall trials and DHCP renewal under the firewall. |
 | `desktop-wifi-resume` | NetworkManager reconnects after s2idle. The runner ends the suspend with the QMP power key. |
 

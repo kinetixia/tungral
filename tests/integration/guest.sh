@@ -190,6 +190,51 @@ case ${1:-} in
             done
             echo AMNESIA_REBOOT_OK
         fi ;;
+    home)
+        # The check that stops a boot without its volatile home.
+        check=tungral-volatile-home.service
+        case ${2:-} in
+            writer)
+                # A user service that would write to the home on disk as soon as the account may run anything.
+                install -d -o 1000 -g 1000 /home/alice/.config{,/systemd{,/user{,/default.target.wants}}}
+                printf '[Service]\nType=oneshot\nExecStart=/usr/bin/touch /home/alice/written\n' \
+                    > /home/alice/.config/systemd/user/writer.service
+                ln -sfn ../writer.service /home/alice/.config/systemd/user/default.target.wants/writer.service
+                loginctl enable-linger alice
+                wait_for test -e /home/alice/written ;;
+            stopped)
+                # At the emergency console: nothing that serves a user has run.
+                for unit in sysinit.target basic.target systemd-user-sessions.service systemd-logind.service \
+                    user@1000.service user-1000.slice tgagent.service; do
+                    if systemctl is-active --quiet "$unit"; then fail "$unit is active"; fi
+                done
+                systemctl is-failed --quiet "$check" || fail "$check is not failed"
+                [[ ! -e /home/alice/written && ! -e /home/kept/written ]] || fail 'the home on disk was written'
+                rc=0
+                status=$(tungral amnesia status 2>/dev/null) || rc=$?
+                [[ $rc != 0 && $status == *'"state":"degraded"'* ]] || fail "status $rc: $status"
+                echo HOME_STOPPED_OK ;;
+            open)
+                # After the repair the home on disk is used again, which also shows that the writer works.
+                read_status
+                [[ $status == *'"configured":false'* ]] || fail 'a policy is still configured'
+                wait_for test -e /home/alice/written
+                [[ $(< /home/alice/original.txt) == 'original home content' ]] || fail 'the home lost its content'
+                systemctl is-active --quiet systemd-user-sessions.service || fail 'logins are not open'
+                echo HOME_OPEN_OK ;;
+            upgrade)
+                # The check arrives in a running system whose request is from an earlier boot. It must not end it.
+                printf '# Managed by Tungral amnesia\nalice 1000 1000\nboot 99999999-2222-4333-8444-555555555555\n' \
+                    > /etc/tungral/amnesia.conf
+                systemctl start "$check" || fail "$check failed in a running system"
+                log=$(journalctl -b -u "$check" -o cat)
+                [[ $log == *'The system is already up'* ]] || fail "the check does not say why it goes on: $log"
+                systemctl is-active --quiet sysinit.target || fail 'the running system was stopped'
+                if systemctl is-active --quiet emergency.target; then fail 'emergency mode in a running system'; fi
+                tungral amnesia off
+                systemctl stop "$check" ;;
+            *) fail 'expected home writer, stopped, open or upgrade' ;;
+        esac ;;
     restored)
         # Run after "tungral amnesia off" and another reboot of the same disk.
         boot_pass
@@ -598,7 +643,9 @@ WRAPPER
             # Boot this case after damaging the object, with a copy of it in /var/lib/tungral-test.
             # The boot goes on without enforcement, and the loader is retried until the fault is gone.
             systemctl is-active --quiet sysinit.target || fail 'sysinit.target was not reached'
-            [[ $(systemctl show -p ActiveState --value "$unit") == activating ]] || fail "$unit is not retried"
+            # An attempt and the command after it take a moment, the wait for the next attempt is longer.
+            waiting() { [[ $(systemctl show -p SubState --value "$unit") == auto-restart* ]]; }
+            wait_for waiting
             [[ $(/usr/local/libexec/tungral/tungral-monitor --verify) == absent ]] || fail 'a set is pinned'
             tungral doctor > /run/diagnostics || [[ $? == 3 ]]
             grep -F 'HIGH: the LSM loader keeps failing' /run/diagnostics
@@ -606,13 +653,56 @@ WRAPPER
             install -m644 /var/lib/tungral-test/lsm.o /usr/local/libexec/tungral/tungral_lsm.bpf.o
             wait_for systemctl is-active --quiet "$unit"
             [[ $(/usr/local/libexec/tungral/tungral-monitor --verify) == enforce ]] || fail 'not enforced'
+        elif [[ $mode == missing || $mode == looping ]]; then
+            # No bpf in the lsm= list, or a damaged object. The boot and user sessions go on.
+            systemctl is-active --quiet sysinit.target || fail 'sysinit.target was not reached'
+            [[ ! -e /run/nologin ]] || fail 'logins are refused'
+            as_user systemctl --user list-units --no-legend > /dev/null || fail 'no user session'
+            reason='the LSM loader keeps failing'
+            if [[ $mode == missing ]]; then reason='bpf is not in the active LSM list'; fi
+            degraded() {
+                tungral "$@" > /run/report || [[ $? == 3 ]]
+                cat /run/report
+                grep -F '"lsm_state": "degraded"' /run/report
+                grep -F "$reason" /run/report
+            }
+            degraded status --json
+            degraded doctor
+            # An ordinary user cannot read the pins and is told the same.
+            as_user tungral status > /run/report || [[ $? == 3 ]]
+            cat /run/report
+            grep -E '^lsm_state +degraded$' /run/report
+            grep -F "$reason" /run/report
+            systemctl start tungrald.service
+            wait_for busctl status io.github.kinetixia.Tungral1
+            busctl call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 \
+                io.github.kinetixia.Tungral1 Status > /run/report
+            grep -F 'lsm_state\":\"degraded' /run/report || fail "the daemon does not say degraded: $(< /run/report)"
+            # The panel's own call, as the user who runs it.
+            as_user aa-exec -p tungral-panel -- /usr/local/bin/tungral status --json > /run/report || [[ $? == 3 ]]
+            grep -F '"lsm_state": "degraded"' /run/report
+            dmesg > /run/kernel-log
+            if grep -E 'apparmor="DENIED".*profile="tungral' /run/kernel-log; then fail 'AppArmor denials above'; fi
+        elif [[ $mode == present ]]; then
+            [[ ! -e /run/tungral-lsm/failed ]] || fail 'a failure is noted on a boot that enforces'
+            for action in 'status --json' doctor; do
+                read -ra words <<< "$action"
+                tungral "${words[@]}" > /run/report || [[ $? == 3 ]]
+                grep -F '"lsm_state": "enforced"' /run/report
+                grep -F '"lsm_issues": []' /run/report
+            done
+            as_user tungral status > /run/report || [[ $? == 3 ]]
+            grep -E '^lsm_state +unknown \(root is needed' /run/report
         else
             # Each run needs a fresh loader in the given mode.
             count=0
             if [[ $mode == enforce ]]; then count=1; fi
             # With the sysctl set, the kernel would refuse the unprivileged load without the hook.
             unprivileged_bpf=$(< /proc/sys/kernel/unprivileged_bpf_disabled)
-            trap 'echo "$unprivileged_bpf" > /proc/sys/kernel/unprivileged_bpf_disabled || true' EXIT
+            # A failure must not leave the loop of watch_start behind, which would keep the output open.
+            watcher=
+            trap 'echo "$unprivileged_bpf" > /proc/sys/kernel/unprivileged_bpf_disabled || true
+                [[ -z $watcher ]] || kill "$watcher" || true' EXIT
             echo 0 > /proc/sys/kernel/unprivileged_bpf_disabled
             denials() {
                 sed -n 's/.*"denied_bpf_load":\([0-9]*\),"denied_ptrace_attach":\([0-9]*\).*/\1 \2/p' "$report"
@@ -653,6 +743,7 @@ WRAPPER
             watch_end() {
                 kill "$watcher"
                 wait "$watcher" || true
+                watcher=
                 [[ -s /run/lsm-tries && ! -s /run/lsm-bad ]] || fail "an unprivileged attempt changed during: $1"
                 echo "$1: $(wc -l < /run/lsm-tries) attempts, all as expected for $mode"
             }
@@ -721,9 +812,8 @@ WRAPPER
             truncate -s 100 "$object"
             watch_start
             if systemctl restart "$unit"; then fail 'the start with a damaged object succeeded'; fi
-            retried() { (( $(show NRestarts) >= 4 )); }
+            retried() { (( $(show NRestarts) >= 4 )) && [[ $(show SubState) == auto-restart* ]]; }
             wait_for retried
-            [[ $(show ActiveState) == activating ]] || fail 'the failing loader is not waiting for a retry'
             systemctl show -p SubState -p Result -p NRestarts -p RestartUSecNext "$unit"
             systemctl --failed --no-legend --plain > /run/lsm-failed
             echo "listed by systemctl --failed: $(grep -cF "$unit" /run/lsm-failed || true)"
@@ -740,7 +830,7 @@ WRAPPER
         fi
         echo "LSM_OK $mode" ;;
     *)
-        echo 'Expected audit, session, mounts, restored, panic, scrub, shutdown, gvisor, gvisor-kvm, gvisor-refused,' >&2
-        echo 'profiles, rollback SOURCE or lsm monitor|enforce|inactive|failing' >&2
+        echo 'Expected audit, session, mounts, home writer|stopped|open|upgrade, restored, panic, scrub, shutdown, gvisor, gvisor-kvm, gvisor-refused,' >&2
+        echo 'profiles, rollback SOURCE or lsm monitor|enforce|inactive|failing|missing|looping|present' >&2
         exit 2 ;;
 esac

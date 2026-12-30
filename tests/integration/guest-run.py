@@ -90,7 +90,8 @@ class Guest:
         if self.process.poll() is not None:
             raise Failed(f"the guest ended during {what}, see {self.log_path}")
 
-    def boot(self, args="", lsm=LSM, cpus=2, memory=2048, drives=(), ready=900):
+    def boot(self, args="", lsm=LSM, cpus=2, memory=2048, drives=(), ready=900, typed=False):
+        """With typed, the serial console takes input and the boot is not expected to complete."""
         self.stop()
         self.boots += 1
         self.log_path = self.directory / f"boot-{self.boots}.serial.log"
@@ -98,13 +99,16 @@ class Guest:
                         f"audit_backlog_limit=8192 systemd.show_status=1 {lsm} tungral.test=1 {args}").strip()
         self.log_path.write_text(f"# {evidence()}\n# {cpus} CPU, {memory} MiB, {command_line}\n")
         sockets = Path(self.run_.sockets)
-        agent, qmp = sockets / "agent", sockets / "qmp"
-        for path in (agent, qmp):
+        agent, qmp, console = sockets / "agent", sockets / "qmp", sockets / "console"
+        for path in (agent, qmp, console):
             path.unlink(missing_ok=True)
+        serial = f"file,id=console,path={self.log_path},append=on"
+        if typed:
+            serial = f"socket,id=console,path={console},server=on,wait=on,logfile={self.log_path},logappend=on"
         qemu = ["qemu-system-x86_64", "-accel", "kvm" if KVM else "tcg,thread=multi", "-cpu", "host" if KVM else "max",
                 "-smp", str(cpus), "-m", str(memory), "-display", "none", "-vga", "std", "-monitor", "none",
                 "-no-reboot", "-nic", "none", "-audiodev", "none,id=sound", "-device", "qemu-xhci", "-device", "usb-tablet",
-                "-chardev", f"file,id=console,path={self.log_path},append=on", "-serial", "chardev:console",
+                "-chardev", serial, "-serial", "chardev:console",
                 "-chardev", f"socket,id=agent,path={agent},server=on,wait=off", "-serial", "chardev:agent",
                 "-qmp", f"unix:{qmp},server=on,wait=off",
                 "-kernel", str(self.run_.disks / "vmlinuz"), "-initrd", str(self.run_.disks / "initrd.img"),
@@ -114,6 +118,12 @@ class Guest:
         with open(self.directory / "qemu.log", "ab") as errors:
             self.process = subprocess.Popen(qemu, stdin=subprocess.DEVNULL, stdout=errors, stderr=errors)
         deadline = time.monotonic() + 60
+        if typed:
+            while not console.exists() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            self.console, self.read = socket.socket(socket.AF_UNIX), 0
+            self.console.connect(str(console))
+            self.console.settimeout(1)
         while not agent.exists():
             if self.process.poll() is not None or time.monotonic() > deadline:
                 raise Failed(f"QEMU did not start, see {self.directory}/qemu.log")
@@ -123,7 +133,52 @@ class Guest:
         self.channel.connect(str(agent))
         self.channel.settimeout(1)
         self.pending, self.sequence = b"", 0
-        self.line(lambda line: line == b"ready", ready, "boot")
+        if not typed:
+            self.line(lambda line: line == b"ready", ready, "boot")
+
+    def drain(self):
+        """QEMU keeps what the console prints in the log. Reading it here keeps the guest from waiting."""
+        try:
+            if not self.console.recv(65536):
+                time.sleep(1)
+        except TimeoutError:
+            pass
+
+    def prints(self, text, seconds=600):
+        """Wait for a text on the console after the last one that was found."""
+        deadline = time.monotonic() + seconds
+        while (at := self.serial().find(text.encode(), self.read)) < 0:
+            self.drain()
+            self.alive(f"the wait for {text!r}")
+            if time.monotonic() > deadline:
+                raise Failed(f"the console does not print {text!r} within {seconds} s, see {self.log_path}")
+        self.read = at + len(text)
+
+    def types(self, text):
+        time.sleep(1)
+        self.console.sendall(text.encode() + b"\n")
+
+    def closed(self, seconds):
+        """No service of the normal boot starts, which the command channel is one of."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            self.drain()
+            self.alive("a stopped boot")
+        self.channel.settimeout(0.1)
+        try:
+            data = self.channel.recv(65536)
+        except TimeoutError:
+            data = b""
+        if data or b"login: " in self.serial():
+            raise Failed(f"a boot without its volatile home reached a login or a service, see {self.log_path}")
+
+    def console_down(self, seconds=300):
+        deadline = time.monotonic() + seconds
+        while self.process.poll() is None:
+            self.drain()
+            if time.monotonic() > deadline:
+                raise Failed(f"the machine did not go down within {seconds} s, see {self.log_path}")
+        self.scan()
 
     def line(self, wanted, seconds, what, watch=None):
         deadline = time.monotonic() + seconds
@@ -203,14 +258,14 @@ class Guest:
         self.detached("systemctl poweroff")
         self.down()
 
-    def qmp(self, command):
+    def qmp(self, command, **arguments):
         with socket.socket(socket.AF_UNIX) as control:
             control.settimeout(30)
             control.connect(str(self.qmp_path))
             stream = control.makefile("rw")
             stream.readline()
-            for request in ("qmp_capabilities", command):
-                stream.write(json.dumps({"execute": request}) + "\n")
+            for request in ({"execute": "qmp_capabilities"}, {"execute": command, "arguments": arguments}):
+                stream.write(json.dumps(request) + "\n")
                 stream.flush()
                 while not {"return", "error"} & json.loads(stream.readline()).keys():
                     pass
@@ -329,6 +384,100 @@ def amnesia(run):
         if number == 2:
             guest.sh("tungral amnesia off")
         guest.poweroff()
+
+
+STOPPED = "Tungral stopped this boot before anyone can log in."
+RECOVERY = "tungral.recovery=1 init_on_free=1"
+
+
+def emergency(guest, reason):
+    """The boot stops with the reason, and the root password opens the emergency console."""
+    guest.boot("init_on_free=1", typed=True)
+    guest.prints(STOPPED)
+    guest.prints(reason)
+    guest.prints("enter the root password below")
+    guest.prints("Enter root password for system maintenance")
+    guest.closed(20)
+    guest.types("tungral-test")
+    guest.types("guest.sh home stopped")
+    guest.prints("HOME_STOPPED_OK", 300)
+
+
+@case("home-account")
+def home_account(run):
+    """The account changes after the request. Root repairs the machine at the emergency console."""
+    guest = run.booted("init_on_free=1")
+    guest.sh("guest.sh home upgrade")
+    guest.sh("echo root:tungral-test | chpasswd && guest.sh home writer")
+    guest.sh("SUDO_UID=1000 tungral amnesia on --home-tmpfs 2>&1 | tee /run/on && ! grep 'no usable password' /run/on")
+    guest.sh("sed -i 's/^alice:x:1000:1000:/alice:x:1000:100:/' /etc/passwd && rm -f /home/alice/written")
+    guest.poweroff()
+    emergency(guest, "/etc/passwd does not match the account saved for /home/alice")
+    guest.types("tungral amnesia off && systemctl reboot")
+    guest.console_down()
+    guest.boot("init_on_free=1")
+    guest.expect("guest.sh home open", "HOME_OPEN_OK")
+
+
+@case("home-locked")
+def home_locked(run):
+    """Root is locked, so the emergency console stays closed and tungral.recovery=1 is the way in."""
+    guest = run.booted("init_on_free=1")
+    guest.sh("passwd --lock root && guest.sh home writer")
+    guest.expect("SUDO_UID=1000 tungral amnesia on --home-tmpfs 2>&1", "The root account has no usable password")
+    guest.sh("echo '# edited by hand' >> /etc/tungral/amnesia.conf && rm -f /home/alice/written")
+    guest.poweroff()
+    guest.boot("init_on_free=1", typed=True)
+    for _ in range(3):
+        guest.prints(STOPPED)
+        guest.prints("was not written by Tungral")
+        guest.prints("restart with the recovery entry, or with tungral.recovery=1")
+        guest.prints("sudo tungral amnesia off --set-aside")
+        guest.prints("the root account is locked")
+        guest.closed(10)
+        # sulogin offers Enter to continue, which starts the normal boot again.
+        guest.types("")
+    guest.prints(STOPPED)
+    guest.closed(20)
+    guest.boot(RECOVERY)
+    guest.expect("tungral amnesia status", '"state":"recovery"')
+    guest.sh("! tungral amnesia off && tungral amnesia off --set-aside && "
+             "grep 'edited by hand' /etc/tungral/amnesia.conf.set-aside-1")
+    guest.poweroff()
+    guest.boot("init_on_free=1")
+    guest.expect("guest.sh home open", "HOME_OPEN_OK")
+
+
+@case("home-missing")
+def home_missing(run):
+    """Without the boot generator, with a mount that fails and without an emergency console."""
+    guest = run.booted("init_on_free=1")
+    guest.sh("echo root:tungral-test | chpasswd && guest.sh home writer")
+    guest.sh("SUDO_UID=1000 tungral amnesia on --home-tmpfs && rm -f /home/alice/written")
+    guest.sh("mv /etc/systemd/system-generators/tungral-amnesia /root/generator")
+    guest.poweroff()
+    emergency(guest, "/home/alice is not a separate mount.")
+    # A mount point that is a symbolic link is refused, so the mount unit fails.
+    guest.types("mv /root/generator /etc/systemd/system-generators/tungral-amnesia; "
+                "mv /home/alice /home/kept; ln -s kept /home/alice; systemctl reboot")
+    guest.console_down()
+    emergency(guest, "/home/alice is not a separate mount.")
+    guest.types("rm /home/alice; mv /home/kept /home/alice; mv /etc/systemd/system-generators/tungral-amnesia /root/generator; "
+                "systemctl mask emergency.service; systemctl reboot")
+    guest.console_down()
+    guest.boot("init_on_free=1", typed=True)
+    guest.prints(STOPPED)
+    guest.prints("The emergency console is masked or missing.")
+    guest.closed(60)
+    guest.qmp("send-key", keys=[{"type": "qcode", "data": key} for key in ("ctrl", "alt", "delete")])
+    guest.console_down()
+    guest.boot(RECOVERY)
+    guest.sh("timeout 120 sh -c 'until test -e /home/alice/written; do sleep 1; done'")
+    guest.sh("systemctl unmask emergency.service && rm /home/alice/written && "
+             "mv /root/generator /etc/systemd/system-generators/tungral-amnesia")
+    guest.poweroff()
+    guest.boot("init_on_free=1 tungral.pass=1")
+    guest.expect("guest.sh mounts", "AMNESIA_WRITE_OK")
 
 
 @case("firewall")
@@ -480,6 +629,18 @@ def firewall_net(run):
     guest.sh("cd /mnt/share/src && tests/integration/firewall.sh", 900)
 
 
+def announced(guest, times):
+    """The line of a boot without enforcement on the console."""
+    found = guest.serial().count(b"tungral: the BPF LSM is not enforced on this boot. Run: tungral doctor")
+    if found != times:
+        raise Failed(f"the console names the unenforced LSM {found} times, expected {times}, see {guest.log_path}")
+
+
+def retried(guest):
+    guest.sh("timeout 300 sh -c 'until [ $(systemctl show -p NRestarts --value tungral-lsm.service) -ge 3 ]; "
+             "do sleep 1; done'")
+
+
 def lsm_mode(mode):
     def function(run):
         guest = run.booted(lsm=LSM.removesuffix(",bpf") if mode == "inactive" else LSM)
@@ -492,12 +653,41 @@ def lsm_mode(mode):
                      "cp $object /var/lib/tungral-test/lsm.o && truncate -s 100 $object")
             guest.poweroff()
             guest.boot()
+            retried(guest)
         guest.expect(f"guest.sh lsm {mode}", f"LSM_OK {mode}", 1200)
+        # The faults that the enforce run injects leave the pinned set in place.
+        if mode != "monitor":
+            announced(guest, 0 if mode == "enforce" else 1)
     CASES[f"lsm-{mode}"] = (function, {})
 
 
 for mode_name in ("monitor", "enforce", "inactive", "failing"):
     lsm_mode(mode_name)
+
+
+@case("lsm-missing")
+def lsm_missing(run):
+    """Quiet boots without bpf in lsm= and with a loader that keeps failing, then one that enforces."""
+    quiet = "quiet systemd.show_status=auto"
+    guest = run.booted(quiet, lsm=LSM.removesuffix(",bpf"))
+    guest.sh("timeout 300 systemctl is-system-running --wait || true")
+    announced(guest, 1)
+    guest.user_manager()
+    guest.expect("guest.sh lsm missing", "LSM_OK missing")
+    guest.sh("object=/usr/local/libexec/tungral/tungral_lsm.bpf.o; mkdir -p /var/lib/tungral-test && "
+             "cp $object /var/lib/tungral-test/lsm.o && truncate -s 100 $object")
+    guest.poweroff()
+    guest.boot(quiet)
+    retried(guest)
+    announced(guest, 1)
+    guest.user_manager()
+    guest.expect("guest.sh lsm looping", "LSM_OK looping")
+    guest.sh("install -m644 /var/lib/tungral-test/lsm.o /usr/local/libexec/tungral/tungral_lsm.bpf.o")
+    guest.poweroff()
+    guest.boot(quiet)
+    guest.sh("timeout 300 systemctl is-system-running --wait || true")
+    announced(guest, 0)
+    guest.expect("guest.sh lsm present", "LSM_OK present")
 
 
 def desktop_steps(guest, steps, seconds, watch=None):
