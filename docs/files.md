@@ -94,17 +94,25 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-kernel/src/host.rs`](../crates/tungral-kernel/src/host.rs) | Persistence and exposure observations for `doctor` |
 | [`crates/tungral-kernel/src/deployment/storage.rs`](../crates/tungral-kernel/src/deployment/storage.rs) | Volatile storage requests and live state |
 | [`crates/tungral-kernel/src/lib.rs`](../crates/tungral-kernel/src/lib.rs) | Profiles, boot audit and score |
+| [`crates/tungral-kernel/src/probe.rs`](../crates/tungral-kernel/src/probe.rs) | Time and output limits of helper programs, failed checks of a report |
 | [`crates/tungral-kernel/src/visible.rs`](../crates/tungral-kernel/src/visible.rs) | Visible escaping of untrusted terminal text |
+| [`crates/tungral-kernel/tests/corpus.rs`](../crates/tungral-kernel/tests/corpus.rs) | Replay of the escaping and attachment seeds |
 | [`crates/tungral-net/Cargo.toml`](../crates/tungral-net/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-net/src/bin/tungral-wids.rs`](../crates/tungral-net/src/bin/tungral-wids.rs) | Frame reader and aggregate status |
 | [`crates/tungral-net/src/apt.rs`](../crates/tungral-net/src/apt.rs) | Apt sources that the firewall would block |
 | [`crates/tungral-net/src/bluetooth.rs`](../crates/tungral-net/src/bluetooth.rs) | BlueZ controls and idle monitoring |
 | [`crates/tungral-net/src/firewall.rs`](../crates/tungral-net/src/firewall.rs) | Firewall load, persistence and portal exception |
+| [`crates/tungral-net/src/firewall/remote.rs`](../crates/tungral-net/src/firewall/remote.rs) | Detection of a login from the network |
+| [`crates/tungral-net/src/firewall/trial.rs`](../crates/tungral-net/src/firewall/trial.rs) | Time-limited load with automatic restore |
+| [`crates/tungral-net/src/cached.rs`](../crates/tungral-net/src/cached.rs) | Kept answers of system services |
 | [`crates/tungral-net/src/cellular.rs`](../crates/tungral-net/src/cellular.rs) | Modem observation checks |
 | [`crates/tungral-net/src/lib.rs`](../crates/tungral-net/src/lib.rs) | Local status and radio operations |
+| [`crates/tungral-net/src/monitor.rs`](../crates/tungral-net/src/monitor.rs) | Wireless monitor evidence and state |
+| [`crates/tungral-net/src/radios.rs`](../crates/tungral-net/src/radios.rs) | Radio switches and service state |
 | [`crates/tungral-net/src/offline.rs`](../crates/tungral-net/src/offline.rs) | Offline accounts: firewall set, bus policy and socket access |
 | [`crates/tungral-net/src/wids.rs`](../crates/tungral-net/src/wids.rs) | Wireless baseline parser and passive detector |
-| [`crates/tungral-net/src/wifi.rs`](../crates/tungral-net/src/wifi.rs) | NetworkManager radio and profile settings |
+| [`crates/tungral-net/src/wifi.rs`](../crates/tungral-net/src/wifi.rs) | NetworkManager radio, profile settings and their undo |
+| [`crates/tungral-net/tests/corpus.rs`](../crates/tungral-net/tests/corpus.rs) | Replay of the frame and modem seeds |
 | [`crates/tungral-sandbox/Cargo.toml`](../crates/tungral-sandbox/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-sandbox/src/lib.rs`](../crates/tungral-sandbox/src/lib.rs) | Native and gVisor isolation |
 | [`crates/tungral-sandbox/src/main.rs`](../crates/tungral-sandbox/src/main.rs) | Sandbox helper entry point |
@@ -115,6 +123,7 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-sandbox/src/relay.rs`](../crates/tungral-sandbox/src/relay.rs) | Terminal relay and launcher signals |
 | [`crates/tungral-sandbox/src/runsc.rs`](../crates/tungral-sandbox/src/runsc.rs) | runsc lookup and minimum release |
 | [`crates/tungral-sandbox/src/supervise.rs`](../crates/tungral-sandbox/src/supervise.rs) | Main process of the sandbox unit |
+| [`crates/tungral-sandbox/tests/corpus.rs`](../crates/tungral-sandbox/tests/corpus.rs) | Replay of the profile seeds |
 | [`crates/tungrald/Cargo.toml`](../crates/tungrald/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungrald/src/main.rs`](../crates/tungrald/src/main.rs) | D-Bus snapshot monitor |
 
@@ -174,8 +183,9 @@ Local build, deployment and maintenance utilities.
 | [`scripts/recovery-session.sh`](../scripts/recovery-session.sh) | Authenticated recovery prompt |
 | [`scripts/record.sh`](../scripts/record.sh) | Administrative records of the installer, uninstaller and profile scripts |
 | [`scripts/release.sh`](../scripts/release.sh) | Release archive, inventories and signatures |
+| [`scripts/verify-release.sh`](../scripts/verify-release.sh) | Signature, file list and version of a release directory |
 | [`scripts/sbom.py`](../scripts/sbom.py) | Locked graph to CycloneDX conversion |
-| [`scripts/sbom.sh`](../scripts/sbom.sh) | Workspace inventory and plugin detection |
+| [`scripts/sbom.sh`](../scripts/sbom.sh) | Workspace inventory from the locked graph |
 | [`scripts/uninstall.sh`](../scripts/uninstall.sh) | Removal of an installation |
 | [`scripts/tungral-amnesia-generator.sh`](../scripts/tungral-amnesia-generator.sh) | Volatile mount units at boot and on reload |
 | [`scripts/tungral-isolated.sh`](../scripts/tungral-isolated.sh) | Managed offline launcher |
@@ -219,6 +229,8 @@ Fuzz targets and local integration checks.
 | [`tests/fuzz/fuzz_targets/policy.rs`](../tests/fuzz/fuzz_targets/policy.rs) | Profile and seccomp fuzzing |
 | [`tests/fuzz/fuzz_targets/attachments.rs`](../tests/fuzz/fuzz_targets/attachments.rs) | AppArmor attachment parser fuzz target |
 | [`tests/fuzz/fuzz_targets/visible.rs`](../tests/fuzz/fuzz_targets/visible.rs) | Terminal escaping fuzz target |
+| [`tests/fuzz/checks`](../tests/fuzz/checks) | Properties that the fuzz targets and the seed tests share |
+| [`tests/fuzz/seeds`](../tests/fuzz/seeds) | Synthetic inputs for each fuzz target |
 | [`tests/hardware/README.md`](../tests/hardware/README.md) | Physical validation checklist |
 | [`tests/integration/amnesia.py`](../tests/integration/amnesia.py) | Storage generator output, write failures and reloads |
 | [`tests/integration/backtrack.py`](../tests/integration/backtrack.py) | Mock firewall rollback test |
@@ -235,14 +247,22 @@ Fuzz targets and local integration checks.
 | [`tests/integration/firewall-peer.py`](../tests/integration/firewall-peer.py) | Server and probes for the firewall checks |
 | [`tests/integration/grid.py`](../tests/integration/grid.py) | Terminal entry, signals, agent cache and terminal output |
 | [`tests/integration/guest-probe.c`](../tests/integration/guest-probe.c) | Guest kernel and TPM visibility probe |
+| [`tests/integration/guest-agent.py`](../tests/integration/guest-agent.py) | Command channel inside a guest |
+| [`tests/integration/guest-image.sh`](../tests/integration/guest-image.sh) | Guest trees and disks from pinned Debian packages |
+| [`tests/integration/guest-lib.sh`](../tests/integration/guest-lib.sh) | Shell functions of the guest image builder |
+| [`tests/integration/guest-packages`](../tests/integration/guest-packages) | Package lists and lock files with SHA-256 values |
+| [`tests/integration/guest-run.py`](../tests/integration/guest-run.py) | Runner of the guest cases |
+| [`tests/integration/guest-test.sh`](../tests/integration/guest-test.sh) | Build, disks and guest cases in one command |
 | [`tests/integration/guest.sh`](../tests/integration/guest.sh) | Disposable guest checks |
 | [`tests/integration/isolation.c`](../tests/integration/isolation.c) | Landlock and seccomp probe |
 | [`tests/integration/lsm.c`](../tests/integration/lsm.c) | Guest checks for BPF and ptrace decisions |
 | [`tests/integration/packaging.py`](../tests/integration/packaging.py) | Staged install, AppArmor, LSM unit and recovery checks |
 | [`tests/integration/panel.py`](../tests/integration/panel.py) | Headless GTK4 checks |
-| [`tests/integration/release.py`](../tests/integration/release.py) | Dry run inventory and signing checks |
+| [`tests/integration/release.py`](../tests/integration/release.py) | Release contents, inventory, signature and refusal checks |
+| [`tests/integration/reproducible.sh`](../tests/integration/reproducible.sh) | Comparison of two release builds |
 | [`tests/integration/sandbox.py`](../tests/integration/sandbox.py) | Sandbox paths, terminal, signal and gVisor checks in a user session |
 | [`tests/integration/swtpm.sh`](../tests/integration/swtpm.sh) | Disposable simulated TPM and negative tests |
+| [`tests/integration/wids.py`](../tests/integration/wids.py) | Synthetic frames and reader timing for the wireless monitor |
 
 ## ui
 

@@ -80,6 +80,22 @@
 - Compare the loaded firewall table with the shipped policies in the audit.
 - State in the audit report that no CIS or STIG item was checked, and correct the NIST identifiers for core dumps and the firewall.
 - Add a QEMU test of Secure Boot, dm-verity, recovery and TPM states with firmware and TPM emulation.
+- Keep the key management of enterprise profiles in `tungral wifi`, which moved every profile to SAE. Refuse open, OWE, WEP and LEAP profiles. Without `--commit` the command shows what would change.
+- Restore the previous settings when a Wi-Fi profile change fails or reads back differently, and on request with `tungral wifi --undo`. `--verify` checks what the live association negotiated.
+- Refuse `firewall --commit` from a login over the network unless `--allow-remote` is given. `--trial MINUTES` loads the policy and puts the earlier rules back unless a printed code is typed.
+- End an `nft`, `nmcli` or `wpa_cli` call that does not answer instead of waiting for it.
+- Run one wireless monitor per interface with its own evidence. A reader that stopped, an interface without frames and evidence from before a suspend are reported as such and no longer as monitoring. `wids_status` has new values, and `wids` lists each interface.
+- Compare the whole set of announced key management suites with the wireless baseline. `akm` accepts a list for access points in transition mode. A network that drops RSN or offers an additional suite raises an alert.
+- Report `present`, `state`, software and hardware blocks and the power state separately for each radio, and add `gps`. `radio KIND on` is refused while a hardware block holds.
+- Keep `bluetooth-watch` running across a restart of BlueZ.
+- Show the LSM mode and denials, stale and unknown values, incomplete checks and the origin of the report in the panel. Its style no longer changes the title bar, and the guide names `librsvg2-common`, without which the icons are missing.
+- Limit the helper programs of `status`, `doctor` and the daemon in time and output. A report with failed checks keeps the other readings, names the failures under `errors` and exits with status 3. An invalid active profile no longer prevents a report.
+- Accept a requested shutdown in `panic --full-wipe` when the shutdown itself ends the query for its confirmation.
+- Build releases from an export of HEAD in a temporary directory, without paths of the build machine in the binaries, and record the tool versions in `BUILD-INFO`. Mark dry runs, test builds and unsigned releases with a file.
+- Add `verify-release.sh`, which checks the signing key, the exact file list, the version and the revision of a release directory.
+- Build the inventory from the locked Cargo graph with every dependency edge. cargo-cyclonedx is no longer used, because its output lacks development dependencies.
+- Add a test that builds a release twice in different environments and compares every file.
+- Add Debian 13 guest disks from pinned packages, a runner with one result per case, and seed inputs for the fuzz targets that `cargo test` replays.
 
 ## v0.2.0
 
