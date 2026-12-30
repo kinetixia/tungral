@@ -48,6 +48,15 @@
 - Add `uninstall.sh`, which undoes system changes and removes installed files that were not edited. `--purge` also removes settings and records.
 - Require a signing key in `release.sh`, unless `--unsigned` is given.
 - Report newer installed kernels, unprivileged user namespaces and io_uring in `doctor`.
+- Add `tungral sandbox check`, which starts a trivial program under gVisor with the limits of the profile and names the cause of a failure. `doctor` reports the result beside the runtime version and the `/dev/kvm` access.
+- Tell a sandbox that failed to start from a program that ended with a nonzero status in `sandbox run`. End a runsc version probe that hangs after 10 seconds.
+- Fail the BPF LSM unit when the kernel has no BTF instead of skipping it. Restart a loader that hangs through the systemd watchdog and retry a failing one at growing intervals.
+- Report the state of the LSM unit, the age and mode of the last sample and the pinned hooks separately in `doctor`, `status` and the audit.
+- Change the set of AppArmor profiles as one step in the installer and restore the earlier files and loaded profiles after a failure. `profile-set.sh restore` undoes the last change. Locally edited Tungral profiles are saved before they are replaced.
+- Allow reverse DNS lookups of the host name, gateway ping checks and DNS names of WireGuard peers in the NetworkManager profile.
+- Fix a crash of Weston with Xwayland under its AppArmor profile.
+- Turn core dumps off for every process in `session-harden`. The kernel passes the memory of a crashed program to a piped handler whatever the core limit is. Run `sudo tungral session-harden --commit` to add the setting to an earlier installation.
+- Add `session-harden --status`, which reports the running processes that have the session policy, and the audit rows TG-SESSION-01 and TG-CORE-01. Audit scores of `--cis` and `--stig` are lower until the policy is applied.
 
 ## v0.2.0
 

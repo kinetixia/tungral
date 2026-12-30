@@ -44,6 +44,7 @@ Deployment templates. Review each policy before activation.
 | [`configs/resolved/99-tungral.conf`](../configs/resolved/99-tungral.conf) | Encrypted DNS and DNSSEC |
 | [`configs/security/limits.d/60-tungral.conf`](../configs/security/limits.d/60-tungral.conf) | Core file limits for PAM sessions, installed by `session-harden` |
 | [`configs/sudoers.d/99-tungral`](../configs/sudoers.d/99-tungral) | Authenticated profile selection |
+| [`configs/sysctl/50-coredump.conf`](../configs/sysctl/50-coredump.conf) | Core dumps off for every process, installed by `session-harden` |
 | [`configs/sysctl/99-tungral.conf`](../configs/sysctl/99-tungral.conf) | Kernel runtime baseline |
 | [`configs/systemd/user@.service.d/60-tungral.conf`](../configs/systemd/user@.service.d/60-tungral.conf) | User manager hardening drop-in |
 | [`configs/sysusers/tungral.conf`](../configs/sysusers/tungral.conf) | Monitor and attestation accounts |
@@ -80,6 +81,7 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-kernel/src/apparmor/attach.rs`](../crates/tungral-kernel/src/apparmor/attach.rs) | Attachment paths of declared and loaded profiles |
 | [`crates/tungral-kernel/src/deployment.rs`](../crates/tungral-kernel/src/deployment.rs) | Runtime changes, audit journal and recovery |
 | [`crates/tungral-kernel/src/deployment/managed.rs`](../crates/tungral-kernel/src/deployment/managed.rs) | Audited changes to managed files: session policy, module rules and saved sysctls |
+| [`crates/tungral-kernel/src/deployment/sessions.rs`](../crates/tungral-kernel/src/deployment/sessions.rs) | Which running processes have the session policy, and where core dumps go |
 | [`crates/tungral-kernel/src/deployment/kernel_args.rs`](../crates/tungral-kernel/src/deployment/kernel_args.rs) | Kernel command line baseline for GRUB |
 | [`crates/tungral-kernel/src/host.rs`](../crates/tungral-kernel/src/host.rs) | Persistence and exposure observations for `doctor` |
 | [`crates/tungral-kernel/src/deployment/storage.rs`](../crates/tungral-kernel/src/deployment/storage.rs) | Volatile storage requests and live state |
@@ -98,7 +100,9 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-sandbox/Cargo.toml`](../crates/tungral-sandbox/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-sandbox/src/lib.rs`](../crates/tungral-sandbox/src/lib.rs) | Native and gVisor isolation |
 | [`crates/tungral-sandbox/src/main.rs`](../crates/tungral-sandbox/src/main.rs) | Sandbox helper entry point |
-| [`crates/tungral-sandbox/src/bundle.rs`](../crates/tungral-sandbox/src/bundle.rs) | gVisor runtime directory and leftovers |
+| [`crates/tungral-sandbox/src/bundle.rs`](../crates/tungral-sandbox/src/bundle.rs) | Sandbox runtime directory and leftovers |
+| [`crates/tungral-sandbox/src/check.rs`](../crates/tungral-sandbox/src/check.rs) | gVisor launch check and failure causes |
+| [`crates/tungral-sandbox/src/outcome.rs`](../crates/tungral-sandbox/src/outcome.rs) | Whether the program ran or the sandbox failed |
 | [`crates/tungral-sandbox/src/project.rs`](../crates/tungral-sandbox/src/project.rs) | Project directory checks |
 | [`crates/tungral-sandbox/src/relay.rs`](../crates/tungral-sandbox/src/relay.rs) | Terminal relay and launcher signals |
 | [`crates/tungral-sandbox/src/runsc.rs`](../crates/tungral-sandbox/src/runsc.rs) | runsc lookup and minimum release |
@@ -155,6 +159,7 @@ Local build, deployment and maintenance utilities.
 | [`scripts/build-uki.sh`](../scripts/build-uki.sh) | Signed UKI builder |
 | [`scripts/build-verity.sh`](../scripts/build-verity.sh) | Root hash and verity tree |
 | [`scripts/install.sh`](../scripts/install.sh) | Staged or local installation |
+| [`scripts/profile-set.sh`](../scripts/profile-set.sh) | AppArmor profile changes and their way back |
 | [`scripts/integrity.sh`](../scripts/integrity.sh) | Signed inventory verification |
 | [`scripts/ram-wipe.sh`](../scripts/ram-wipe.sh) | Bounded shutdown scrub |
 | [`scripts/recovery-login.sh`](../scripts/recovery-login.sh) | Local recovery authentication |
@@ -210,6 +215,7 @@ Fuzz targets and local integration checks.
 | [`tests/integration/cli.py`](../tests/integration/cli.py) | Read-only CLI and banner tests |
 | [`tests/integration/dbus.sh`](../tests/integration/dbus.sh) | Private bus test |
 | [`tests/integration/dbus-restart.sh`](../tests/integration/dbus-restart.sh) | Reconnection after a private bus restart |
+| [`tests/integration/desktop.sh`](../tests/integration/desktop.sh) | Guest checks of the confined desktop services and programs |
 | [`tests/integration/firewall.sh`](../tests/integration/firewall.sh) | Private network namespace test |
 | [`tests/integration/firewall-net.sh`](../tests/integration/firewall-net.sh) | Firewall checks across private namespaces |
 | [`tests/integration/firewall-peer.py`](../tests/integration/firewall-peer.py) | Server and probes for the firewall checks |

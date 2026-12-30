@@ -9,9 +9,13 @@ Record model, firmware, distribution, kernel, active policy, test date and sanit
 - [ ] Check logind and active graphical session type. Start two Grid prompts under one UID. Test lock-only and acknowledged cancellation. Confirm the screen actually locks and normal authentication unlocks it. Record `lock_confirmed` and compare it with the screen. Another UID's prompts must survive.
 - [ ] In the desktop terminal run `tungral grid setup` and confirm that no layout stays in the scrollback. With a disposable key run `tungral grid decrypt` and confirm that gpg-agent asks for the passphrase again afterwards, also for SSH keys it holds.
 - [ ] On a disposable image with volatile storage run `tungral panic --full-wipe`, with and without `--power-off`, while a program holds a shutdown block lock. Confirm from the serial log or another independent record that the machine went down and the scrub ran.
-- [ ] Check session policy after a fresh login, including `ulimit -H -c` of 0 in a login shell and a user unit, then rollback from a separate console. Confirm the panel, audio, graphics, network renewal, suspend, Bluetooth and a dedicated monitor interface still work. Test LTE, NFC, UWB and GPS where available.
-- [ ] With enforcement enabled test the two non-root denials and a KVM-backed gVisor launch. Check the actual service labels and kernel denials. Verify failure on missing runsc without native fallback.
+- [ ] Check session policy after a fresh login, including `ulimit -H -c` of 0 in a login shell and a user unit and `tungral session-harden --status` reporting `active`. Lock and unlock the screen with the desktop's own locker, then rollback from a separate console. Confirm the panel, audio, graphics, network renewal, suspend, Bluetooth and a dedicated monitor interface still work. Test LTE, NFC, UWB and GPS where available.
+- [ ] With enforcement enabled test the two non-root denials and a KVM-backed gVisor launch with `tungral sandbox check` (so far run only on a CPU emulated by QEMU, not on hardware). Check the actual service labels and kernel denials. Verify failure on missing runsc without native fallback.
 - [ ] On a disposable image only, follow the three storage passes in the [guest matrix](../../CONTRIBUTING.md#disposable-guest-matrix) on physical hardware. Boot with `init_on_free=1`, which `guest.sh mounts` requires, and check that `amnesia status` reports the actual swap setup. Test recovery without volatile home mounts. Confirm shutdown service completion from independent logs. Do not infer full RAM erasure from a clean reboot.
+
+## What emulated devices do not cover
+
+Guest tests use simulated radios (`mac80211_hwsim`, `hci_vhci`), QEMU audio, display and ACPI devices. They do not show the behavior of Wi-Fi and Bluetooth firmware, GPU drivers and their DRM ioctls, audio codecs and USB or Bluetooth audio, or suspend and resume of real devices. Check these on the workstation.
 
 ## Evidence to retain
 
