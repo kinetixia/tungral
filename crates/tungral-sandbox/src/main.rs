@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand};
 use std::{fs, io::Write};
-use tungral_sandbox::{Run, Supervise, confine, run, supervise};
+use tungral_sandbox::{Run, Supervise, confine, keep_child_status, run, supervise};
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
@@ -24,6 +24,7 @@ enum Action {
 }
 fn main() -> anyhow::Result<()> {
     tungral_kernel::disable_core_dumps()?;
+    keep_child_status()?;
     match Cli::parse().action {
         Action::Run(args) => run(args),
         Action::Supervise(args) => std::process::exit(supervise(args)?),

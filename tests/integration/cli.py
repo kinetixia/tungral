@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import struct
 import subprocess
 import sys
@@ -30,6 +31,15 @@ def report(*args):
     assert process.returncode == (3 if result["errors"] else 0), (args, result["errors"], process.stderr)
     return result
 
+
+# A caller that ignores SIGCHLD must not make the exit status of a helper unreadable.
+def ignoring_children():
+    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+
+
+found = [json.loads(subprocess.run([BIN, "status", "--json"], text=True, capture_output=True, timeout=60,
+                                   preexec_fn=prepare).stdout)["errors"] for prepare in (None, ignoring_children)]
+assert found[0] == found[1], found
 
 # Throwaway /etc and /var/lib in a private namespace. Nothing reaches the host.
 NAMESPACE = ["unshare", "--user", "--map-root-user", "--mount", "--propagation", "private", "sh", "-c"]

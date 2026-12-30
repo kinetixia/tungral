@@ -38,6 +38,7 @@ pub fn bounded(mut command: Command, deadline: Instant) -> Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    // This fails only when the child has already been reaped, so no process is left behind then.
     while child.try_wait()?.is_none() {
         if Instant::now() >= deadline {
             let _ = child.kill();

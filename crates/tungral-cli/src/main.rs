@@ -309,6 +309,7 @@ fn effective(what: &str, defeated: Option<Vec<String>>) -> Result<()> {
 
 fn main() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
+    tungral_sandbox::keep_child_status()?;
     match Cli::parse().action {
         Action::Apparmor { action, root } if action == "conflicts" => {
             let (lines, notes) = kernel::apparmor::conflicts(&root)?;

@@ -22,7 +22,10 @@ use seccompiler::{
     BpfProgram, SeccompAction, SeccompCmpArgLen, SeccompCmpOp, SeccompCondition, SeccompFilter,
     SeccompRule,
 };
-use signal_hook::{consts::signal::SIGPIPE, low_level};
+use signal_hook::{
+    consts::signal::{SIGCHLD, SIGPIPE},
+    flag, low_level,
+};
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -35,8 +38,23 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
+    sync::{Arc, atomic::AtomicBool},
 };
 use tungral_kernel::{Backend, Profile, probe, selected};
+
+/// A caller can leave SIGCHLD ignored. The kernel then discards the exit status of every helper,
+/// and each check and change that waits for one reads as failed.
+pub fn keep_child_status() -> Result<()> {
+    let status = fs::read_to_string("/proc/self/status")?;
+    let ignored = status
+        .lines()
+        .find_map(|line| u64::from_str_radix(line.strip_prefix("SigIgn:")?.trim(), 16).ok())
+        .context("Cannot read the ignored signals")?;
+    if ignored & 1 << (SIGCHLD - 1) != 0 {
+        flag::register(SIGCHLD, Arc::new(AtomicBool::new(false)))?;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy, clap::ValueEnum, Debug)]
 enum Vm {
