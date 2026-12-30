@@ -77,6 +77,38 @@ previous_scrub() {
 # The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
+    temporary)
+        before=$(tungral mount-policy --status)
+        tungral mount-policy --commit
+        for d in /tmp /var/tmp /dev/shm; do
+            cp /usr/bin/true "$d/exec-test"
+            if "$d/exec-test"; then fail "unexpected execution on $d"; fi
+            rm "$d/exec-test"
+        done
+        tungral mount-policy --status | grep -q '"state":"active"'
+        scratch=(systemd-run --wait --pipe --collect -p "TemporaryFileSystem=/var/tmp:rw,nosuid,nodev,mode=1777" -E TMPDIR=/var/tmp)
+        "${scratch[@]}" /bin/sh -ec 'cp /usr/bin/true /var/tmp/probe && /var/tmp/probe'
+        if [[ ${2:-} == maintenance ]]; then
+            "${scratch[@]}" /usr/bin/apt-get --no-download -y upgrade
+            "${scratch[@]}" /usr/sbin/update-initramfs -u -k "$(uname -r)"
+            if command -v dkms; then
+                "${scratch[@]}" /usr/sbin/dkms autoinstall -k "$(uname -r)"
+            else
+                echo 'SKIP DKMS is absent from the guest'
+            fi
+        fi
+        tungral mount-policy --status | grep -q '"state":"active"'
+        if [[ $before != *'"state":"active"'* ]]; then
+            tungral mount-policy --rollback
+            [[ $(tungral mount-policy --status) == "$before" ]] || fail 'mount flags changed'
+        fi
+        SUDO_UID=1000 tungral autostart baseline --commit
+        SUDO_UID=1000 tungral autostart verify
+        user_home=$(awk -F: '$3==1000{print $6}' /etc/passwd)
+        echo '# change' >> "$user_home/.bashrc"
+        if SUDO_UID=1000 tungral autostart verify; then fail 'missed startup change'; fi
+        SUDO_UID=1000 tungral autostart rollback --commit
+        echo TEMPORARY_OK ;;
     audit)
         old=$(cat /proc/sys/kernel/kptr_restrict)
         trap 'echo "$old" > /proc/sys/kernel/kptr_restrict' EXIT

@@ -23,4 +23,6 @@ Tungral helps protect boot integrity, user secrets, network access and process b
 | Modified or outdated release | Check the signed checksums against an independently trusted fingerprint. Compare `REVISION` with the expected commit and review the dependency inventory. | A valid signature can cover an older release. An unsigned inventory alone cannot authenticate its source. |
 | Changes after installation | Periodic checks compare monitored files with a signed inventory. | Changes between checks can go unnoticed. A compromised administrator can alter local logs. |
 
+Temporary mount restrictions do not stop scripts read by an interpreter, code already mapped, existing descriptors or separate mount namespaces. A startup inventory is a point-in-time comparison. It can miss transient changes, alternative login paths and changes behind a symbolic link.
+
 After an unexpected attestation failure, stop using secrets, preserve logs and verify signed images from trusted media. After a radio alert, compare the baseline with the network administrator's configuration. No single control guarantees protection against physical access or a highly resourced adversary.

@@ -364,6 +364,7 @@ def scenario(name, command, marker, seconds=900, user_manager=False, needs=None,
     CASES[name] = (function, needs or {})
 
 
+scenario("temporary", "guest.sh temporary maintenance", "TEMPORARY_OK")
 scenario("audit", "guest.sh audit", "AUDIT_OK")
 scenario("profiles", "guest.sh profiles", "PROFILES_OK")
 scenario("session", "guest.sh session", "SESSION_OK")

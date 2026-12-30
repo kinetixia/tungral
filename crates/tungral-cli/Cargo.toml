@@ -18,11 +18,11 @@ tungral-amnesia.workspace = true
 tungral-attest.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 signal-hook.workspace = true
 rustix = { workspace = true, features = ["param"] }
 
 [dev-dependencies]
-tempfile.workspace = true
 toml.workspace = true
 
 [[bin]]

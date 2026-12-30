@@ -5,6 +5,7 @@ mod boot;
 mod diagnostics;
 mod emergency;
 mod launchers;
+mod local;
 mod measured;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -34,6 +35,10 @@ const WITHOUT_COMMIT: [&str; 5] = ["no_persist", "portal", "offline", "online", 
 
 #[derive(Subcommand)]
 enum Action {
+    /// Restrict execution in /tmp, /var/tmp and /dev/shm for this boot.
+    MountPolicy(local::Switch),
+    /// Record or compare a local account's login entry points.
+    Autostart(local::Startup),
     /// Show, reload or activate the installed AppArmor profiles, or list other profiles for their
     /// programs. `activate` restarts services that run unconfined. `helpers` lists the local rules
     /// that installed VPN plugins and pppd need.
@@ -317,6 +322,8 @@ fn main() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
     tungral_sandbox::keep_child_status()?;
     match Cli::parse().action {
+        Action::MountPolicy(s) => local::mount_policy(s)?,
+        Action::Autostart(args) => local::startup(args)?,
         Action::Apparmor { action, root } if action == "conflicts" => {
             let (lines, notes) = kernel::apparmor::conflicts(&root)?;
             for note in notes {

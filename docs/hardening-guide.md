@@ -554,6 +554,14 @@ The account database rows cover `/etc`, `passwd`, `shadow`, `group` and `gshadow
 
 Use an administrative console for full visibility. The absence of sshd is inapplicable. Failed access or missing evidence for other checks scores as a failure. Review each row's `severity`, `status` and `evidence`. Optional exclusions such as skipping system profiles can deliberately leave a failed row.
 
+## Temporary directories and startup files
+
+Run `sudo tungral mount-policy --commit` from a local console. The command keeps Debian's existing tmp.mount and overlays each directory with a restricted bind mount for this boot. Check `--status` and use `--rollback` to remove only recorded mount IDs. Close busy files first. A reboot clears all layers. Run before starting user sessions. Review nested mounts first.
+
+Package hooks may need executable scratch space. For trusted maintenance use a private mount namespace, for example `sudo systemd-run --wait --pipe --collect -p TemporaryFileSystem=/var/tmp:rw,nosuid,nodev,mode=1777 -E TMPDIR=/var/tmp /usr/sbin/update-initramfs -u`. Check free RAM first. The same arrangement can run apt-get upgrade or dkms autoinstall. Review hooks that use a fixed /tmp path separately.
+
+`sudo tungral autostart baseline` previews an inventory. Add `--commit` after reviewing the account. Use `--user NAME` at a root console. Compare with `verify` (nonzero on changes) or `diff`. Review the changes before `rollback --commit` removes the reference. Only the root-owned reference under /var/lib/tungral changes. Limits are 4,096 entries, 4 MiB per file and 64 MiB total. Links are fingerprinted without reading their targets.
+
 ## Release verification
 
 Obtain the checksum signature, public key fingerprint and revision through independent channels. Verify the signature and then the archive and CycloneDX checksums before staging. See the [release checklist](release.md) for generation, optional cosign support and limitations.

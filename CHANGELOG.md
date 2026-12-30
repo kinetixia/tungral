@@ -104,6 +104,8 @@
 - Add a test that builds a release twice in different environments and compares every file.
 - Add Debian 13 guest disks from pinned packages, a runner with one result per case, and seed inputs for the fuzz targets that `cargo test` replays.
 
+- Add temporary mount restrictions and per-account startup inventories.
+
 ## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.

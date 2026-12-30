@@ -82,6 +82,8 @@ Both backends isolate applications from external networks. The native backend su
 
 Read the [hardening and recovery guide](docs/hardening-guide.md) before installation. It covers prerequisites, failure states, signed boot, hardware attestation and separate `swtpm` tests.
 
+Preview `tungral mount-policy` for temporary directories. Use `sudo tungral autostart baseline --commit` from the account to monitor, then `sudo tungral autostart verify`.
+
 ## Documentation
 
 - [Repository map](docs/files.md) and [architecture and D-Bus](docs/architecture.md)

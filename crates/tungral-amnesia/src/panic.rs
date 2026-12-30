@@ -912,10 +912,10 @@ fn listeners(
     for entry in fs::read_dir(proc)? {
         let entry = entry?;
         // Links such as `self` name a process that is listed anyway.
-        if !entry
+        if entry
             .file_name()
             .to_str()
-            .is_some_and(|name| name.parse::<u32>().is_ok())
+            .is_none_or(|name| name.parse::<u32>().is_err())
         {
             continue;
         }

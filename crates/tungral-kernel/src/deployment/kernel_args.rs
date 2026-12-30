@@ -134,11 +134,11 @@ fn contradictions(existing: &str, args: &[&str]) -> Vec<String> {
     existing
         .split_ascii_whitespace()
         .filter(|word| {
-            let disables =
-                cpu && matches!(
+            let disables = cpu
+                && (matches!(
                     key(word).as_str(),
                     "nopti" | "nospectre_v2" | "nospec_store_bypass_disable"
-                ) || cpu && *word == "mitigations=off";
+                ) || *word == "mitigations=off");
             disables
                 || args.iter().any(|arg| key(arg) == key(word))
                     && !args
