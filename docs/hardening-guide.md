@@ -499,7 +499,7 @@ The default `tungral-lsm.service` needs a built object and loader, kernel BTF an
 
 Enforcement is system-wide. It can disrupt debuggers, process inspection, crash handlers and non-root loaders that have capabilities. The attach check also covers other kernel operations using the same mode. Read-mode ptrace checks and other BPF commands receive no additional denial.
 
-Callers with real UID 0 are exempt from both denials. systemd loads BPF programs as root for device and address rules of its units, so a denial for root would disable those rules. A process that gained root can therefore load BPF programs, attach to any process and detach the hooks. The UID is the one outside user namespaces, so root inside a user namespace of an ordinary account is not exempt. Treat the policy as a barrier for programs of ordinary accounts, not as a defense against a compromised root account. Lockdown, Secure Boot and module signatures limit what root can do to the kernel and are checked separately.
+By default callers with real UID 0 are exempt from both denials. systemd loads BPF programs as root for device and address rules of its units, so a denial for root would disable those rules. A process that gained root can therefore load BPF programs, attach to any process and detach the hooks. The UID is the one outside user namespaces, so root inside a user namespace of an ordinary account is not exempt. Treat the policy as a barrier for programs of ordinary accounts, not as a defense against a compromised root account. Lockdown, Secure Boot and module signatures limit what root can do to the kernel and are checked separately.
 
 This policy does not revoke existing programs or tracing sessions. Validate compatibility before enabling it.
 
@@ -582,6 +582,12 @@ Keep an authenticated recovery console open outside the desktop and save work. R
 Check `sudo tungral session-armor status`, /proc/PID/attr/current and the audit log. The PID samples cover user slices and separate other labels from Tungral labels. A loaded label alone is insufficient. Verify terminals, sudo, pkexec and the browser sandbox in the trial. Then run `sudo tungral session-armor enforce --commit` under the same preset. Only tinfoil-max uses a file allowlist. Other presets permit ordinary files and deny selected system writes, TPM access, ptrace tracing, mounts and execution from temporary or download directories. A distinct builder label permits bubblewrap mounts. The sudo and pkexec transitions use a matching system profile when available, otherwise a sanitized transition out of the label. They cannot undo an inherited no-new-privileges bit.
 
 From the separate console run `sudo tungral session-armor rollback --commit` or reboot to remove the runtime labels and drop-in. A broken login does not require disabling AppArmor system-wide. A reboot also clears the trial. Existing processes need new sessions to regain normal labels.
+
+## Optional root restrictions
+
+Start with a working enforcing LSM. `sudo tungral root-guard --commit` adds a runtime drop-in. The frozen policy bit also subjects real UID 0 to attach-mode ptrace denial. BPF loads remain possible from the installed systemd manager and Tungral monitor. Each decision checks device, inode, root ownership and absence of group or other write bits. No process name is trusted. The loader keeps descriptors open and refreshes the separate identity map every five seconds, including the running PID 1 image when readable. After replacing a package, allow a refresh before restarting. Inspect `trusted_loaders_ready`, `denied_root_load` and `denied_root_trace` in the LSM sample. A stopped loader leaves the last identities pinned through the program references. A newly installed monitor may be denied until reboot.
+
+Test service creation, upgrades and shutdown before use on a workstation. Debuggers and other BPF loaders can fail. The guard activates after the loader attaches. It does not cover early boot. Use `sudo tungral root-guard --rollback` before switching to monitor mode. Reboot removes the runtime override and all pins.
 
 ## Release verification
 

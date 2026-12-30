@@ -43,6 +43,8 @@ enum Action {
     Wrappers(launchers::Desktop),
     /// Opt in to blocking executions detected by the LSM for this boot.
     ExecPolicy(local::Switch),
+    /// Limit root BPF loads and ptrace attach until rollback or reboot.
+    RootGuard(local::Switch),
     /// Restrict execution in /tmp, /var/tmp and /dev/shm for this boot.
     MountPolicy(local::Switch),
     /// Record or compare a local account's login entry points.
@@ -332,7 +334,8 @@ fn main() -> Result<()> {
     match Cli::parse().action {
         Action::SessionArmor(args) => armor::run(args)?,
         Action::Wrappers(action) => launchers::desktop(action)?,
-        Action::ExecPolicy(s) => execution::run(s)?,
+        Action::ExecPolicy(s) => execution::EXEC.run(s)?,
+        Action::RootGuard(s) => execution::ROOT.run(s)?,
         Action::MountPolicy(s) => local::mount_policy(s)?,
         Action::Autostart(args) => local::startup(args)?,
         Action::Apparmor { action, root } if action == "conflicts" => {
@@ -515,6 +518,7 @@ fn main() -> Result<()> {
                 r["lsm_state"] = lsm["state"].clone();
                 r["lsm_issues"] = serde_json::json!(diagnostics::lsm_issues(&lsm));
                 r["lsm_scope"] = serde_json::json!(net::lsm::SCOPE);
+                r["root_guard"] = serde_json::json!(execution::ROOT.pinned());
                 anyhow::Ok(r)
             });
             let mut r = report?;
@@ -525,7 +529,7 @@ fn main() -> Result<()> {
                 println!("TUNGRAL   {}   {}/100", r["profile"]["name"], r["score"]);
                 let state = r["lsm_state"].as_str().unwrap_or("unknown");
                 let hint = match state {
-                    "enforced" => " (nonzero UIDs only, root is not restricted)",
+                    "enforced" => " (see root_guard for root coverage)",
                     "unknown" if !rustix::process::geteuid().is_root() => {
                         " (root is needed to read the pinned links)"
                     }
@@ -548,6 +552,7 @@ fn main() -> Result<()> {
                     "wids",
                     "lsm",
                     "lsm_mode",
+                    "root_guard",
                     "lsm_sample_age_seconds",
                     "lsm_service",
                     "lsm_pins",

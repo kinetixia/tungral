@@ -488,6 +488,7 @@ fn collect(opts: &Doctor) -> Result<Value> {
     report["lsm_state"] = lsm["state"].clone();
     report["lsm_issues"] = json!(lsm_issues(&lsm));
     report["lsm_scope"] = json!(lsm::SCOPE);
+    report["root_guard"] = json!(crate::execution::ROOT.pinned());
     Ok(report)
 }
 

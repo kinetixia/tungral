@@ -112,6 +112,8 @@
 
 - Trial and enforce runtime labels for new user managers and separately launched desktops.
 
+- Add an opt-in runtime restriction for privileged BPF loads and ptrace attachment.
+
 ## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.

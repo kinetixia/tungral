@@ -10,6 +10,11 @@ const CONFIG: &str = "/run/systemd/system/tungral-lsm.service.d/80-tungral-exec.
 const CONTENT: &str = "[Service]\nEnvironment=TUNGRAL_EXEC_POLICY=block\n";
 
 pub fn warning(report: &Value) -> Option<&'static str> {
+    if report["root_guard"] == true && report["trusted_loaders_ready"] != true {
+        return Some(
+            "Root loader identities could not be refreshed. Review installed file ownership and restart from a console.",
+        );
+    }
     if ["exec_downloads", "exec_tmp", "exec_startup"]
         .iter()
         .any(|k| report[*k].as_u64().is_some_and(|n| n > 0))
@@ -28,82 +33,114 @@ fn active() -> bool {
     tungral_net::lsm::bpf_listed(read("/sys/kernel/security/lsm").as_deref()) == Some(true)
 }
 
-fn pinned() -> String {
-    if active()
-        && let Some(s) = command(MONITOR, &["--verify-exec"])
-        && matches!(s.as_str(), "block" | "alert")
-    {
-        return s;
-    }
-    "unknown".into()
+pub struct Policy {
+    path: &'static str,
+    content: &'static str,
+    verify: &'static str,
+    on: &'static str,
+    off: &'static str,
+    operation: &'static str,
+    effect: &'static str,
 }
 
-fn reload() -> Result<()> {
-    for args in [
-        vec!["daemon-reload"],
-        vec!["restart", "tungral-lsm.service"],
-    ] {
-        ensure!(
-            Command::new("/usr/bin/systemctl")
-                .args(args)
-                .status()?
-                .success(),
-            "Cannot reload execution policy"
-        );
-    }
-    let expected = if Path::new(CONFIG).try_exists()? {
-        "block"
-    } else {
-        "alert"
-    };
-    let result = probe::bounded(
-        Command::new(MONITOR).arg("--verify-exec"),
-        Duration::from_secs(30),
-    )?;
-    ensure!(
-        active()
-            && result.status.success()
-            && String::from_utf8_lossy(&result.stdout).trim() == expected,
-        "Pinned execution policy differs from the requested mode"
-    );
-    Ok(())
-}
+pub const EXEC: Policy = Policy {
+    path: CONFIG,
+    content: CONTENT,
+    verify: "--verify-exec",
+    on: "block",
+    off: "alert",
+    operation: "exec-policy",
+    effect: "block non-root execution from temporary, download and startup directories",
+};
+pub const ROOT: Policy = Policy {
+    path: "/run/systemd/system/tungral-lsm.service.d/80-tungral-root.conf",
+    content: "[Service]\nEnvironment=TUNGRAL_ROOT_GUARD=on\n",
+    verify: "--verify-root",
+    on: "on",
+    off: "off",
+    operation: "root-guard",
+    effect: "deny root ptrace attach and limit root BPF loads to trusted executables",
+};
 
-pub fn run(s: Switch) -> Result<()> {
-    if s.commit || s.rollback {
-        ensure!(active(), "An active BPF LSM is required");
-        let p = Path::new(CONFIG);
-        if p.try_exists()? != s.commit {
-            managed::exact(
-                "exec-policy",
-                &[(p.into(), CONTENT.into())],
-                s.commit,
-                reload,
-            )?;
-        } else {
+impl Policy {
+    pub fn pinned(&self) -> String {
+        if active()
+            && let Some(s) = command(MONITOR, &[self.verify])
+            && (s == self.on || s == self.off)
+        {
+            return s;
+        }
+        "unknown".into()
+    }
+
+    fn reload(&self) -> Result<()> {
+        for args in [
+            vec!["daemon-reload"],
+            vec!["restart", "tungral-lsm.service"],
+        ] {
             ensure!(
-                !s.commit || std::fs::read_to_string(p)? == CONTENT,
-                "Preserving modified execution policy"
-            );
-            ensure!(
-                pinned() == if s.commit { "block" } else { "alert" },
-                "Execution policy differs. Review the systemd overrides"
+                Command::new("/usr/bin/systemctl")
+                    .args(args)
+                    .status()?
+                    .success(),
+                "Cannot reload LSM policy"
             );
         }
-    } else if !s.status {
-        println!(
-            "Preview. With --commit, block non-root execution from temporary, download and startup directories until --rollback or reboot."
+        let expected = if Path::new(self.path).try_exists()? {
+            self.on
+        } else {
+            self.off
+        };
+        let result = probe::bounded(
+            Command::new(MONITOR).arg(self.verify),
+            Duration::from_secs(30),
+        )?;
+        ensure!(
+            active()
+                && result.status.success()
+                && String::from_utf8_lossy(&result.stdout).trim() == expected,
+            "Pinned LSM policy differs from the requested mode"
         );
+        Ok(())
     }
-    let mut report = json!({});
-    tungral_net::refresh_lsm(&mut report);
-    println!(
-        "{}",
-        json!({"state":pinned(),"sample":report["lsm"],"warning":warning(&report["lsm"])})
-    );
-    Ok(())
-}
 
+    pub fn run(&self, s: Switch) -> Result<()> {
+        if s.commit || s.rollback {
+            crate::local::admin()?;
+            ensure!(active(), "An active BPF LSM is required");
+            let p = Path::new(self.path);
+            if p.try_exists()? != s.commit {
+                managed::exact(
+                    self.operation,
+                    &[(p.into(), self.content.into())],
+                    s.commit,
+                    || self.reload(),
+                )?;
+            } else {
+                ensure!(
+                    !s.commit || std::fs::read_to_string(p)? == self.content,
+                    "Preserving modified LSM policy"
+                );
+                ensure!(
+                    self.pinned() == if s.commit { self.on } else { self.off },
+                    "LSM policy differs. Review the systemd overrides"
+                );
+            }
+        } else if !s.status {
+            println!(
+                "Preview. With --commit, {} until --rollback or reboot.",
+                self.effect
+            );
+        }
+        let mut report = json!({});
+        tungral_net::refresh_lsm(&mut report);
+        println!(
+            "{}",
+            json!({"state":self.pinned(),"sample":report["lsm"],"warning":warning(&report["lsm"])})
+        );
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

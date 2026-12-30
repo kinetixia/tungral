@@ -2,6 +2,7 @@
 #include <linux/bpf.h>
 #include <linux/errno.h>
 #include <bpf/bpf_helpers.h>
+#include <bpf/bpf_core_read.h>
 #include "policy.h"
 
 // Linux internal access mode from include/linux/ptrace.h, distinct from READ.
@@ -29,14 +30,62 @@ static __always_inline void count(__u32 key)
         __sync_fetch_and_add(value, 1);
 }
 
+// The executable, not comm, identifies a permitted root BPF loader.
+struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
+struct inode {
+    unsigned long i_ino;
+    __u16 i_mode;
+    struct { __u32 val; } i_uid;
+    struct super_block *i_sb;
+} __attribute__((preserve_access_index));
+struct path { void *mnt; void *dentry; } __attribute__((preserve_access_index));
+struct file { struct path f_path; struct inode *f_inode; } __attribute__((preserve_access_index));
+struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
+struct task_struct { struct mm_struct *mm; } __attribute__((preserve_access_index));
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, TRUSTED_COUNT);
+    __uint(map_flags, BPF_F_RDONLY_PROG);
+    __type(key, __u32);
+    __type(value, struct identity);
+} loaders SEC(".maps");
+
+static __always_inline int trusted(void)
+{
+    struct task_struct *task = bpf_get_current_task_btf();
+    struct inode *inode = BPF_CORE_READ(task, mm, exe_file, f_inode);
+    __u32 uid, dev;
+    __u16 mode;
+    unsigned long ino;
+    if (!inode || BPF_CORE_READ_INTO(&uid, inode, i_uid.val) || uid ||
+        BPF_CORE_READ_INTO(&mode, inode, i_mode) || (mode & 0022) ||
+        BPF_CORE_READ_INTO(&ino, inode, i_ino) || !ino ||
+        BPF_CORE_READ_INTO(&dev, inode, i_sb, s_dev))
+        return 0;
+#pragma unroll
+    for (__u32 i = 0; i < TRUSTED_COUNT; ++i) {
+        __u32 key = i;
+        struct identity *id = bpf_map_lookup_elem(&loaders, &key);
+        if (id && id->device == dev && id->inode == ino)
+            return 1;
+    }
+    return 0;
+}
+
 // Only the low 32 bits identify the caller's real UID. Never override a denial.
 static __always_inline int restrict_operation(int prior, __u32 denied)
 {
-    if (prior || (__u32)bpf_get_current_uid_gid() == 0)
+    if (prior)
         return prior;
     __u32 key = 0;
     const __u32 *mode = bpf_map_lookup_elem(&policy, &key);
     if (mode && (*mode & ENFORCE)) {
+        if (!(__u32)bpf_get_current_uid_gid()) {
+            if (!(*mode & ROOT_GUARD) || (denied == CNT_DENIED_LOAD && trusted()))
+                return prior;
+            count(denied == CNT_DENIED_LOAD ? CNT_ROOT_LOAD : CNT_ROOT_TRACE);
+        }
         count(denied);
         return -EPERM;
     }
@@ -94,8 +143,6 @@ int kernel_files(__u64 *ctx)
 
 // Resolve the file in the task's mount namespace. A Tungral workload sees
 // the pinned project as /work, never as the original host directory.
-struct path { void *mnt; void *dentry; } __attribute__((preserve_access_index));
-struct file { struct path f_path; } __attribute__((preserve_access_index));
 struct linux_binprm { struct file *file; } __attribute__((preserve_access_index));
 
 #define STARTS(p, s) (bpf_strncmp((p), sizeof(s) - 1, (s)) == 0)

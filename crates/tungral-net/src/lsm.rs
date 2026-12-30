@@ -7,7 +7,7 @@ use std::fs;
 pub const FAILED: &str = "/run/tungral-lsm/failed";
 
 /// Whom an enforcing set restricts.
-pub const SCOPE: &str = "BPF loads and ptrace attach of nonzero real UIDs, root is not restricted";
+pub const SCOPE: &str = "BPF loads and ptrace attach of nonzero real UIDs. Root restrictions require the optional root guard";
 
 pub fn installed() -> bool {
     ["/etc", "/usr/local/lib", "/usr/lib"].iter().any(|dir| {

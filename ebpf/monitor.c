@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+#define _GNU_SOURCE
+#include <sys/sysmacros.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <bpf/btf.h>
@@ -58,6 +60,56 @@ static int arguments(const struct btf *btf, const char *name)
 }
 
 // Freeze the selected mode before attaching any hook. Changing it requires a new loader.
+// Reference the exact regular files so an old inode cannot be reused while
+// it is trusted. The table is private to the attached programs and loader.
+static int trust_fd = -1;
+static int references[TRUSTED_COUNT] = {-1, -1, -1};
+static int trust_ok;
+
+static int system_manager(void)
+{
+    char path[128];
+    ssize_t n = readlink("/proc/1/exe", path, sizeof(path) - 1);
+    if (n <= 0)
+        return 0;
+    path[n] = 0;
+    return !strcmp(path, "/usr/lib/systemd/systemd") ||
+           !strcmp(path, "/usr/lib/systemd/systemd (deleted)");
+}
+
+static int refresh_loaders(void)
+{
+    const char *names[TRUSTED_COUNT] = {
+        "/usr/lib/systemd/systemd", "/usr/local/libexec/tungral/tungral-monitor",
+        "/proc/1/exe"
+    };
+    int ok = 1;
+    for (__u32 i = 0; i < TRUSTED_COUNT; ++i) {
+        int fd = open(names[i], O_PATH | O_CLOEXEC | (i == 2 ? 0 : O_NOFOLLOW));
+        struct stat st;
+        struct identity id = {0};
+        if (fd >= 0 && (i != 2 || system_manager()) && !fstat(fd, &st) &&
+            S_ISREG(st.st_mode) && !st.st_uid &&
+            (st.st_mode & 0111) && !(st.st_mode & 0022)) {
+            id.inode = st.st_ino;
+            id.device = (major(st.st_dev) << 20) | minor(st.st_dev);
+        } else if (i != 2) {
+            ok = 0;
+        }
+        if (bpf_map_update_elem(trust_fd, &i, &id, BPF_ANY)) {
+            if (fd >= 0)
+                close(fd);
+            ok = 0;
+            continue;
+        }
+        if (references[i] >= 0)
+            close(references[i]);
+        references[i] = fd;
+    }
+    trust_ok = ok;
+    return ok ? 0 : -1;
+}
+
 static int configure(struct bpf_object *obj, unsigned int mode)
 {
     unsigned int key = 0;
@@ -335,7 +387,10 @@ static int verify(int execution)
     if (execution) {
         if (unreadable || sets != 1 || best < SET_MONITOR)
             return EXIT_FAILURE;
-        puts(flags & EXEC_BLOCK ? "block" : "alert");
+        if (execution == 2)
+            puts(flags & ROOT_GUARD ? "on" : "off");
+        else
+            puts(flags & EXEC_BLOCK ? "block" : "alert");
         return EXIT_SUCCESS;
     }
     // One enforcing set denies, whatever else cannot be read.
@@ -353,7 +408,7 @@ static int snapshot(int map, unsigned long long v[COUNTER_COUNT])
     return 0;
 }
 
-// Prove that attached hooks run. Root is never denied, so the evidence is counter growth.
+// Prove that attached hooks run. Use read-mode ptrace only, also under root restrictions.
 // The counters are system wide: growth can include other processes, no growth cannot be explained.
 static int self_test(int map)
 {
@@ -408,11 +463,15 @@ static int publish(int map, const char *mode)
                     "\"ptrace\":%llu,\"mount\":%llu,\"kernel_read\":%llu,"
                     "\"mode\":\"%s\",\"denied_bpf_load\":%llu,\"denied_ptrace_attach\":%llu,"
                     "\"exec_policy\":\"%s\",\"exec_tmp\":%llu,\"exec_downloads\":%llu,"
-                    "\"exec_startup\":%llu,\"exec_unresolved\":%llu,\"exec_denied\":%llu}\n",
+                    "\"exec_startup\":%llu,\"exec_unresolved\":%llu,\"exec_denied\":%llu,"
+                    "\"root_guard\":%s,\"trusted_loaders_ready\":%s,"
+                    "\"denied_root_load\":%llu,\"denied_root_trace\":%llu}\n",
                     v[CNT_FILE_OPEN], v[CNT_SOCKET_CREATE], v[CNT_BPF_CALL], v[CNT_PTRACE_CHECK],
                     v[CNT_SB_MOUNT], v[CNT_KERNEL_READ], mode, v[CNT_DENIED_LOAD], v[CNT_DENIED_ATTACH],
                     getenv("TUNGRAL_EXEC_POLICY") ?: "alert", v[CNT_EXEC_TEMP], v[CNT_EXEC_DOWNLOAD],
-                    v[CNT_EXEC_START], v[CNT_EXEC_UNKNOWN], v[CNT_EXEC_DENY]);
+                    v[CNT_EXEC_START], v[CNT_EXEC_UNKNOWN], v[CNT_EXEC_DENY],
+                    trust_fd >= 0 ? "true" : "false", trust_ok ? "true" : "false",
+                    v[CNT_ROOT_LOAD], v[CNT_ROOT_TRACE]);
     if (fclose(f) || n < 0)
         return -1;
     return rename("next", "status.json");
@@ -468,10 +527,12 @@ int main(int argc, char **argv)
         return verify(0);
     if (argc == 2 && !strcmp(argv[1], "--verify-exec"))
         return verify(1);
+    if (argc == 2 && !strcmp(argv[1], "--verify-root"))
+        return verify(2);
     // With --handover the process exits once the set is pinned.
     int handover = argc == 3 && !strcmp(argv[2], "--handover");
     if (argc != 2 && !handover) {
-        fputs("Usage: tungral-monitor OBJECT [--handover] | --verify | --verify-exec | --detach\n", stderr);
+        fputs("Usage: tungral-monitor OBJECT [--handover] | --verify | --verify-exec | --verify-root | --detach\n", stderr);
         return EX_CONFIG;
     }
     const char *mode = getenv("TUNGRAL_LSM_MODE");
@@ -514,6 +575,19 @@ int main(int argc, char **argv)
             return EX_CONFIG;
         }
         selected |= EXEC_BLOCK;
+    }
+    const char *root = getenv("TUNGRAL_ROOT_GUARD");
+    if (root && strcmp(root, "off")) {
+        if (strcmp(root, "on") || !(selected & ENFORCE) || handover) {
+            fputs("Root restrictions require a supervised enforcing loader\n", stderr);
+            return EX_CONFIG;
+        }
+        trust_fd = bpf_object__find_map_fd_by_name(obj, "loaders");
+        if (trust_fd < 0 || refresh_loaders()) {
+            fputs("Cannot verify trusted root executables\n", stderr);
+            return EXIT_FAILURE;
+        }
+        selected |= ROOT_GUARD;
     }
     if (configure(obj, selected))
         return EXIT_FAILURE;
@@ -567,6 +641,13 @@ int main(int argc, char **argv)
     }
     for (;;) {
         sleep(5);
+        if (trust_fd >= 0) {
+            int before = trust_ok;
+            refresh_loaders();
+            if (before != trust_ok)
+                fputs(trust_ok ? "Root loader identities restored\n" :
+                      "Root loader identity refresh failed\n", stderr);
+        }
         if (!pinned(set)) {
             fputs("The pinned LSM links were removed, pinning them again\n", stderr);
             if (mkdir(PIN_ROOT, 0700) && errno != EEXIST)

@@ -77,6 +77,26 @@ previous_scrub() {
 # The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
+    root-guard)
+        loader=/usr/local/libexec/tungral/tungral-monitor
+        systemctl restart tungral-lsm.service
+        /usr/bin/probe enforce
+        tungral root-guard --commit
+        /usr/bin/probe root
+        # A privileged process with the same basename has no exception.
+        cp /usr/bin/probe /run/tungral-monitor
+        /run/tungral-monitor root
+        systemd-run --wait --collect --pipe -p IPAddressDeny=any /usr/bin/true
+        cp "$loader" "$loader.new"
+        mv "$loader.new" "$loader"
+        sleep 7
+        grep -Eq '"denied_root_trace":[1-9]' /run/tungral-lsm/status.json
+        grep -Eq '"denied_root_load":[1-9]' /run/tungral-lsm/status.json
+        systemctl restart tungral-lsm.service
+        /usr/bin/probe root
+        tungral root-guard --rollback
+        /usr/bin/probe enforce
+        echo ROOT_GUARD_OK ;;
     session-armor)
         if tungral session-armor enforce --commit; then fail 'skipped complain trial'; fi
         tungral session-armor complain --commit

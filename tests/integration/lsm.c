@@ -13,11 +13,11 @@
 
 int main(int argc, char **argv)
 {
-    if (argc != 2 || (strcmp(argv[1], "monitor") && strcmp(argv[1], "enforce"))) {
-        fputs("Usage: probe monitor|enforce\n", stderr);
+    if (argc != 2 || (strcmp(argv[1], "monitor") && strcmp(argv[1], "enforce") && strcmp(argv[1], "root"))) {
+        fputs("Usage: probe monitor|enforce|root\n", stderr);
         return 2;
     }
-    int restricted = getuid() != 0 && !strcmp(argv[1], "enforce");
+    int restricted = !strcmp(argv[1], "root") || (getuid() != 0 && !strcmp(argv[1], "enforce"));
     pid_t child = fork();
     if (child < 0)
         return 2;
@@ -49,7 +49,7 @@ int main(int argc, char **argv)
     int bpf_error = result < 0 ? errno : 0;
     if (result >= 0)
         close((int)result);
-    if (getuid() == 0 && result < 0) {
+    if (!restricted && getuid() == 0 && result < 0) {
         perror("root BPF program load");
         return 1;
     }
