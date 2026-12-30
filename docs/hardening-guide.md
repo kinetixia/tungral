@@ -575,6 +575,14 @@ Use `sudo tungral wrappers install --commit` to add separate menu entries in /us
 
 These shortcuts cannot provide interactive GUI browsing or mail. The sandbox does not export the display, desktop bus, a writable downloads directory or network access. The entries take no URL or file parameters. Do not select them as MIME handlers. Inspect files only in a dedicated project directory with `sandbox run --project`.
 
+## Session labels
+
+Keep an authenticated recovery console open outside the desktop and save work. Run `sudo tungral session-armor complain --commit`. This applies only to new user managers and to desktops launched by the login account with `tungral session-armor desktop -- /usr/bin/gnome-session` or another absolute session command. Use it as the session command of a separate login choice. The ordinary login remains available. Do not start a second desktop inside a live one. End lingering managers only after their owners log out.
+
+Check `sudo tungral session-armor status`, /proc/PID/attr/current and the audit log. The PID samples cover user slices and separate other labels from Tungral labels. A loaded label alone is insufficient. Verify terminals, sudo, pkexec and the browser sandbox in the trial. Then run `sudo tungral session-armor enforce --commit` under the same preset. Only tinfoil-max uses a file allowlist. Other presets permit ordinary files and deny selected system writes, TPM access, ptrace tracing, mounts and execution from temporary or download directories. A distinct builder label permits bubblewrap mounts. The sudo and pkexec transitions use a matching system profile when available, otherwise a sanitized transition out of the label. They cannot undo an inherited no-new-privileges bit.
+
+From the separate console run `sudo tungral session-armor rollback --commit` or reboot to remove the runtime labels and drop-in. A broken login does not require disabling AppArmor system-wide. A reboot also clears the trial. Existing processes need new sessions to regain normal labels.
+
 ## Release verification
 
 Obtain the checksum signature, public key fingerprint and revision through independent channels. Verify the signature and then the archive and CycloneDX checksums before staging. See the [release checklist](release.md) for generation, optional cosign support and limitations.

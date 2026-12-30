@@ -110,6 +110,8 @@
 
 - Manage additional offline browser, mail and command-line shortcuts while preserving changed entries.
 
+- Trial and enforce runtime labels for new user managers and separately launched desktops.
+
 ## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.

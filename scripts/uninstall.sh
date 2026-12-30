@@ -52,6 +52,9 @@ undo_managed() {
             [[ $uid == \#* || -z $uid ]] || require "$cli" firewall --online "$uid" </dev/null
         done < /etc/tungral/offline
     fi
+    if [[ -e /run/systemd/system/user@.service.d/65-tungral-armor.conf ]]; then
+        attempt "$cli" session-armor rollback --commit
+    fi
     if compgen -G '/usr/local/share/applications/tungral-*.desktop' >/dev/null; then
         attempt "$cli" wrappers remove --commit
     fi

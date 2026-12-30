@@ -88,6 +88,8 @@ Preview `tungral mount-policy` for temporary directories. Use `sudo tungral auto
 
 `tungral wrappers install` previews additional offline menu entries. Check `tungral wrappers status` as the desktop user. The sandbox has no display bridge or host downloads.
 
+`tungral session-armor complain` previews an AppArmor trial for new user managers and an explicitly launched desktop. Keep a second administrative console available before switching modes.
+
 ## Documentation
 
 - [Repository map](docs/files.md) and [architecture and D-Bus](docs/architecture.md)

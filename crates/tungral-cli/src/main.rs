@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
+mod armor;
 mod audit;
 mod boot;
 mod diagnostics;
@@ -36,6 +37,8 @@ const WITHOUT_COMMIT: [&str; 5] = ["no_persist", "portal", "offline", "online", 
 
 #[derive(Subcommand)]
 enum Action {
+    /// Trial or enforce separate AppArmor labels for new managers and desktops.
+    SessionArmor(armor::Args),
     /// Manage separate offline menu entries. No host files or URLs are forwarded.
     Wrappers(launchers::Desktop),
     /// Opt in to blocking executions detected by the LSM for this boot.
@@ -327,6 +330,7 @@ fn main() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
     tungral_sandbox::keep_child_status()?;
     match Cli::parse().action {
+        Action::SessionArmor(args) => armor::run(args)?,
         Action::Wrappers(action) => launchers::desktop(action)?,
         Action::ExecPolicy(s) => execution::run(s)?,
         Action::MountPolicy(s) => local::mount_policy(s)?,

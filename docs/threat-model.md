@@ -29,4 +29,6 @@ Execution alerts use visible paths as evidence, without asserting sandbox member
 
 A user can shadow a system menu entry in the local applications directory or start a program directly. Offline shortcuts do not intercept desktop links, downloads or application updates.
 
+Session labels do not cover a desktop launched from an ordinary login entry, a pre-existing user manager or a program that transitions into another profile. The builder label allows mounts and can be entered through bubblewrap. Files read through an interpreter are outside the execute denial. Elevated tools and their profiles must be trusted.
+
 After an unexpected attestation failure, stop using secrets, preserve logs and verify signed images from trusted media. After a radio alert, compare the baseline with the network administrator's configuration. No single control guarantees protection against physical access or a highly resourced adversary.

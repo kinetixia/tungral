@@ -77,6 +77,21 @@ previous_scrub() {
 # The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
+    session-armor)
+        if tungral session-armor enforce --commit; then fail 'skipped complain trial'; fi
+        tungral session-armor complain --commit
+        cp /usr/bin/true /tmp/armor-probe
+        as_user tungral session-armor desktop -- /tmp/armor-probe
+        tungral session-armor enforce --commit
+        as_user tungral session-armor desktop -- /usr/bin/cat /proc/self/attr/current | grep -Fx 'tungral-desktop (enforce)'
+        if as_user tungral session-armor desktop -- /tmp/armor-probe; then fail 'unrestricted temporary execution'; fi
+        systemctl start user@1000.service
+        manager=$(systemctl show -p MainPID --value user@1000.service)
+        grep -Fx 'tungral-manager (enforce)' "/proc/$manager/attr/current"
+        tungral session-armor rollback --commit
+        [[ ! -e /run/systemd/system/user@.service.d/65-tungral-armor.conf ]]
+        if grep -q '^tungral-desktop (' /sys/kernel/security/apparmor/profiles; then fail 'profile still loaded'; fi
+        echo SESSION_ARMOR_OK ;;
     wrappers)
         menu=/usr/local/share/applications
         tungral wrappers install
