@@ -77,6 +77,21 @@ previous_scrub() {
 # The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
+    wrappers)
+        menu=/usr/local/share/applications
+        tungral wrappers install
+        [[ ! -e $menu/tungral-firefox.desktop ]] || fail 'preview installed a shortcut'
+        tungral wrappers install --commit
+        grep -Fx 'Exec=/usr/local/bin/tungral-wrap-mail thunderbird' "$menu/tungral-thunderbird.desktop"
+        grep -Fx 'Exec=/usr/local/bin/tungral-wrap-browser chromium' "$menu/tungral-chromium.desktop"
+        grep -Fx 'Exec=/usr/local/bin/tungral-wrap-agent ollama' "$menu/tungral-ollama.desktop"
+        echo 'Hidden=true' >> "$menu/tungral-firefox.desktop"
+        if tungral wrappers install --commit; then fail 'overwrote a changed entry'; fi
+        tungral wrappers remove --commit
+        grep -Fx 'Hidden=true' "$menu/tungral-firefox.desktop"
+        [[ ! -e $menu/tungral-ollama.desktop ]] || fail 'entry was not removed'
+        if tungral-wrap-mail /bin/true; then fail 'arbitrary program accepted'; fi
+        echo WRAPPERS_OK ;;
     execution)
         report=/run/tungral-lsm/status.json
         systemctl restart tungral-lsm.service

@@ -193,7 +193,7 @@ install -m 644 scripts/record.sh "$dest/usr/local/libexec/tungral/"
 install -Dm755 scripts/tungral-amnesia-generator.sh "$dest/etc/systemd/system-generators/tungral-amnesia"
 rm -f "$dest/usr/local/lib/systemd/system-generators/tungral-amnesia"
 install -Dm755 scripts/tungral-isolated.sh "$dest/usr/local/bin/tungral-isolated"
-for kind in browser agent; do
+for kind in browser agent mail; do
     install -Dm755 scripts/tungral-wrap.sh "$dest/usr/local/bin/tungral-wrap-$kind"
 done
 for item in LICENSE TRADEMARK.md; do

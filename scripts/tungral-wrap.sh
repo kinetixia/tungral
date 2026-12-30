@@ -6,10 +6,12 @@ if [[ ${1:-} == --balanced ]]; then profile=balanced; shift; fi
 tool=${1:-}
 case "${0##*/}:$tool" in
     tungral-wrap-browser:firefox|tungral-wrap-browser:firefox-esr|tungral-wrap-browser:chromium) ;;
+    tungral-wrap-mail:thunderbird) ;;
     tungral-wrap-agent:claude|tungral-wrap-agent:codex|tungral-wrap-agent:ollama) ;;
     *)
         echo 'Usage: tungral-wrap-browser [--balanced] firefox|firefox-esr|chromium [arguments...]' >&2
         echo '       tungral-wrap-agent [--balanced] PROGRAM [arguments...]' >&2
+        echo '       tungral-wrap-mail [--balanced] thunderbird [arguments...]' >&2
         exit 2 ;;
 esac
 shift
@@ -24,5 +26,5 @@ for program in "${programs[@]}"; do
         exec /usr/local/bin/tungral-isolated --profile "$profile" "${limit[@]}" "$program" "$@"
     fi
 done
-echo "Missing application: $tool" >&2
+echo "The requested application is missing" >&2
 exit 1

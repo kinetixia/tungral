@@ -86,6 +86,8 @@ Preview `tungral mount-policy` for temporary directories. Use `sudo tungral auto
 
 `tungral exec-policy --status` checks the pinned execution policy as root. The default counts execution attempts. `sudo tungral exec-policy --commit` opts into blocking them for this boot.
 
+`tungral wrappers install` previews additional offline menu entries. Check `tungral wrappers status` as the desktop user. The sandbox has no display bridge or host downloads.
+
 ## Documentation
 
 - [Repository map](docs/files.md) and [architecture and D-Bus](docs/architecture.md)

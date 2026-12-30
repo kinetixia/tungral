@@ -36,6 +36,8 @@ const WITHOUT_COMMIT: [&str; 5] = ["no_persist", "portal", "offline", "online", 
 
 #[derive(Subcommand)]
 enum Action {
+    /// Manage separate offline menu entries. No host files or URLs are forwarded.
+    Wrappers(launchers::Desktop),
     /// Opt in to blocking executions detected by the LSM for this boot.
     ExecPolicy(local::Switch),
     /// Restrict execution in /tmp, /var/tmp and /dev/shm for this boot.
@@ -325,6 +327,7 @@ fn main() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
     tungral_sandbox::keep_child_status()?;
     match Cli::parse().action {
+        Action::Wrappers(action) => launchers::desktop(action)?,
         Action::ExecPolicy(s) => execution::run(s)?,
         Action::MountPolicy(s) => local::mount_policy(s)?,
         Action::Autostart(args) => local::startup(args)?,

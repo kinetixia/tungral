@@ -569,6 +569,12 @@ The sleepable bprm_check_security hook resolves each executable in the task's mo
 
 Preview with `tungral exec-policy`. Use `sudo tungral exec-policy --commit` only with an enforcing loader. The runtime override restarts that loader and checks its pinned policy. Use `sudo tungral exec-policy --rollback` before switching to monitor mode. Reboot also clears the override. An unknown result means the policy could not be verified. Test downloaded installers from a reviewed location.
 
+## Offline menu entries
+
+Use `sudo tungral wrappers install --commit` to add separate menu entries in /usr/local/share/applications for Firefox, Firefox ESR, Chromium, Thunderbird and three command-line clients. The entries run the named installed wrapper with a fixed program, using the existing tinfoil-max sandbox. Startup failures go to the terminal. Use `tungral wrappers status` in the relevant session for file comparisons and a sandbox probe. A matching entry alone says nothing about whether an application starts. `sudo tungral wrappers remove --commit` preserves edited entries. Existing desktop and protocol handlers stay unchanged.
+
+These shortcuts cannot provide interactive GUI browsing or mail. The sandbox does not export the display, desktop bus, a writable downloads directory or network access. The entries take no URL or file parameters. Do not select them as MIME handlers. Inspect files only in a dedicated project directory with `sandbox run --project`.
+
 ## Release verification
 
 Obtain the checksum signature, public key fingerprint and revision through independent channels. Verify the signature and then the archive and CycloneDX checksums before staging. See the [release checklist](release.md) for generation, optional cosign support and limitations.

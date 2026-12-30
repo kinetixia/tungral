@@ -52,6 +52,9 @@ undo_managed() {
             [[ $uid == \#* || -z $uid ]] || require "$cli" firewall --online "$uid" </dev/null
         done < /etc/tungral/offline
     fi
+    if compgen -G '/usr/local/share/applications/tungral-*.desktop' >/dev/null; then
+        attempt "$cli" wrappers remove --commit
+    fi
     # A refused file is plain configuration that stays and is named. Removal goes on.
     if [[ -e /etc/default/grub.d/60-tungral.cfg ]]; then attempt "$cli" kernel-args --rollback; fi
     if [[ -e /etc/systemd/system/user@.service.d/60-tungral.conf || -e /etc/security/limits.d/60-tungral.conf ]] ||

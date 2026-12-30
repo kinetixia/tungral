@@ -366,6 +366,7 @@ def scenario(name, command, marker, seconds=900, user_manager=False, needs=None,
 
 scenario("temporary", "guest.sh temporary maintenance", "TEMPORARY_OK")
 scenario("execution", "guest.sh execution", "EXECUTION_OK")
+scenario("wrappers", "guest.sh wrappers", "WRAPPERS_OK")
 scenario("audit", "guest.sh audit", "AUDIT_OK")
 scenario("profiles", "guest.sh profiles", "PROFILES_OK")
 scenario("session", "guest.sh session", "SESSION_OK")

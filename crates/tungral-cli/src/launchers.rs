@@ -11,12 +11,13 @@ use std::{
 };
 
 /// Each wrapper with the applications that `scripts/tungral-wrap.sh` accepts for it.
-const WRAPPERS: [(&str, &[&str]); 2] = [
+const WRAPPERS: [(&str, &[&str]); 3] = [
     (
         "tungral-wrap-browser",
         &["firefox", "firefox-esr", "chromium"],
     ),
     ("tungral-wrap-agent", &["claude", "codex", "ollama"]),
+    ("tungral-wrap-mail", &["thunderbird"]),
 ];
 const PROGRAMS: [&str; 2] = ["usr/local/bin", "usr/bin"];
 /// In the order in which an entry of the same name hides the next one.
@@ -157,6 +158,115 @@ pub fn report(check: &Value) -> Value {
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .map(|dir| dir.join("applications"));
     inspect(Path::new("/"), user.as_deref(), check)
+}
+
+#[derive(clap::Args)]
+pub struct Desktop {
+    #[arg(value_parser=["install","remove","status"])]
+    action: String,
+    #[arg(long)]
+    commit: bool,
+}
+
+fn entries(root: &Path) -> Vec<(PathBuf, String)> {
+    WRAPPERS.iter().flat_map(|(wrapper,tools)|tools.iter().map(move |tool|{
+        let path=root.join(ENTRIES[0]).join(format!("tungral-{tool}.desktop"));
+        let text=format!("[Desktop Entry]\nType=Application\nName={tool} (Tungral offline)\nExec=/usr/local/bin/{wrapper} {tool}\nTryExec=/usr/local/bin/{wrapper}\nTerminal=true\nCategories=Utility;\nStartupNotify=false\n");
+        (path,text)
+    })).collect()
+}
+
+fn inspect_entry(path: &Path, text: &str) -> &'static str {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => "absent",
+        Err(_) => "unknown",
+        Ok(m) if !m.is_file() || m.len() != text.len() as u64 => "modified",
+        Ok(_) => match fs::read(path) {
+            Ok(b) if b == text.as_bytes() => "installed",
+            Ok(_) => "modified",
+            Err(_) => "unknown",
+        },
+    }
+}
+
+fn inventory(files: &[(PathBuf, String)]) -> Value {
+    let mut found = BTreeMap::new();
+    for (p, t) in files {
+        found.insert(p.display().to_string(), inspect_entry(p, t));
+    }
+    json!(found)
+}
+
+pub fn desktop(options: Desktop) -> anyhow::Result<()> {
+    let all = entries(Path::new("/"));
+    let mut files = all.clone();
+    let install = options.action == "install";
+    if options.action == "status" {
+        anyhow::ensure!(!options.commit, "Status is read only");
+        let probe = tungral_sandbox::check(None);
+        println!(
+            "{}",
+            json!({"entries":inventory(&files),"sandbox":report(&probe)})
+        );
+        return Ok(());
+    }
+    let before = inventory(&files);
+    if !options.commit {
+        println!(
+            "{}",
+            json!({"preview":options.action,"entries":before,"scope":"system menu only, offline, no file or URL association"})
+        );
+        return Ok(());
+    }
+    if !install {
+        files.retain(|(p, t)| {
+            let keep = inspect_entry(p, t) != "modified";
+            if !keep {
+                eprintln!("Preserving modified file at {}", p.display());
+            }
+            keep
+        });
+    } else {
+        for (name, _) in WRAPPERS {
+            anyhow::ensure!(
+                Path::new("/usr/local/bin").join(name).is_file(),
+                "Install {name} first"
+            );
+        }
+    }
+    let before = inventory(&files);
+    tungral_kernel::deployment::managed::exact("wrappers", &files, install, || {
+        // During rollback the previous set can contain both installed and absent entries.
+        let now = inventory(&files);
+        let wanted = if install { "installed" } else { "absent" };
+        anyhow::ensure!(
+            now == before || files.iter().all(|(p, t)| inspect_entry(p, t) == wanted),
+            "Desktop entry readback failed"
+        );
+        Ok(())
+    })?;
+    println!("{}", inventory(&all));
+    Ok(())
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+    #[test]
+    fn fixed_commands_and_edited_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let files = entries(temp.path());
+        assert_eq!(files.len(), 7);
+        for (p, t) in files {
+            assert!(t.contains("Exec=/usr/local/bin/tungral-wrap-"));
+            assert!(!t.contains('%') && !t.contains("MimeType="));
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(&p, &t).unwrap();
+            assert_eq!(inspect_entry(&p, &t), "installed");
+            fs::write(&p, format!("{t}Hidden=true\n")).unwrap();
+            assert_eq!(inspect_entry(&p, &t), "modified");
+        }
+    }
 }
 
 #[cfg(test)]

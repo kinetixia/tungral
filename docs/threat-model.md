@@ -27,4 +27,6 @@ Temporary mount restrictions do not stop scripts read by an interpreter, code al
 
 Execution alerts use visible paths as evidence, without asserting sandbox membership. Namespace aliases, alternate homes, moved files, files read by interpreters or execution through a memory descriptor can avoid these checks. Names longer than 64 bytes under /home are outside the match. Unresolved paths, including paths of 320 bytes or more, count separately and are allowed. The totals can include failed executions and do not identify a user.
 
+A user can shadow a system menu entry in the local applications directory or start a program directly. Offline shortcuts do not intercept desktop links, downloads or application updates.
+
 After an unexpected attestation failure, stop using secrets, preserve logs and verify signed images from trusted media. After a radio alert, compare the baseline with the network administrator's configuration. No single control guarantees protection against physical access or a highly resourced adversary.

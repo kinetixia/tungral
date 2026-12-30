@@ -108,6 +108,8 @@
 
 - Count execution attempts from temporary and startup paths and allow explicit blocking for one boot.
 
+- Manage additional offline browser, mail and command-line shortcuts while preserving changed entries.
+
 ## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.
