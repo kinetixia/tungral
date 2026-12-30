@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     fd::OwnedFd,
+    fs::inotify,
     io::{Errno, FdFlags, fcntl_setfd},
     process::{Pid, PidfdFlags, pidfd_open},
 };
@@ -19,9 +20,9 @@ use std::{
         unix::process::ExitStatusExt,
     },
     path::{Path, PathBuf},
-    process::{Command, ExitStatus},
+    process::{Child, Command, ExitStatus},
     str::FromStr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tungral_kernel::Profile;
 
@@ -90,6 +91,8 @@ pub const PINNED: &str = "project";
 pub struct Supervise {
     profile: String,
     #[arg(long)]
+    tasks: u32,
+    #[arg(long)]
     launcher: Process,
     #[arg(long, requires = "identity")]
     project: Option<PathBuf>,
@@ -115,25 +118,60 @@ pub fn gvisor_tasks(p: &Profile) -> u32 {
 }
 
 fn verify_limits(group: &Path, p: &Profile) -> Result<()> {
-    for (file, maximum) in [
-        ("memory.max", u64::from(p.memory_mib) * 1024 * 1024),
-        ("pids.max", u64::from(p.tasks)),
-        ("memory.swap.max", 0),
-    ] {
-        let path = group.join(file);
-        if file == "memory.swap.max"
-            && !path.try_exists()?
-            && fs::read_to_string("/proc/swaps")?.lines().count() == 1
-        {
-            continue;
+    let memory = u64::from(p.memory_mib) * 1024 * 1024;
+    tungral_kernel::cgroup::limits(group, memory, p.tasks.into())
+}
+
+// Another process of the account can change the limits of a running unit.
+const RECHECK: Duration = Duration::from_secs(1);
+
+/// Reports writes to the limit files, so that a value that is raised and set back before the
+/// next periodic check is still read.
+fn watch_limits(group: &Path) -> Result<OwnedFd> {
+    let events = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)
+        .context("Cannot watch the limits")?;
+    for file in ["memory.max", "pids.max", "memory.swap.max", "memory.events"] {
+        match inotify::add_watch(&events, group.join(file), inotify::WatchFlags::MODIFY) {
+            // A missing file is judged by `verify_limits`.
+            Ok(_) | Err(Errno::NOENT) => {}
+            Err(e) => bail!("Cannot watch {file}: {e}"),
         }
-        let value = fs::read_to_string(&path).with_context(|| format!("Missing {file}"))?;
-        ensure!(
-            value.trim().parse::<u64>().is_ok_and(|v| v <= maximum),
-            "Required {file} limit is absent or too high"
-        );
     }
-    Ok(())
+    Ok(events)
+}
+
+/// Why the kernel killed a process of the unit for lack of memory, if it did.
+fn out_of_memory(events: &str, memory_mib: u32) -> Option<String> {
+    let count = |name: &str| {
+        events
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
+            .and_then(|value| value.parse::<u64>().ok())
+    };
+    // `oom` counts the times this limit was the one reached, `oom_kill` also other causes.
+    count("oom_kill").filter(|&kills| kills > 0)?;
+    Some(if count("oom").is_some_and(|reached| reached > 0) {
+        format!("The memory limit of {memory_mib} MiB was reached")
+    } else {
+        "The kernel ran out of memory and killed a process of the sandbox".to_owned()
+    })
+}
+
+fn memory_failure(group: &Path, p: &Profile) -> Result<Option<String>> {
+    let events =
+        fs::read_to_string(group.join("memory.events")).context("Cannot read memory.events")?;
+    Ok(out_of_memory(&events, p.memory_mib))
+}
+
+/// Children inherit the score. With the highest one the kernel picks a process of the sandbox
+/// before the supervisor. Should it still pick the supervisor, the unit ends with it.
+fn spawn_as_first_victim(command: &mut Command) -> Result<std::io::Result<Child>> {
+    const SCORE: &str = "/proc/self/oom_score_adj";
+    let own = fs::read_to_string(SCORE).context("Cannot read the out of memory score")?;
+    fs::write(SCORE, "1000").context("Cannot set the out of memory score")?;
+    let spawned = command.spawn();
+    fs::write(SCORE, own.trim()).context("Cannot restore the out of memory score")?;
+    Ok(spawned)
 }
 
 fn own_cgroup() -> Result<PathBuf> {
@@ -283,12 +321,14 @@ pub fn supervise(args: Supervise) -> Result<i32> {
 
 fn confined(args: &Supervise, stage: &mut Stage) -> Result<Outcome> {
     let mut p = tungral_kernel::profile(&args.profile)?;
+    p.tasks = args.tasks;
     if args.runsc.is_some() {
         p.tasks = gvisor_tasks(&p);
     }
     *stage = Stage::Cgroup;
     let group = own_cgroup()?;
     *stage = Stage::Limits;
+    let changes = watch_limits(&group)?;
     verify_limits(&group, &p)?;
     *stage = Stage::Setup;
     let launcher = match args.launcher.watch() {
@@ -338,22 +378,33 @@ fn confined(args: &Supervise, stage: &mut Stage) -> Result<Outcome> {
     let inner = group.join("sandbox");
     fs::create_dir(&inner).context("Cannot create the sandbox cgroup")?;
     fs::write(inner.join("cgroup.procs"), "0").context("Cannot enter the sandbox cgroup")?;
-    let spawned = command.spawn();
+    let program = command.get_program().to_string_lossy().into_owned();
+    let spawned = spawn_as_first_victim(&mut command);
     fs::write(group.join("cgroup.procs"), "0").context("Cannot leave the sandbox cgroup")?;
     *stage = Stage::Setup;
-    let mut child = spawned.context("Cannot launch the sandbox")?;
+    let mut child = spawned?.with_context(|| format!("Cannot launch {program}"))?;
     let sandbox = pidfd_open(Pid::from_child(&child), PidfdFlags::empty())?;
     let mut fds = [
         PollFd::new(&sandbox, PollFlags::IN),
         PollFd::new(&launcher, PollFlags::IN),
+        PollFd::new(&changes, PollFlags::IN),
     ];
     let interval = Timespec::try_from(Duration::from_millis(100))?;
     let mut frozen = false;
+    let mut verified = Instant::now();
     loop {
         match poll(&mut fds, Some(&interval)) {
             Ok(_) => {}
             Err(Errno::INTR) => continue,
             Err(e) => bail!("Cannot watch the sandbox: {e}"),
+        }
+        // Checked before the exit of the runtime, which the same kill can cause.
+        if let Some(reason) = memory_failure(&group, &p)? {
+            // Ends every process of the sandbox at once, so that none goes on alone.
+            fs::write(inner.join("cgroup.kill"), "1").context("Cannot end the sandbox")?;
+            child.wait()?;
+            *stage = Stage::Runtime;
+            bail!(reason);
         }
         if !fds[0].revents().is_empty() {
             let status = child.wait()?;
@@ -371,6 +422,20 @@ fn confined(args: &Supervise, stage: &mut Stage) -> Result<Outcome> {
             child.wait()?;
             remove(args.bundle.as_deref())?;
             bail!("The launcher has ended");
+        }
+        let written = !fds[2].revents().is_empty();
+        if written {
+            let mut events = [0; 1024];
+            while rustix::io::read(&changes, &mut events).is_ok_and(|n| n > 0) {}
+        }
+        if written || verified.elapsed() >= RECHECK {
+            if let Err(e) = verify_limits(&group, &p) {
+                child.kill()?;
+                child.wait()?;
+                *stage = Stage::Runtime;
+                return Err(e.context("A limit changed during the run"));
+            }
+            verified = Instant::now();
         }
         let stop = stopped(args.launcher.pid);
         if stop != frozen {
@@ -448,6 +513,19 @@ mod tests {
         verify_limits(dir.path(), &p).unwrap();
         fs::write(dir.path().join("memory.max"), "max").unwrap();
         assert!(verify_limits(dir.path(), &p).is_err());
+    }
+
+    #[test]
+    fn an_out_of_memory_kill_is_named() {
+        let events = |oom, kills| {
+            out_of_memory(
+                &format!("low 0\nmax 3\noom {oom}\noom_kill {kills}\noom_group_kill 0\n"),
+                64,
+            )
+        };
+        assert_eq!(events(1, 0), None);
+        assert!(events(1, 1).unwrap().contains("limit of 64 MiB"));
+        assert!(events(0, 1).unwrap().contains("ran out of memory"));
     }
 
     #[test]

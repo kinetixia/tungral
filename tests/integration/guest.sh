@@ -52,6 +52,28 @@ wait_for() {
 }
 logged_in() { loginctl list-sessions --no-legend | awk '$2 == 1000 { found = 1 } END { exit !found }' && [[ -S /run/user/1000/bus ]]; }
 inhibited() { local held; held=$(systemd-inhibit --list --no-legend --no-pager) && [[ $held == *tungral-test* ]]; }
+# A Grid prompt of the test user on a terminal of its own. Sets prompt to its PID.
+waiting_prompt() {
+    systemd-run --quiet --collect --unit=tungral-test-prompt -p User="$(id -nu 1000)" \
+        -E XDG_RUNTIME_DIR=/run/user/1000 -E TERM=xterm sh -c 'sleep 600 | script -qfc "tungral grid setup" /dev/null'
+    wait_for compgen -G '/run/user/1000/tungral/grid-*.sock' >/dev/null
+    prompt=$(compgen -G '/run/user/1000/tungral/grid-*.sock')
+    prompt=${prompt##*/grid-}
+    prompt=${prompt%.sock}
+}
+end_prompt() {
+    systemctl kill --signal=KILL tungral-test-prompt.service 2>/dev/null || true
+    systemctl stop tungral-test-prompt.service 2>/dev/null || true
+    rm -f /run/user/1000/tungral/grid-*.sock
+}
+no_shutdown() {
+    [[ -z $(systemctl list-jobs --no-legend reboot.target poweroff.target) ]] || fail 'a shutdown is queued'
+}
+previous_scrub() {
+    local found
+    found=$(tungral amnesia status | grep -o '"previous_scrub":{[^}]*}') || fail 'no previous_scrub in the status'
+    [[ $found == *"\"state\":\"$1\""* ]] || fail "the scrub of the previous boot is not $1: $found"
+}
 # The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
@@ -195,6 +217,88 @@ case ${1:-} in
         if systemctl is-active --quiet tungral-memory-wipe.service; then fail 'the scrub unit is still active'; fi
         echo AMNESIA_RESTORED_OK ;;
     panic)
+        # Without an argument nothing reboots. A named fault runs a real --full-wipe with that fault,
+        # and "after" checks the boot that follows it.
+        marker_file=/var/lib/tungral-test/panic-fault
+        if [[ ${2:-} == after ]]; then
+            read -r before fault < "$marker_file" || fail 'no full wipe with a fault was recorded'
+            [[ $before != "$(< /proc/sys/kernel/random/boot_id)" ]] || fail 'the machine did not go down'
+            previous_scrub completed
+            echo "PANIC_FAULT_AFTER_OK $fault"
+            exit 0
+        fi
+        if [[ -n ${2:-} ]]; then
+            grep -qw 'tungral.test_reboot=1' /proc/cmdline || fail 'tungral.test_reboot=1 is not set'
+            [[ $2 =~ ^(ack|quote-fails|quote-hangs|systemctl)$ ]] || fail 'expected ack, quote-fails, quote-hangs or systemctl'
+            work=/var/lib/tungral-test/stubs
+            rm -rf "$work"
+            install -d -m 755 "$work" "$work/real"
+            stub() { printf '#!/bin/sh\n%s\n' "$2" > "$work/$1"; chmod 755 "$work/$1"; }
+            run=(env PATH="$work:$PATH" tungral panic --full-wipe)
+            expected=0
+            case $2 in
+                ack)
+                    test_login sleep 600
+                    wait_for logged_in
+                    waiting_prompt
+                    kill -STOP "$prompt" ;;
+                quote-*)
+                    # A stand-in device node and an unsigned baseline bring the quote up to
+                    # tpm2_quote. Both tools that would check it are replaced.
+                    [[ -c /dev/tpmrm0 ]] || mknod -m 600 /dev/tpmrm0 c 1 3
+                    trust=/etc/tungral/trust
+                    [[ ! -e $trust ]] || fail "$trust exists, use a guest without a baseline"
+                    install -d -m 755 "$trust"
+                    echo key > "$trust/ak.pem"
+                    head -c 192 /dev/zero > "$trust/pcr.bin"
+                    (cd "$trust" && sha256sum ak.pem pcr.bin > manifest && : > manifest.sig && : > trusted.gpg)
+                    stub gpgv 'exit 0'
+                    if [[ $2 == quote-fails ]]; then stub tpm2_quote 'exit 1'; else stub tpm2_quote 'exec sleep 100'; fi ;;
+                systemctl)
+                    # Every call about the shutdown target hangs. The others reach the manager.
+                    install -m 755 /usr/bin/systemctl "$work/real/systemctl"
+                    stub systemctl "case \"\$*\" in *reboot.target*) exec sleep 100 ;; *) exec $work/real/systemctl \"\$@\" ;; esac"
+                    # shellcheck disable=SC2016
+                    run=(unshare --mount --propagation private sh -c
+                        'mount --bind "$1" /usr/bin/systemctl && exec tungral panic --full-wipe' sh "$work/systemctl")
+                    expected=1 ;;
+            esac
+            # The shutdown ends this script's unit. It waits until the checks are done.
+            trap '' HUP TERM PIPE
+            begin=$SECONDS
+            rc=0
+            report=$("${run[@]}") || rc=$?
+            took=$((SECONDS - begin))
+            # The stand-in baseline is removed at once: it would stay on disk for later boots.
+            [[ $2 != quote-* ]] || rm -rf -- /etc/tungral/trust
+            echo "$report"
+            [[ $rc == "$expected" ]] || fail "exit status $rc instead of $expected"
+            ((took <= 90)) || fail "the request took ${took}s"
+            [[ $report == *'"scrub_armed":true'* ]] || fail 'the scrub was not armed'
+            case $2 in
+                ack)
+                    [[ $report == *'"confirmed":[]'* && $report == *"\"ended\":[$prompt]"* && $report == *'"unconfirmed":[]'* ]] ||
+                        fail 'the silent prompt was not ended and named'
+                    [[ ! -e /proc/$prompt ]] || fail 'the silent prompt still runs' ;;
+                quote-fails)
+                    [[ $report == *'"tpm_quote":{"error":"tpm2_quote (exit status: 1)","state":"failed"}'* ]] ||
+                        fail 'the failed quote is not reported' ;;
+                quote-hangs)
+                    [[ $report == *'"tpm_quote":{"error":"No TPM quote within the time limit","state":"failed"}'* ]] ||
+                        fail 'the hanging quote is not reported' ;;
+            esac
+            if [[ $2 == systemctl ]]; then
+                [[ $report == *'"shutdown_queued":null'* && $report == *'"shutdown_requested":false'* &&
+                    $report == *'"shutdown_signalled":true'* ]] || fail 'the unconfirmed shutdown is not reported as signalled'
+            else
+                [[ $report == *'"shutdown_queued":true'* && $report == *'"shutdown_signalled":null'* ]] ||
+                    fail 'the shutdown is not queued'
+            fi
+            echo "$(< /proc/sys/kernel/random/boot_id) $2" > "$marker_file"
+            sync
+            echo "PANIC_FAULT_OK $2 ${took}s"
+            exit 0
+        fi
         # An ordinary user locks their own sessions and cannot shut down. Nothing reboots.
         test_login sleep 600
         wait_for logged_in
@@ -214,6 +318,40 @@ case ${1:-} in
         [[ -z $(systemctl list-jobs --no-legend reboot.target poweroff.target) ]] || fail 'a shutdown is queued'
         systemctl start tungral-panic.service
         journalctl -b -u tungral-panic.service -o cat | grep '"lock_accepted":true' || fail 'the system service did not lock'
+        # A prompt that never acknowledges is named, and the request still ends.
+        waiting_prompt
+        kill -STOP "$prompt"
+        begin=$SECONDS
+        rc=0
+        report=$(as_user timeout 30 tungral panic --wipe) || rc=$?
+        echo "$report"
+        [[ $rc == 1 && $report == *'"lock_accepted":true'* && $report == *"\"unconfirmed\":[$prompt]"* &&
+            $report == *'"confirmed":[]'* ]] || fail 'a silent prompt must be unconfirmed'
+        ((SECONDS - begin < 20)) || fail 'a silent prompt held the request back'
+        end_prompt
+        # Ten requests at once from the logged in user.
+        waiting_prompt
+        results=$(mktemp -d)
+        chmod 777 "$results"
+        begin=$SECONDS
+        for i in $(seq 10); do
+            { rc=0; as_user timeout 30 tungral panic --wipe > "$results/$i" 2>/dev/null || rc=$?; echo "$rc" > "$results/$i.rc"; } &
+        done
+        wait
+        ((SECONDS - begin < 30)) || fail "ten requests took $((SECONDS - begin))s"
+        for i in $(seq 10); do
+            report=$(< "$results/$i")
+            echo "$(< "$results/$i.rc") $report"
+            [[ $report == *'"lock_accepted":true'* ]] || fail "request $i of ten did not have the lock accepted"
+            # A run that reaches the prompt while it exits from another run's request gets no answer.
+            [[ $(< "$results/$i.rc") == 0 && $report == *'"ok":true'* ||
+                $(< "$results/$i.rc") == 1 && $report == *"\"unconfirmed\":[$prompt]"* ]] ||
+                fail "request $i of ten failed for another reason than the ending prompt"
+        done
+        grep -l "\"confirmed\":\[$prompt\]" "$results"/* || fail 'no request had the prompt confirmed'
+        rm -rf "$results"
+        end_prompt
+        no_shutdown
         systemctl stop tungral-test-login.service
         echo PANIC_OK ;;
     shutdown)
@@ -231,10 +369,92 @@ case ${1:-} in
         test_login systemd-inhibit --what=shutdown --mode=block --who=tungral-test --why=test sleep 600
         wait_for inhibited
         tungral panic --full-wipe "${option[@]}" ;;
+    scrub)
+        # Every outcome of the shutdown scrub, produced by stopping the unit, and its time limit.
+        # The unit is started again, so "scrub after" in the next boot expects a completed one.
+        if [[ ${2:-} == after ]]; then
+            previous_scrub completed
+            echo SCRUB_AFTER_OK
+            exit 0
+        fi
+        unit=tungral-memory-wipe.service record=/var/lib/tungral/scrub.record
+        dropin=/run/systemd/system/$unit.d work=$(mktemp -d /run/scrub-test.XXXXXX)
+        program=/usr/bin/sdmem
+        [[ ! -e $program ]] || cp -a "$program" "$work/sdmem"
+        restore_scrub() {
+            rm -rf "$dropin"
+            rm -f "$program"
+            [[ ! -e $work/sdmem ]] || cp -a "$work/sdmem" "$program"
+            rm -rf "$work"
+            systemctl daemon-reload
+            systemctl reset-failed "$unit" 2>/dev/null || true
+            systemctl start "$unit"
+        }
+        trap restore_scrub EXIT
+        expect() {
+            systemctl reset-failed "$unit" 2>/dev/null || true
+            systemctl start "$unit"
+            rm -f "$record"
+            local begin=$SECONDS
+            systemctl stop "$unit" || true
+            ((SECONDS - begin < 90)) || fail "the scrub took $((SECONDS - begin))s"
+            grep -qx "state=$1" "$record" || fail "record is not $1: $(cat "$record")"
+            grep -qx "tool=$2" "$record" || fail "record does not name $2: $(cat "$record")"
+            echo "SCRUB $1 $2"
+        }
+        stub() { printf '#!/bin/sh\n%s\n' "$1" > "$program"; chmod 755 "$program"; }
+        drop_in() {
+            mkdir -p "$dropin"
+            printf '[Service]\n%s\n' "$1" > "$dropin/test.conf"
+            systemctl daemon-reload
+        }
+        rm -f "$program"
+        expect completed built-in
+        stub 'exit 0'
+        expect completed sdmem
+        stub 'exit 1'
+        expect failed sdmem
+        stub 'exec sleep 200'
+        expect interrupted sdmem
+        drop_in 'TimeoutStopSec=5'
+        expect interrupted sdmem
+        echo 'MemFree: 20000 kB' > "$work/meminfo"
+        drop_in "BindReadOnlyPaths=$work/meminfo:/proc/meminfo"
+        expect skipped none
+        # A record that cannot be written leaves none, and the scrub still runs.
+        stub 'exit 0'
+        drop_in 'ReadWritePaths='
+        systemctl reset-failed "$unit" 2>/dev/null || true
+        systemctl start "$unit"
+        rm -f "$record"
+        systemctl stop "$unit"
+        [[ ! -e $record && $(systemctl show -p Result --value "$unit") == success ]] ||
+            fail 'a read-only record directory must leave no record and no failure'
+        echo 'SCRUB no record'
+        echo SCRUB_OK ;;
     gvisor)
         tungral sandbox runtimes
         tungral sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/guest-probe
         tungral-isolated /usr/bin/echo AUTO_OK ;;
+    browsers)
+        # Each installed browser through its wrapper, as the test user with access to /dev/kvm.
+        page='data:text/html,<p id=m>static</p><script>m.textContent="script-ran"</script>'
+        found=
+        if [[ -x /usr/lib/chromium/chromium ]]; then
+            found=1
+            dom=$(as_user timeout 300 tungral-wrap-browser chromium --headless --disable-dev-shm-usage --disable-gpu --dump-dom "$page")
+            [[ $dom == *'<p id="m">script-ran</p>'* ]] || fail "Chromium did not run the page: $dom"
+            echo 'BROWSER chromium'
+        fi
+        if [[ -x /usr/bin/firefox-esr ]]; then
+            found=1
+            kind=$(as_user timeout 300 tungral-wrap-browser firefox-esr --headless --screenshot /dev/stdout "$page" |
+                head -c 4 | od -An -c | tr -d ' ')
+            [[ $kind == 211PNG ]] || fail 'Firefox wrote no picture'
+            echo 'BROWSER firefox-esr'
+        fi
+        [[ -n $found ]] || exit 77
+        echo BROWSERS_OK ;;
     gvisor-kvm)
         # KVM platform under the enforcing LSM, as the UID 1000 account. Needs /dev/kvm in the guest,
         # for example from an emulated CPU with SVM, and that account in the kvm group.
@@ -517,7 +737,7 @@ WRAPPER
         fi
         echo "LSM_OK $mode" ;;
     *)
-        echo 'Expected audit, session, mounts, restored, panic, shutdown, gvisor, gvisor-kvm, gvisor-refused,' >&2
+        echo 'Expected audit, session, mounts, restored, panic, scrub, shutdown, gvisor, gvisor-kvm, gvisor-refused,' >&2
         echo 'profiles, rollback SOURCE or lsm monitor|enforce|inactive|failing' >&2
         exit 2 ;;
 esac

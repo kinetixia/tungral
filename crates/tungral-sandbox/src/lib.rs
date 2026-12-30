@@ -100,6 +100,9 @@ pub struct Run {
     /// path, home directories, key directories and system trees are refused.
     #[arg(long)]
     project: Option<PathBuf>,
+    /// Use this task limit instead of the profile's, for example for a browser.
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=512))]
+    tasks: Option<u32>,
     /// Hand the standard descriptors to the program itself. It can then read the terminal, also
     /// after it was meant to have ended, write any control sequence to it, and truncate or
     /// reread redirected files. Only for trusted programs.
@@ -280,6 +283,9 @@ fn unit_command(
         "NoNewPrivileges=yes",
         "-p",
         "MemorySwapMax=0",
+        // The supervisor outlives an out of memory kill, ends the sandbox and says why.
+        "-p",
+        "OOMPolicy=continue",
         "-p",
         "LimitCORE=0",
         "-p",
@@ -308,7 +314,8 @@ fn unit_command(
         "--",
     ])
     .arg(std::env::current_exe()?.with_file_name("tungral-sandbox"))
-    .args(["supervise", &p.name, "--launcher"])
+    .args(["supervise", &p.name, "--tasks", &p.tasks.to_string()])
+    .arg("--launcher")
     .arg(supervise::Process::current()?.to_string());
     if let Some(project) = project {
         c.arg("--project")
@@ -480,7 +487,8 @@ pub fn run(args: Run) -> Result<()> {
         Path::new("/sys/fs/cgroup/cgroup.controllers").exists(),
         "cgroup v2 is required"
     );
-    let p = selected(args.profile.as_deref())?;
+    let mut p = selected(args.profile.as_deref())?;
+    p.tasks = args.tasks.unwrap_or(p.tasks);
     let project = match &args.project {
         Some(dir) => {
             let project = project::open(dir, false)?;
@@ -648,7 +656,8 @@ mod tests {
     #[test]
     fn isolated_bundle() {
         let dir = tempfile::tempdir().unwrap();
-        let p = selected(Some("tinfoil-max")).unwrap();
+        let mut p = selected(Some("tinfoil-max")).unwrap();
+        p.tasks = 256;
         let c = gvisor(
             &p,
             &TEST_UNIT,
@@ -664,6 +673,10 @@ mod tests {
         assert_eq!(spec["linux"]["maskedPaths"][0], "/proc/sys/kernel");
         assert_eq!(spec["root"]["readonly"], true);
         assert_eq!(spec["process"]["noNewPrivileges"], true);
-        assert_eq!(spec["process"]["rlimits"][0]["hard"], p.tasks);
+        assert_eq!(spec["process"]["rlimits"][0]["hard"], 256);
+        // The supervisor checks the same number, with the tasks of runsc itself on top.
+        let a: Vec<_> = c.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert!(a.windows(2).any(|w| w == ["--tasks", "256"]));
+        assert!(a.contains(&"TasksMax=384"));
     }
 }

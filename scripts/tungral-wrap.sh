@@ -13,9 +13,15 @@ case "${0##*/}:$tool" in
         exit 2 ;;
 esac
 shift
-for dir in /usr/local/bin /usr/bin; do
-    if [[ -x $dir/$tool ]]; then
-        exec /usr/local/bin/tungral-isolated --profile "$profile" "$dir/$tool" "$@"
+programs=("/usr/local/bin/$tool" "/usr/bin/$tool")
+# The 64 tasks of tinfoil-max are too few for the threads of a browser.
+limit=()
+if [[ ${0##*/} == tungral-wrap-browser && $profile != balanced ]]; then limit=(--tasks 256); fi
+# Debian's start script for Chromium reads /etc/chromium.d, which the sandbox does not show.
+if [[ $tool == chromium ]]; then programs=("/usr/local/bin/$tool" /usr/lib/chromium/chromium); fi
+for program in "${programs[@]}"; do
+    if [[ -x $program ]]; then
+        exec /usr/local/bin/tungral-isolated --profile "$profile" "${limit[@]}" "$program" "$@"
     fi
 done
 echo "Missing application: $tool" >&2

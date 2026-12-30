@@ -3,7 +3,7 @@
 # Everyday functions of the confined desktop services with their profiles enforced. Run only in a
 # clean disposable guest with the test kernel flag, as root. It needs a local user with UID 1000 and
 # Debian packages. Helper programs that Debian does not ship are not part of this repository.
-# Usage: desktop.sh [STEP...]
+# Usage: desktop.sh [STEP...]. wifi_resume runs only when named and needs a hypervisor that wakes the guest.
 # Process lists are split into words on purpose, and wait_for evaluates its quoted conditions later.
 # shellcheck disable=SC2046,SC2016
 set -uo pipefail
@@ -395,6 +395,49 @@ step_panel() {
     kill "$monitor"
     pkill -u 1000 -f '/usr/local/bin/tungral-panel'
     session_stop
+}
+
+# Time of the first journal line after $1 (seconds since the epoch) that matches $2.
+logged() {
+    journalctl -b -o short-unix --no-pager --since "@${1%.*}" "${@:3}" |
+        awk -v after="$1" -v text="$2" '$1 > after && index($0, text) && !found { found = $1 } END { if (found) print found; else exit 1 }'
+}
+# Not part of the default steps: nothing in the guest ends s2idle. The hypervisor has to send the
+# power key, for instance QMP system_powerdown, some time after the console shows the line below.
+step_wifi_resume() {
+    wifi_radios
+    ap_config tg-resume WPA-PSK
+    ap_start
+    wait_for 60 scanned tg-resume
+    nmcli -w 90 dev wifi connect tg-resume password tg-passphrase-1
+    wait_for 30 wifi_up
+    mkdir -p /run/systemd/sleep.conf.d /run/systemd/logind.conf.d
+    printf '[Sleep]\nSuspendState=freeze\n' > /run/systemd/sleep.conf.d/zz-tg.conf
+    printf '[Login]\nHandlePowerKey=ignore\n' > /run/systemd/logind.conf.d/zz-tg.conf
+    systemctl kill -s HUP systemd-logind.service
+    # cfg80211 stops an access point of this kernel at suspend. A sleep hook starts it again, before
+    # NetworkManager is told about the wake.
+    local hook=/usr/lib/systemd/system-sleep/zz-tg-ap
+    mkdir -p "${hook%/*}"
+    printf '%s\n' '#!/bin/sh' '[ "$1" = post ] || exit 0' 'kill "$(cat /run/tg-hostapd.pid)"' \
+        'while pidof hostapd >/dev/null; do sleep 0.1; done' \
+        'exec systemd-run --quiet --collect -p Type=forking ip netns exec tgsrv hostapd -B -P /run/tg-hostapd.pid -f /run/tg-hostapd.log /run/tg-hostapd.conf' > "$hook"
+    chmod 755 "$hook"
+    trap 'rm -f /usr/lib/systemd/system-sleep/zz-tg-ap' EXIT
+    local since woke up
+    since=$(date +%s)
+    echo 'tungral-desktop: suspending, send the power key' > /dev/console
+    systemctl suspend
+    wait_for 300 logged "$since" 'PM: suspend exit' -k
+    woke=$(logged "$since" 'PM: suspend exit' -k)
+    wait_for 180 logged "$woke" '(wlan0): Activation: successful' -u NetworkManager
+    up=$(logged "$woke" '(wlan0): Activation: successful' -u NetworkManager)
+    wait_for 30 wifi_up
+    ping -c 3 -W 5 -I wlan0 10.66.0.1
+    echo "reconnected $(awk -v a="$woke" -v b="$up" 'BEGIN { printf "%.1f", b - a }') s after waking"
+    confined tungral-NetworkManager $(pidof NetworkManager)
+    ap_stop
+    nmcli con del tg-resume
 }
 
 new_denials() {

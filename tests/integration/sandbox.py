@@ -240,8 +240,70 @@ def outcome_of(backend):
     assert b"ran in the sandbox" not in done.stderr, done
 
 
+def memory_limit(backend=(), mebibytes=2048, marker="86417"):
+    """A program that exceeds the limit is named as such and nothing is left behind."""
+    program = "d = []\nwhile True: d.append(bytearray(b'x') * (64 << 20))\n"
+    done = run(list(backend), ["/usr/bin/python3", "-c", program, marker])
+    said = f"The memory limit of {mebibytes} MiB was reached".encode()
+    assert done.returncode != 0 and said in done.stderr, done
+    assert wait_for(lambda: not left_behind(), 5), left_behind()
+    assert not processes(marker), processes(marker)
+
+
+def gvisor_memory_limit():
+    memory_limit(["--profile", "tinfoil-max", "--vm", "gvisor"], 1024, "86418")
+
+
 def program_outcome():
     outcome_of([])
+
+
+def raised_limit(backend=(), marker="86413", restore=False):
+    """Raising a limit of the running unit ends the sandbox and leaves nothing behind."""
+    process = subprocess.Popen(command(list(backend), ["/usr/bin/sleep", marker]), env=ENV,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    try:
+        assert wait_for(lambda: len(units()) == 1, 60), units()
+        time.sleep(2)
+        assert process.poll() is None, process.stderr.read()
+        unit = units()[0]
+        shown = ["systemctl", "--user", "show", unit, "--value", "-p"]
+        group = Path("/sys/fs/cgroup" + subprocess.run(shown + ["ControlGroup"], env=ENV, check=True, timeout=30,
+                                                        capture_output=True, text=True).stdout.strip())
+        limit = (group / "memory.max").read_text()
+        if restore:
+            # Both writes happen within one period of the periodic check.
+            start = time.monotonic()
+            (group / "memory.max").write_text("max")
+            time.sleep(0.05)
+            try:
+                (group / "memory.max").write_text(limit)
+            except FileNotFoundError:
+                pass  # The sandbox has already ended.
+            assert time.monotonic() - start < 0.9
+        else:
+            subprocess.run(["systemctl", "--user", "set-property", "--runtime", unit, "MemoryMax=infinity"],
+                           env=ENV, check=True, timeout=30)
+        _, error = process.communicate(timeout=20)
+        assert process.returncode != 0 and b"A limit changed during the run" in error, error
+        assert wait_for(lambda: not left_behind(), 5), left_behind()
+        assert not processes(marker), processes(marker)
+        assert not group.exists(), group
+    finally:
+        process.kill()
+        clean(marker)
+
+
+def restored_limit():
+    raised_limit(marker="86415", restore=True)
+
+
+def gvisor_restored_limit():
+    raised_limit(GVISOR, "86416", restore=True)
+
+
+def gvisor_raised_limit():
+    raised_limit(GVISOR, "86414")
 
 
 def gvisor_program_outcome():
@@ -427,7 +489,7 @@ tests = [project_links, project_home, project_mounted, terminal_not_inherited, r
          terminal_output_is_escaped, terminal_input_and_tail, exit_status, pipes_are_exact,
          files_are_not_handed_over,
          interrupt, terminate, hangup, quit_signal, keyboard_interrupt, killed_launcher,
-         stopped_launcher, program_outcome]
+         stopped_launcher, program_outcome, raised_limit, restored_limit, memory_limit]
 failed = []
 fuse = bool(shutil.which("bindfs")) and os.access("/dev/fuse", os.W_OK)
 try:
@@ -444,7 +506,8 @@ try:
         if fuse:
             tests.append(gvisor_later_mounts_stay_out)
         tests += [gvisor_check, gvisor_program_outcome, gvisor_project, gvisor_task_limit,
-                  gvisor_interrupt, gvisor_killed_launcher]
+                  gvisor_interrupt, gvisor_killed_launcher, gvisor_raised_limit,
+                  gvisor_restored_limit, gvisor_memory_limit]
     for test in tests:
         try:
             test()

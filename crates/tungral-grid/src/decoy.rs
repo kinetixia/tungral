@@ -29,21 +29,7 @@ fn limits(dir: &Path) -> Result<()> {
         quota > 0 && quota <= period / 20,
         "CPU quota must be at most 5%"
     );
-    ensure!(
-        get("memory.max")?.trim().parse::<u64>()? <= 64 * 1024 * 1024,
-        "Memory limit exceeds 64 MiB"
-    );
-    if dir.join("memory.swap.max").try_exists()? {
-        ensure!(
-            get("memory.swap.max")?.trim() == "0",
-            "Swap must be disabled for the unit"
-        );
-    }
-    ensure!(
-        get("pids.max")?.trim().parse::<u32>()? <= 4,
-        "Task limit exceeds four"
-    );
-    Ok(())
+    tungral_kernel::cgroup::limits(dir, 64 * 1024 * 1024, 4)
 }
 
 fn sample() -> Option<u64> {
