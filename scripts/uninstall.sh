@@ -52,7 +52,8 @@ undo_managed() {
     fi
     # A refused file is plain configuration that stays and is named. Removal goes on.
     if [[ -e /etc/default/grub.d/60-tungral.cfg ]]; then attempt "$cli" kernel-args --rollback; fi
-    if [[ -e /etc/systemd/system/user@.service.d/60-tungral.conf || -e /etc/security/limits.d/60-tungral.conf ]]; then
+    if [[ -e /etc/systemd/system/user@.service.d/60-tungral.conf || -e /etc/security/limits.d/60-tungral.conf ]] ||
+        grep -qs '^# Managed by Tungral session-harden$' /etc/sysctl.d/50-coredump.conf; then
         attempt "$cli" session-harden --rollback
     fi
     if [[ -e /etc/modprobe.d/60-tungral.conf ]]; then attempt "$cli" module-harden --rollback; fi
@@ -171,6 +172,8 @@ while read -r kind value path; do
     esac
 done < "$manifest"
 
+# The record of an installer run that did not finish is not in the manifest.
+rm -rf -- "$dest/usr/local/share/tungral/profiles-previous.new"
 # Links that `tungral apparmor activate` makes when it withdraws a profile.
 rm -f -- "$dest"/etc/apparmor.d/disable/tungral.*
 if [[ $purge == yes ]]; then
@@ -211,6 +214,9 @@ for path in "${kept[@]}"; do
     echo "Kept a changed file: $path"
 done
 if [[ $purge == no ]]; then
+    for path in "$dest"/etc/tungral/saved-profiles/*; do
+        if [[ -f $path ]]; then echo "Kept a saved profile text: ${path#"$dest"}"; fi
+    done
     echo 'Kept /etc/tungral, /var/lib/tungral and local AppArmor includes. --purge removes them.'
 fi
 [[ $failed == no ]] || { echo 'Some steps failed, see above.' >&2; exit 1; }

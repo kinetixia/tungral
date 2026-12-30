@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -14,6 +15,31 @@ ROOT = Path(__file__).resolve().parents[2]
 PROFILES = ROOT / "configs/apparmor/tungral-profiles"
 OWN = {"tungrald", "tungral-wids", "tungral-panel"}
 SYSTEM = {"Xorg", "NetworkManager", "bluetoothd", "weston", "pipewire"}
+
+
+# Stands for apparmor_parser and the kernel: -r stores a profile's text under its name, -R drops it.
+PARSER = r"""#!/bin/bash
+set -eu
+echo "$*" >> "$STUB/calls"
+file=${@: -1}
+base=${file##*/}
+if [[ $1 == -r ]]; then
+    if grep -qsx "$base" "$STUB/fail-once"; then rm "$STUB/fail-once"; touch "$STUB/failed"; exit 1; fi
+    if [[ -e $STUB/failed ]] && grep -qsx "$base" "$STUB/fail-after"; then exit 1; fi
+fi
+name=$(sed -n 's/^profile \([^ ]*\).*/\1/p' "$file" | head -n 1)
+[[ -n $name ]]
+if [[ $1 == -R ]]; then
+    rm "$STUB/loaded/$name"
+else
+    cp "$file" "$STUB/loaded/$name"
+fi
+list=$DESTDIR/sys/kernel/security/apparmor/profiles
+: > "$list"
+for item in "$STUB"/loaded/*; do
+    [[ ! -e $item ]] || echo "${item##*/} (enforce)" >> "$list"
+done
+"""
 
 
 def built_cli():
@@ -265,6 +291,230 @@ class Packaging(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("amnesia off", result.stderr)
             self.assertEqual(self.listing(stage.dest), before)
+
+    @staticmethod
+    def stubs(work, names):
+        """Commands that record their calls, to stand earlier in PATH than the real ones."""
+        folder = Path(work) / "stubs"
+        folder.mkdir()
+        for name in names:
+            (folder / name).write_text(f'#!/bin/sh\necho "{name} $*" >> "{folder}/calls"\n')
+            (folder / name).chmod(0o755)
+        return folder
+
+    def kernel_stage(self, work, *options):
+        """A staged installation, with a stand-in for the parser and the kernel's profile list."""
+        stage = Stage(work)
+        stage.install(*options)
+        folder = Path(work) / "parser"
+        folder.mkdir()
+        parser = folder / "apparmor_parser"
+        parser.write_text(PARSER)
+        parser.chmod(0o755)
+        stage.stub = folder
+        stage.kernel = stage.dest / "sys/kernel/security/apparmor/profiles"
+        stage.kernel.parent.mkdir(parents=True)
+        (folder / "loaded").mkdir()
+        stage.kernel.touch()
+        for name in sorted(stage.active()):
+            self.tool(stage, "apparmor_parser", "-r", "-T", stage.policy / f"tungral.{name}")
+        (folder / "calls").write_text("")
+        # An upgrade: every profile has a new text.
+        stage.source = Path(work) / "source"
+        shutil.copytree(PROFILES, stage.source)
+        for path in stage.source.iterdir():
+            path.write_text(path.read_text() + "# newer\n")
+        return stage
+
+    @staticmethod
+    def tool(stage, *command, check=True):
+        env = dict(os.environ, DESTDIR=str(stage.dest), STUB=str(stage.stub),
+                   PATH=f"{stage.stub}:{os.environ['PATH']}")
+        return subprocess.run(command, check=check, env=env, capture_output=True, text=True)
+
+    def profile_set(self, stage, *arguments, check=True):
+        return self.tool(stage, ROOT / "scripts/profile-set.sh", *arguments, check=check)
+
+    @staticmethod
+    def loaded(stage):
+        return {path.name: path.read_text() for path in (stage.stub / "loaded").iterdir()}
+
+    def apply(self, stage, add, drop=(), check=False):
+        return self.profile_set(stage, "apply", "--load", stage.source, *[f"+{n}" for n in add],
+                                *[f"-{n}" for n in drop], check=check)
+
+    def snapshot(self, stage):
+        tree = self.listing(stage.dest)
+        return {name: value for name, value in tree.items()
+                if name.startswith("etc/") or name.endswith("install.manifest")}
+
+    ORDER = ["tungrald", "tungral-panel", "tungral-wids", "NetworkManager", "Xorg", "bluetoothd",
+             "pipewire", "weston"]
+
+    def test_clean_installations_name_what_they_did(self):
+        for options, expected in ((("--no-system-profiles",), OWN), ((), OWN | SYSTEM)):
+            with self.subTest(options), tempfile.TemporaryDirectory() as work:
+                stage = Stage(work)
+                out = stage.install(*options).stdout
+                self.assertEqual(stage.active(), expected)
+                for title in ("Selected profiles: ", "New or replaced profile files: "):
+                    line = next(l for l in out.splitlines() if l.startswith(title))
+                    self.assertEqual(set(line[len(title):].split()), expected)
+                self.assertIn("Removed profiles: none", out)
+                self.assertEqual("Skipped: NetworkManager" in out, bool(options))
+                again = stage.install(*options).stdout
+                self.assertIn("New or replaced profile files: none", again)
+
+    def test_late_load_failure_restores_the_earlier_profiles(self):
+        for before, add, drop in (("--no-system-profiles", self.ORDER, ()),
+                                  ("--system-profiles", self.ORDER[:3], self.ORDER[3:])):
+            with self.subTest(before), tempfile.TemporaryDirectory() as work:
+                stage = self.kernel_stage(work, before)
+                tree, labels = self.snapshot(stage), self.loaded(stage)
+                (stage.stub / "fail-once").write_text(f"tungral.{add[-1]}\n")
+                result = self.apply(stage, add, drop)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"failed while loading tungral.{add[-1]}", result.stderr)
+                self.assertIn("in place again", result.stderr)
+                self.assertEqual(self.snapshot(stage), tree)
+                self.assertEqual(self.loaded(stage), labels)
+                # A profile that was loaded before is only ever replaced.
+                removed = [l for l in (stage.stub / "calls").read_text().splitlines() if l.startswith("-R")]
+                for name in labels:
+                    self.assertFalse([l for l in removed if l.endswith("/tungral." + name.removeprefix("tungral-"))])
+                self.assertFalse((stage.dest / "usr/local/share/tungral/profiles-previous.new").exists())
+
+    def test_failure_while_undoing_is_reported_and_can_be_finished(self):
+        with tempfile.TemporaryDirectory() as work:
+            stage = self.kernel_stage(work, "--no-system-profiles")
+            tree, labels = self.snapshot(stage), self.loaded(stage)
+            (stage.stub / "fail-once").write_text("tungral.weston\n")
+            (stage.stub / "fail-after").write_text("tungral.tungrald\n")
+            result = self.apply(stage, self.ORDER)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Failed to load tungrald", result.stderr)
+            self.assertIn("not complete", result.stderr)
+            self.assertNotIn("in place again", result.stderr)
+            self.assertNotEqual(self.apply(stage, self.ORDER).returncode, 0)
+            (stage.stub / "fail-after").unlink()
+            self.profile_set(stage, "restore", "--load")
+            self.assertEqual(self.snapshot(stage), tree)
+            self.assertEqual(self.loaded(stage), labels)
+
+    def test_way_back_from_the_last_change(self):
+        with tempfile.TemporaryDirectory() as work:
+            stage = self.kernel_stage(work, "--no-system-profiles")
+            tree, labels = self.snapshot(stage), self.loaded(stage)
+            self.apply(stage, self.ORDER, check=True)
+            self.assertEqual(len(self.loaded(stage)), 8)
+            self.profile_set(stage, "restore", "--load")
+            self.assertEqual(self.snapshot(stage), tree)
+            self.assertEqual(self.loaded(stage), labels)
+            self.assertNotEqual(self.profile_set(stage, "restore", "--load", check=False).returncode, 0)
+
+    def test_way_back_keeps_later_changes(self):
+        with tempfile.TemporaryDirectory() as work:
+            stage = self.kernel_stage(work, "--system-profiles")
+            self.apply(stage, self.ORDER[:3], self.ORDER[3:], check=True)
+            edited = stage.policy / "tungral.tungrald"
+            edited.write_text("profile tungrald /usr/local/bin/tungrald {}\n")
+            # Disabled and unloaded by hand after the run.
+            (stage.policy / "disable").mkdir(exist_ok=True)
+            (stage.policy / "disable/tungral.tungral-wids").symlink_to("../tungral.tungral-wids")
+            self.tool(stage, "apparmor_parser", "-R", stage.policy / "tungral.tungral-wids")
+            result = self.profile_set(stage, "restore", "--load")
+            self.assertIn("Kept /etc/apparmor.d/tungral.tungrald", result.stdout)
+            self.assertEqual(edited.read_text(), "profile tungrald /usr/local/bin/tungrald {}\n")
+            self.assertTrue((stage.policy / "disable/tungral.tungral-wids").is_symlink())
+            self.assertNotIn("tungral-wids", self.loaded(stage))
+            self.assertEqual(stage.active(), OWN | SYSTEM)
+            self.assertIn("tungral-weston", self.loaded(stage))
+
+    def test_locally_edited_profile_is_saved(self):
+        for change in ((), ("--no-system-profiles",)):
+            with self.subTest(change), tempfile.TemporaryDirectory() as work:
+                stage = Stage(work)
+                stage.install()
+                local = stage.policy / "local/tungral-weston"
+                local.parent.mkdir(exist_ok=True)
+                local.write_text("# kept rule\n")
+                edited = stage.policy / "tungral.weston"
+                text = edited.read_text() + "# my rule\n"
+                edited.write_text(text)
+                out = stage.install(*change).stdout
+                saved = list((stage.dest / "etc/tungral/saved-profiles").iterdir())
+                self.assertEqual([p.read_text() for p in saved], [text])
+                self.assertIn(f"/etc/tungral/saved-profiles/{saved[0].name}", out)
+                self.assertIn("local/tungral-weston", out)
+                self.assertEqual(local.read_text(), "# kept rule\n")
+                self.assertFalse((stage.policy / saved[0].name).exists())
+                # The person's text stays on removal, is named, and goes only with --purge.
+                out = self.uninstall(stage.dest).stdout
+                self.assertIn(f"Kept a saved profile text: /etc/tungral/saved-profiles/{saved[0].name}", out)
+                self.assertEqual(saved[0].read_text(), text)
+                for gone in ("usr/local/libexec/tungral/profile-set.sh", "usr/local/share/tungral/profiles-previous"):
+                    self.assertFalse((stage.dest / gone).exists(), gone)
+                stage.install()
+                self.uninstall(stage.dest, "--purge")
+                self.assertFalse(saved[0].exists())
+
+    def test_installed_way_back_restores_the_xorg_handling(self):
+        stock = "abi <abi/4.0>,\nprofile Xorg /usr/lib/xorg/Xorg flags=(complain) {\n}\n"
+        with tempfile.TemporaryDirectory() as work:
+            stage = Stage(work)
+            stage.policy.mkdir(parents=True)
+            (stage.policy / "Xorg").write_text(stock)
+            status = stage.dest / "var/lib/dpkg/status"
+            status.parent.mkdir(parents=True)
+            status.write_text(
+                "Package: apparmor\nStatus: install ok installed\nArchitecture: amd64\n"
+                "Version: 4.1.0-1\nMaintainer: t\nDescription: t\n"
+                f"Conffiles:\n /etc/apparmor.d/Xorg {hashlib.md5(stock.encode()).hexdigest()}\n\n")
+            stage.install("--no-system-profiles")
+            stage.install()
+            self.assertTrue((stage.policy / "disable/Xorg").is_symlink())
+            back = stage.dest / "usr/local/libexec/tungral/profile-set.sh"
+            subprocess.run([back, "restore"], check=True, env=dict(os.environ, DESTDIR=str(stage.dest)))
+            self.assertEqual(stage.active(), OWN)
+            self.assertFalse((stage.policy / "disable/Xorg").is_symlink())
+            self.assertFalse((stage.dest / "etc/tungral/xorg-profile-disabled").exists())
+            manifest = (stage.dest / "usr/local/share/tungral/install.manifest").read_text()
+            self.assertNotIn("tungral.weston", manifest)
+
+    def test_staged_runs_leave_the_host_alone(self):
+        with tempfile.TemporaryDirectory() as work:
+            stage = self.full_stage(work)
+            folder = self.stubs(work, ("apparmor_parser", "systemctl", "systemd-sysusers", "systemd-tmpfiles",
+                                       "useradd", "userdel", "nft", "sysctl", "udevadm", "dbus-send",
+                                       "runuser", "aa-complain", "aa-enforce", "update-grub"))
+            (Path(work) / "tmp").mkdir()
+            stage.env.update(PATH=f"{folder}:{os.environ['PATH']}", TMPDIR=f"{work}/tmp",
+                             PYTHONDONTWRITEBYTECODE="1")
+            env = dict(os.environ, DESTDIR=str(stage.dest), CARGO_TARGET_DIR=str(stage.binaries.parent),
+                       **stage.env)
+            script = 'set -e; ' + "; ".join(
+                f'"$1" {option}' for option in ("", "--no-system-profiles", "--system-profiles"))
+            script += '; "$2" restore; "$3"'
+            # Every mount is read-only except the work directory, so a write elsewhere fails.
+            jail = ('import ctypes, os, sys\n'
+                    'libc = ctypes.CDLL(None, use_errno=True)\n'
+                    'def attr(path, on, off, flags):\n'
+                    '    value = (ctypes.c_uint64 * 4)(on, off, 0, 0)\n'
+                    '    if libc.syscall(442, -100, path.encode(), flags, value, 32):\n'
+                    '        raise OSError(ctypes.get_errno(), path)\n'
+                    'work = sys.argv[1]\n'
+                    'if libc.mount(work.encode(), work.encode(), None, 0x1000, None):\n'
+                    '    raise OSError(ctypes.get_errno(), work)\n'
+                    'attr("/", 1, 0, 0x8000)\n'
+                    'attr(work, 0, 1, 0)\n'
+                    'os.execvp(sys.argv[2], sys.argv[2:])\n')
+            libexec = stage.dest / "usr/local/libexec/tungral"
+            result = subprocess.run(
+                ["unshare", "-rm", "--propagation", "private", sys.executable, "-I", "-c", jail, work,
+                 "bash", "-c", script, "bash", ROOT / "scripts/install.sh", libexec / "profile-set.sh",
+                 libexec / "uninstall.sh"], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse((folder / "calls").exists(), "a staged run called a tool that acts on the host")
 
     def test_desktop_entry(self):
         launcher = configparser.ConfigParser(interpolation=None)

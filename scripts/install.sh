@@ -126,12 +126,15 @@ helper_rules() {
     fi
 }
 disable_xorg=
+skipped=()
 conflicts=$("$bin/tungral" apparmor conflicts --root "${dest:-/}")
 selected=()
+if [[ $system_profiles == none ]]; then skipped+=('NetworkManager Xorg bluetoothd pipewire weston (--no-system-profiles)'); fi
 for name in "${profiles[@]}"; do
     src=configs/apparmor/tungral-profiles/$name
     if [[ ! -f $src ]]; then
         if [[ -z $dest ]]; then echo "Missing profile $src" >&2; exit 1; fi
+        skipped+=("$name (no profile source)")
         continue
     fi
     line=$(grep "^$name"$'\t' <<<"$conflicts") || { echo "No conflict check for the $name profile" >&2; exit 1; }
@@ -147,6 +150,7 @@ for name in "${profiles[@]}"; do
             selected+=("$name") ;;
         conflict$'\t'*)
             echo "Skipping the $name profile: ${line##*$'\t'} attaches to the same program, and two matching profiles leave it unconfined." >&2
+            skipped+=("$name (${line##*$'\t'} attaches to the same program)")
             if present "$name"; then remove+=("$name"); fi ;;
         *) echo "Unexpected conflict check result: $line" >&2; exit 1 ;;
     esac
@@ -159,7 +163,7 @@ for item in systemd-resolved avahi-daemon nscd cups; do
     install -d "$dest/etc/systemd/system/$item.service.d"
 done
 install -m 755 "$bin"/{tungral,tungrald,tungral-sandbox,tungral-wids} "$dest/usr/local/bin/"
-install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh,user-runtime.sh,uninstall.sh} "$dest/usr/local/libexec/tungral/"
+install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh,user-runtime.sh,uninstall.sh,profile-set.sh} "$dest/usr/local/libexec/tungral/"
 # /etc is available when generators run even if /usr/local is a separate file system.
 install -Dm755 scripts/tungral-amnesia-generator.sh "$dest/etc/systemd/system-generators/tungral-amnesia"
 rm -f "$dest/usr/local/lib/systemd/system-generators/tungral-amnesia"
@@ -213,37 +217,29 @@ for tree in configs profiles; do
         install -Dm644 "$item" "$dest/usr/local/share/tungral/$item"
     done < <(find "$tree" -type f -print0)
 done
-for name in "${remove[@]}"; do
-    file=$dest/etc/apparmor.d/tungral.$name
-    if [[ -z $dest ]] && grep -qs "^$(label "$name") (" /sys/kernel/security/apparmor/profiles; then
-        if [[ -f $file ]]; then apparmor_parser -R "$file"; else apparmor_parser -R "configs/apparmor/tungral-profiles/$name"; fi
+# The profile set changes as one step, after everything else that can fail.
+change_profiles() {
+    local options=("$@") name
+    store=$dest/usr/local/share/tungral/profiles-previous
+    missing "$dest/etc/apparmor.d"
+    missing "$store/saved"
+    if [[ -n $disable_xorg ]]; then
+        options+=(--disable-xorg)
+        missing "$dest/etc/apparmor.d/disable"
+    elif [[ $system_profiles == none && -e $xorg_record ]]; then
+        options+=(--enable-xorg)
     fi
-    rm -f "$file" "$dest/etc/apparmor.d/disable/tungral.$name"
-    echo "Removed the tungral.$name profile."
-done
-if [[ $system_profiles == none && -e $xorg_record ]]; then
-    if [[ -L $xorg_link && $(readlink "$xorg_link") == ../Xorg ]]; then
-        rm -f "$xorg_link"
-        if [[ -z $dest && -f $xorg ]]; then apparmor_parser -r "$xorg"; fi
-        echo "Restored Debian's Xorg profile."
-    fi
-    rm -f "$xorg_record"
-fi
-# Debian's profile is unloaded before ours is loaded, so two never match at once.
-if [[ -n $disable_xorg ]]; then
-    install -d "${xorg_link%/*}"
-    ln -s ../Xorg "$xorg_link"
-    echo 'Disabled by install.sh in favor of tungral.Xorg' >"$xorg_record"
-    if [[ -z $dest ]] && grep -qs '^Xorg (' /sys/kernel/security/apparmor/profiles; then
-        apparmor_parser -R "$xorg"
-    fi
-    echo "Disabled Debian's Xorg profile, which only logs, in favor of tungral.Xorg. --no-system-profiles restores it."
-fi
-for name in "${selected[@]}"; do
-    install -Dm644 "configs/apparmor/tungral-profiles/$name" "$dest/etc/apparmor.d/tungral.$name"
-    # A withdrawal by `apparmor activate` applied to the earlier text.
-    rm -f "$dest/etc/apparmor.d/disable/tungral.$name"
-done
+    echo "Selected profiles: ${selected[*]:-none}"
+    for name in "${skipped[@]}"; do echo "Skipped: $name"; done
+    DESTDIR=$dest scripts/profile-set.sh apply "${options[@]}" configs/apparmor/tungral-profiles \
+        "${selected[@]/#/+}" "${remove[@]/#/-}"
+    for name in "${selected[@]}"; do written+=("$dest/etc/apparmor.d/tungral.$name"); done
+    if [[ -n $disable_xorg ]]; then written+=("$xorg_link" "$xorg_record"); fi
+    for name in "$store/changes" "$store"/saved/*; do
+        if [[ -f $name ]]; then written+=("$name"); fi
+    done
+    write_manifest
+}
 if [[ -n $dest ]]; then
     if [[ -f $dest/usr/local/lib/systemd/system/tungral-lsm.service ]]; then
         install -d "$dest/etc/systemd/system/sysinit.target.wants"
@@ -251,36 +247,44 @@ if [[ -n $dest ]]; then
         written+=("$dest/etc/systemd/system/sysinit.target.wants/tungral-lsm.service")
     fi
     write_manifest
+    change_profiles
     helper_rules
     echo "Staged ${#selected[@]} AppArmor profiles. The host was not changed."
     exit 0
 fi
 write_manifest
+# A failure here does not keep the profiles from being installed. It decides the exit status.
+start_lsm() {
+    systemctl daemon-reload || return
+    systemctl reenable tungral-lsm.service || return
+    # A loader that pinned nothing loses its links when it stops. Pin a set before the restart.
+    if [[ ! -e /sys/fs/bpf/tungral ]] && systemctl is-active --quiet tungral-lsm.service &&
+        grep -qs '"mode":"enforce"' /run/tungral-lsm/status.json; then
+        /usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o --handover || return
+    fi
+    systemctl restart tungral-lsm.service && systemctl is-active --quiet tungral-lsm.service
+}
+lsm_failed=
+if [[ -x $bpf/tungral-monitor && -d /run/systemd/system ]]; then
+    if ! start_lsm; then
+        lsm_failed=1
+        echo 'BPF LSM enforcement did not start. See journalctl -u tungral-lsm.service.' >&2
+    fi
+else
+    echo 'LSM loader unavailable or systemd offline. Check tungral doctor before use.' >&2
+fi
 if command -v apparmor_parser >/dev/null; then
-    for name in "${selected[@]}"; do
-        apparmor_parser -r -T "/etc/apparmor.d/tungral.$name"
-    done
-    echo "Loaded ${#selected[@]} AppArmor profiles."
+    change_profiles --load
     helper_rules
     if [[ $system_profiles == all ]]; then
         echo 'Running services stay unconfined until they restart: sudo tungral apparmor activate'
         echo 'It restarts NetworkManager and bluetoothd, which interrupts the network for a short time.'
     fi
 else
+    change_profiles
     echo 'AppArmor profiles installed but inactive. Install apparmor_parser and reload.' >&2
 fi
-if [[ -x $bpf/tungral-monitor && -d /run/systemd/system ]]; then
-    systemctl daemon-reload
-    systemctl reenable tungral-lsm.service
-    # A loader that pinned nothing loses its links when it stops. Pin a set before the restart.
-    if [[ ! -e /sys/fs/bpf/tungral ]] && systemctl is-active --quiet tungral-lsm.service &&
-        grep -qs '"mode":"enforce"' /run/tungral-lsm/status.json; then
-        /usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o --handover
-    fi
-    if ! systemctl restart tungral-lsm.service || ! systemctl is-active --quiet tungral-lsm.service; then
-        echo 'BPF LSM enforcement did not start. See journalctl -u tungral-lsm.service.' >&2
-        exit 1
-    fi
-else
-    echo 'LSM loader unavailable or systemd offline. Check tungral doctor before use.' >&2
+if [[ -n $lsm_failed ]]; then
+    echo 'BPF LSM enforcement did not start, see above.' >&2
+    exit 1
 fi
