@@ -175,7 +175,7 @@ fn powered(kind: &str) -> Option<std::result::Result<bool, &'static str>> {
             "org.freedesktop.NetworkManager",
             name,
         )
-        .ok_or("NetworkManager does not answer")
+        .ok_or("NetworkManager reports no radio state")
     };
     match kind {
         "wlan" => Some(manager("WirelessEnabled")),
@@ -188,7 +188,7 @@ fn powered(kind: &str) -> Option<std::result::Result<bool, &'static str>> {
                 let path = format!("/org/bluez/{adapter}");
                 match property("org.bluez", &path, "org.bluez.Adapter1", "Powered") {
                     Some(on) => any = Some(on || any.unwrap_or(false)),
-                    None => return Some(Err("BlueZ does not answer")),
+                    None => return Some(Err("BlueZ reports no power state")),
                 }
             }
             any.map(Ok)
@@ -303,7 +303,7 @@ mod tests {
         for kind in ["wlan", "wwan", "bluetooth"] {
             once(kind, &mut silent, || {
                 calls += 1;
-                Some(Err("NetworkManager does not answer"))
+                Some(Err("NetworkManager reports no radio state"))
             });
         }
         assert_eq!(calls, 2);
