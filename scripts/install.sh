@@ -232,6 +232,11 @@ if [[ -d systemd ]]; then
             install -m755 "$bpf/tungral-monitor" "$dest/usr/local/libexec/tungral/"
             install -m644 "$bpf/tungral_lsm.bpf.o" "$dest/usr/local/libexec/tungral/"
         fi
+        # Units are loaded before a separate /usr/local is mounted. This one must not be missing then.
+        if [[ $unit = systemd/tungral-volatile-home.service ]]; then
+            install -Dm644 "$unit" "$dest/etc/systemd/system/${unit##*/}"
+            continue
+        fi
         install -Dm644 "$unit" "$dest/usr/local/lib/systemd/system/${unit##*/}"
     done
 fi
@@ -271,6 +276,12 @@ change_profiles() {
 install -d "$dest/etc/systemd/system/multi-user.target.wants"
 ln -sfn /usr/local/lib/systemd/system/tungral-scrub-record.service "$dest/etc/systemd/system/multi-user.target.wants/"
 written+=("$dest/etc/systemd/system/multi-user.target.wants/tungral-scrub-record.service")
+# Does nothing without a saved request. It is not started here, since it can stop a boot.
+if [[ -f $dest/etc/systemd/system/tungral-volatile-home.service ]]; then
+    install -d "$dest/etc/systemd/system/sysinit.target.wants"
+    ln -sfn ../tungral-volatile-home.service "$dest/etc/systemd/system/sysinit.target.wants/"
+    written+=("$dest/etc/systemd/system/sysinit.target.wants/tungral-volatile-home.service")
+fi
 if [[ -n $dest ]]; then
     if [[ -f $dest/usr/local/lib/systemd/system/tungral-lsm.service ]]; then
         install -d "$dest/etc/systemd/system/sysinit.target.wants"

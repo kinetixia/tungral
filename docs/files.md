@@ -210,6 +210,7 @@ System services, timers and a user slice for the panel and optional Grid workloa
 | [`systemd/tungral-memory-wipe.service`](../systemd/tungral-memory-wipe.service) | Arm a shutdown scrub |
 | [`systemd/tungral-scrub-record.service`](../systemd/tungral-scrub-record.service) | Keep the previous boot's scrub record |
 | [`systemd/tungral-panic.service`](../systemd/tungral-panic.service) | System session lock only |
+| [`systemd/tungral-volatile-home.service`](../systemd/tungral-volatile-home.service) | Stop a boot without the requested volatile home |
 | [`systemd/tungral-recovery.service`](../systemd/tungral-recovery.service) | Recovery console |
 | [`systemd/tungral-recovery.target`](../systemd/tungral-recovery.target) | Signed recovery boot target |
 | [`systemd/tungral-wids@.service`](../systemd/tungral-wids@.service) | Passive monitor for one interface |

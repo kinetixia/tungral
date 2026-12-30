@@ -125,6 +125,15 @@ For every item record the date, the build revision, the expected and the observe
   ```
 
   Expected: state `active`, then no marker, then the original home with unchanged files. Also boot the recovery entry and confirm that it works without the volatile home mounts. Record the states and the swap type.
+- [ ] A boot without the requested volatile home. Read [how to repair it](../../docs/hardening-guide.md#volatile-storage-and-shutdown) first and keep the recovery entry at hand.
+
+  ```sh
+  sudo passwd --status root                    # P: usable password, L or NP: none
+  sudo tungral amnesia on --home-tmpfs
+  echo '# edited' | sudo tee -a /etc/tungral/amnesia.conf   # reboot
+  ```
+
+  Expected: the boot stops before the login screen and the console names the reason, also with a graphical boot splash. With a root password the emergency console opens and `tungral amnesia off --set-aside` followed by `systemctl reboot` returns to a normal boot. Without one it stays closed, and the recovery entry or `tungral.recovery=1` added at the boot menu is the way in. Record what the screen showed and which way worked.
 - [ ] Panic shutdown with a block lock.
 
   ```sh

@@ -92,7 +92,13 @@ enum Action {
         /// Hide the invoking user's home under a temporary filesystem on the next boot.
         #[arg(long)]
         home_tmpfs: bool,
+        /// With off, also rename a saved request that Tungral did not write.
+        #[arg(long, conflicts_with = "home_tmpfs")]
+        set_aside: bool,
     },
+    /// Run by tungral-volatile-home.service before anyone can log in.
+    #[command(hide = true)]
+    VolatileHomeCheck,
     #[command(hide = true)]
     RamWipe { kib: usize },
     /// Print the Tungral wordmark.
@@ -424,14 +430,29 @@ fn main() -> Result<()> {
                 print!("\n==> {path} <==\n{contents}");
             }
         }
-        Action::Amnesia { action, home_tmpfs } => {
+        Action::VolatileHomeCheck => deployment::storage::check_home()?,
+        Action::Amnesia {
+            action,
+            home_tmpfs,
+            set_aside,
+        } => {
             ensure!(
                 !home_tmpfs || action == "on",
                 "--home-tmpfs requires amnesia on"
             );
+            ensure!(
+                !set_aside || action == "off",
+                "--set-aside requires amnesia off"
+            );
             let changed = action != "status";
             if changed {
-                deployment::storage::amnesia(action == "on", home_tmpfs)?;
+                let kept = deployment::storage::amnesia(action == "on", home_tmpfs, set_aside)?;
+                if let Some(kept) = kept {
+                    eprintln!(
+                        "The saved request was not written by Tungral. Kept as {}",
+                        kept.display()
+                    );
+                }
                 eprintln!("Storage policy saved for the next boot. Save work before rebooting.");
             }
             match deployment::storage::status() {
@@ -439,6 +460,11 @@ fn main() -> Result<()> {
                     report["previous_scrub"] = tungral_amnesia::scrub::previous();
                     if action == "on" {
                         for warning in deployment::storage::residue_warnings(&report) {
+                            eprintln!("Warning: {warning}");
+                        }
+                        if let Some(warning) = deployment::storage::console_warning()
+                            && !report["home"].is_null()
+                        {
                             eprintln!("Warning: {warning}");
                         }
                     }
@@ -839,6 +865,7 @@ mod tests {
             "apply --profile a --commit --unlisted-argument quiet"
                 .split(' ')
                 .collect(),
+            "amnesia on --home-tmpfs --set-aside".split(' ').collect(),
             vec!["bypass"],
             vec!["firewall", "--commit", "--persist", "--trial", "5"],
             vec!["firewall", "--trial", "5"],

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Volatile storage: the request for the next boot and the evidence that it holds in this one.
-use super::{Store, managed::change};
+use super::{Store, history, managed::change};
 use crate::{kernel_words, parameter};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
-    fs::{major, minor},
+    fs::{CWD, RenameFlags, major, minor, renameat_with},
+    io::Errno,
     mount::{FsOpenFlags, fsconfig_set_flag, fsopen},
     process::geteuid,
 };
@@ -15,8 +16,10 @@ use std::{
     fs::{self, File, Metadata},
     io::{ErrorKind, Read},
     os::unix::fs::{FileTypeExt, MetadataExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
+    thread,
+    time::Duration,
 };
 
 const CONFIG: &str = "/etc/tungral/amnesia.conf";
@@ -25,6 +28,9 @@ const LIMIT: usize = 256;
 const RECOVERY: &str = "tungral.recovery=1";
 const SCRUB: &str = "tungral-memory-wipe.service";
 const MARKER: &str = "tungral-amnesia-degraded.service";
+/// Stops a boot whose volatile home is missing.
+const CHECK: &str = "tungral-volatile-home.service";
+const UNITS: &str = "/etc/systemd/system";
 /// The source name that the boot generator gives its mounts.
 const VOLATILE: &str = "tungral-volatile";
 
@@ -187,11 +193,45 @@ fn remove_request(store: &Store, path: &Path) -> Result<()> {
     change(store, path, "amnesia", None, needed, || Ok(()))
 }
 
-pub fn amnesia(enable: bool, home: bool) -> Result<()> {
+/// Move a file that `remove_request` refuses out of the way. The boot then sees no request.
+/// Returns the new name, or None when the file was an ordinary request and is removed.
+fn set_aside(store: &Store, path: &Path) -> Result<Option<PathBuf>> {
+    let ours = saved(path, geteuid().as_raw())
+        .is_none_or(|s| s.text.is_some_and(|text| Request::parse(&text).is_some()));
+    if ours {
+        return remove_request(store, path).map(|()| None);
+    }
+    let gone = || {
+        path.symlink_metadata()
+            .is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
+    let rename = || {
+        for number in 1..=99 {
+            let kept = PathBuf::from(format!("{}.set-aside-{number}", path.display()));
+            match renameat_with(CWD, path, CWD, &kept, RenameFlags::NOREPLACE) {
+                Ok(()) => return Ok(kept),
+                Err(Errno::EXIST) => {}
+                Err(e) => return Err(e).context(format!("Cannot rename {}", path.display())),
+            }
+        }
+        bail!(
+            "Remove earlier files named {}.set-aside-N first",
+            path.display()
+        )
+    };
+    let keys = [path.display().to_string()];
+    history::record(store, "amnesia", &keys, false, rename, || Some(gone())).map(Some)
+}
+
+/// `aside` applies to a removal and returns the new name of a file that Tungral did not write.
+pub fn amnesia(enable: bool, home: bool, aside: bool) -> Result<Option<PathBuf>> {
     ensure!(geteuid().is_root(), "Administrator privileges required");
     let path = Path::new(CONFIG);
+    if aside {
+        return set_aside(&Store::host()?, path);
+    }
     if !enable {
-        return remove_request(&Store::host()?, path);
+        return remove_request(&Store::host()?, path).map(|()| None);
     }
     let home = if home {
         let uid = std::env::var("SUDO_UID")
@@ -202,6 +242,11 @@ pub fn amnesia(enable: bool, home: bool) -> Result<()> {
         ensure!(
             dir.canonicalize()? == dir && dir.is_dir(),
             "Unsafe home directory"
+        );
+        let units = Path::new(UNITS);
+        ensure!(
+            units.join(CHECK).is_file() && units.join("sysinit.target.wants").join(CHECK).is_file(),
+            "Install and enable {CHECK} first, which stops a boot without the volatile home"
         );
         Some(home)
     } else {
@@ -214,7 +259,7 @@ pub fn amnesia(enable: bool, home: bool) -> Result<()> {
                 .is_file(),
         "Install the amnesia generator and shutdown unit first"
     );
-    save_request(&Store::host()?, path, home, noswap_supported)
+    save_request(&Store::host()?, path, home, noswap_supported).map(|()| None)
 }
 
 /// What exists at the config path. `text` is None when it is not a readable regular file.
@@ -257,6 +302,7 @@ struct Node {
 struct Units {
     scrub: String,
     marker_loaded: bool,
+    check: String,
 }
 
 fn property<'a>(shown: &'a str, unit: &str, key: &str) -> Option<&'a str> {
@@ -271,6 +317,7 @@ fn units(shown: &str) -> Option<Units> {
     Some(Units {
         scrub: property(shown, SCRUB, "ActiveState")?.to_owned(),
         marker_loaded: property(shown, MARKER, "LoadState")? == "loaded",
+        check: property(shown, CHECK, "ActiveState")?.to_owned(),
     })
 }
 
@@ -279,7 +326,7 @@ fn query_units() -> Option<Units> {
         Command::new("/usr/bin/systemctl")
             .args(["show", "--no-pager"])
             .args(["-p", "Id", "-p", "LoadState", "-p", "ActiveState"])
-            .args([SCRUB, MARKER])
+            .args([SCRUB, MARKER, CHECK])
             .env("LC_ALL", "C"),
         crate::probe::HELPER,
     )
@@ -697,6 +744,53 @@ impl Facts {
         )
     }
 
+    fn recovery(&self) -> bool {
+        self.cmdline.split_ascii_whitespace().any(|t| t == RECOVERY)
+    }
+
+    /// The saved request, unless its file is unsafe or is not one that Tungral wrote.
+    fn request(&self) -> Option<Request> {
+        let config = self.config.as_ref().filter(|config| config.safe)?;
+        Request::parse(config.text.as_deref()?)
+    }
+
+    /// Why nobody may log in during this boot: a home was to be volatile and writes to it would
+    /// reach the disk. Everything else that is wrong with the storage is left to the report.
+    fn login_block(&self) -> Option<String> {
+        self.config.as_ref().filter(|_| !self.recovery())?;
+        let Some(request) = self.request() else {
+            return Some(format!(
+                "{CONFIG} is unsafe or was not written by Tungral, so it does not tell whether a \
+                 home was to be volatile."
+            ));
+        };
+        // A request saved during this boot takes effect at the next one.
+        let home = request
+            .home
+            .filter(|_| request.boot.as_ref() != Some(&self.boot))?;
+        let path = format!("/home/{}", home.name);
+        if !home.listed(&self.passwd) {
+            return Some(format!(
+                "/etc/passwd does not match the account saved for {path}."
+            ));
+        }
+        let table: Vec<Entry> = self.mountinfo.lines().filter_map(Entry::parse).collect();
+        let entry = self
+            .nodes
+            .get(&path)
+            .and_then(|node| visible(&table, &path, node.device));
+        match entry {
+            None => Some(format!("{path} is not a separate mount.")),
+            Some(e) if e.fstype != "tmpfs" || e.root != "/" => {
+                Some(format!("{path} is not a temporary file system."))
+            }
+            Some(e) if !has(e.superblock, "noswap") => {
+                Some(format!("{path} is mounted without noswap."))
+            }
+            Some(_) => None,
+        }
+    }
+
     fn report(&self) -> Value {
         let table: Vec<Entry> = self.mountinfo.lines().filter_map(Entry::parse).collect();
         let find = |path: &str| {
@@ -711,7 +805,7 @@ impl Facts {
         let safe = self.config.as_ref().is_some_and(|c| c.safe);
         let valid = request.as_ref().filter(|_| safe);
         let home = request.as_ref().and_then(|r| r.home.as_ref());
-        let recovery = self.cmdline.split_ascii_whitespace().any(|t| t == RECOVERY);
+        let recovery = self.recovery();
         let swaps = self.swap_entries();
         let swap = !swaps.is_empty();
         let mut issues = Vec::new();
@@ -853,6 +947,11 @@ impl Facts {
                         "{MARKER} is loaded because the boot generator found the storage incomplete."
                     ));
                 }
+                if home.is_some() && units.check != "active" {
+                    issues.push(format!(
+                        "{CHECK} did not run in this boot, so a missing volatile home does not stop the login."
+                    ));
+                }
             }
             None if request.is_some() => {
                 issues.push(format!("The state of {SCRUB} and {MARKER} cannot be read."));
@@ -893,6 +992,93 @@ impl Facts {
 
 pub fn status() -> Result<Value> {
     Ok(Facts::gather()?.report())
+}
+
+/// Whether sulogin lets anyone in with this shadow file. It refuses a locked root account.
+fn root_can_sign_in(shadow: &str) -> bool {
+    shadow
+        .lines()
+        .filter_map(|line| line.strip_prefix("root:")?.split(':').next())
+        .next()
+        .is_some_and(|password| !password.starts_with(['!', '*']))
+}
+
+/// What to know before the next boot can be stopped: a closed emergency console needs another way.
+pub fn console_warning() -> Option<&'static str> {
+    let shadow = fs::read_to_string("/etc/shadow").unwrap_or_default();
+    (!root_can_sign_in(&shadow)).then_some(
+        "The root account has no usable password. If the volatile home is missing at a boot, the boot \
+         stops and the emergency console stays closed. Repair it then with the recovery entry or with \
+         tungral.recovery=1 on the kernel command line.",
+    )
+}
+
+fn unit_property(unit: &str, name: &str) -> Option<String> {
+    let mut show = Command::new("/usr/bin/systemctl");
+    show.args(["show", "--no-pager", "--value", "-p", name, "--", unit]);
+    let out = crate::probe::bounded(&mut show, crate::probe::HELPER).ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    out.status.success().then(|| text.trim().to_owned())
+}
+
+/// Fail before anyone can log in when a home was to be volatile and is not. The unit that runs
+/// this then replaces the boot with the emergency console.
+pub fn check_home() -> Result<()> {
+    let (reason, off) = match Facts::gather() {
+        Ok(facts) => match facts.login_block() {
+            // A file that Tungral did not write is kept under another name.
+            Some(reason) if facts.request().is_none() => {
+                (reason, "tungral amnesia off --set-aside")
+            }
+            Some(reason) => (reason, "tungral amnesia off"),
+            None => return Ok(()),
+        },
+        // A boot that cannot be judged does not go on either.
+        Err(e) => (
+            format!("The storage cannot be inspected: {e:#}."),
+            "tungral amnesia off",
+        ),
+    };
+    // The unit runs before sysinit.target. Afterwards someone may be working, for example when an
+    // upgrade brought the unit, and the emergency console would end their session.
+    if unit_property("sysinit.target", "ActiveState").as_deref() == Some("active") {
+        eprintln!(
+            "{reason} The system is already up, so it is not stopped. The next boot stops unless \
+             the cause is corrected or `{off}` withdraws the request."
+        );
+        return Ok(());
+    }
+    // A splash screen would cover the message.
+    let mut splash = Command::new("/usr/bin/plymouth");
+    let _ = crate::probe::bounded(splash.args(["--wait", "quit"]), crate::probe::HELPER);
+    eprintln!(
+        "\nTungral stopped this boot before anyone can log in.\n\
+         A home was to be volatile and is not, so its files would stay on the disk.\n\
+         Reason: {reason}"
+    );
+    if console_warning().is_none() {
+        eprintln!(
+            "To repair, enter the root password below and correct the cause, or run\n  \
+             {off}\nto use the home on the disk. Then run\n  systemctl reboot"
+        );
+    } else {
+        eprintln!(
+            "The root account has no usable password, so the console below stays closed. To repair,\n\
+             restart with the recovery entry, or with tungral.recovery=1 on the kernel command line.\n\
+             After logging in, run\n  sudo {off}\nto use the home on the disk, and restart."
+        );
+    }
+    // Without an emergency console nothing would replace the boot, so it is held here instead.
+    let unavailable = ["emergency.target", "emergency.service"]
+        .iter()
+        .any(|unit| unit_property(unit, "LoadState").is_some_and(|state| state != "loaded"));
+    if unavailable {
+        eprintln!("The emergency console is masked or missing. Restart with Ctrl+Alt+Del.");
+        loop {
+            thread::sleep(Duration::from_secs(3600));
+        }
+    }
+    bail!("The volatile home is missing")
 }
 
 #[cfg(test)]
@@ -964,6 +1150,7 @@ mod tests {
             units: Some(Units {
                 scrub: "active".into(),
                 marker_loaded: false,
+                check: "active".into(),
             }),
         }
     }
@@ -1270,6 +1457,145 @@ mod tests {
         ] {
             degraded(&with(|f| f.passwd = passwd.into()), "/etc/passwd");
         }
+    }
+
+    #[test]
+    fn a_missing_volatile_home_blocks_the_login() {
+        let block = |edit: &dyn Fn(&mut Facts)| {
+            let mut facts = healthy();
+            edit(&mut facts);
+            facts.login_block()
+        };
+        #[track_caller]
+        fn blocked(found: Option<String>, reason: &str) {
+            assert!(
+                found.as_deref().is_some_and(|text| text.contains(reason)),
+                "{reason}: {found:?}"
+            );
+        }
+        let mount = "/home/alice rw,nosuid,nodev - tmpfs tmpfs rw,size=300000k,noswap";
+        assert_eq!(block(&|_| ()), None);
+        assert_eq!(block(&|f| f.config = None), None);
+        // Without a requested home nothing is hidden on the disk.
+        assert_eq!(
+            block(&|f| {
+                f.config = request("none", EARLIER);
+                f.mountinfo.clear();
+            }),
+            None
+        );
+        // It cannot be told whether a home was requested.
+        for text in [Some("alice\n".to_owned()), None] {
+            let config = |f: &mut Facts| {
+                f.config = Some(Saved {
+                    text: text.clone(),
+                    safe: true,
+                });
+            };
+            blocked(block(&config), "was not written by Tungral");
+        }
+        blocked(
+            block(&|f| f.config.as_mut().unwrap().safe = false),
+            "unsafe",
+        );
+        blocked(
+            block(&|f| {
+                f.config = request("none", BOOT);
+                f.config.as_mut().unwrap().safe = false;
+            }),
+            "unsafe",
+        );
+        blocked(block(&|f| f.passwd.clear()), "/etc/passwd does not match");
+        for (to, reason) in [
+            ("/srv rw - tmpfs tmpfs rw,noswap", "not a separate mount"),
+            ("/home/alice rw - ext4 /dev/vda2 rw", "not a temporary"),
+            ("/home/alice rw - tmpfs tmpfs rw", "without noswap"),
+        ] {
+            let table = MOUNTS.replacen(mount, to, 1);
+            assert_ne!(table, MOUNTS);
+            blocked(block(&|f| f.mountinfo = table.clone()), reason);
+        }
+        // Another file system on top is what programs see.
+        blocked(
+            block(&|f| {
+                over(
+                    "44 34 254:1 / /home/alice rw - ext4 /dev/vda1 rw\n",
+                    "/home/alice",
+                    (254, 1),
+                )(f)
+            }),
+            "not a temporary",
+        );
+        // A request from this boot, and the way back in.
+        for edit in [
+            (|f: &mut Facts| f.config = request("alice 1000 1001", BOOT)) as fn(&mut Facts),
+            |f| f.cmdline += " tungral.recovery=1",
+        ] {
+            assert_eq!(
+                block(&|f| {
+                    f.mountinfo.clear();
+                    edit(f);
+                }),
+                None
+            );
+        }
+        // Reported, but nothing of the home itself reaches the disk.
+        for table in [
+            MOUNTS.replacen("size=250000k,", "", 1),
+            format!("{MOUNTS}50 34 254:16 / /home/alice/disk rw - ext4 /dev/vdb rw\n"),
+        ] {
+            assert_eq!(block(&|f| f.mountinfo = table.clone()), None);
+        }
+        let report = with(|f| f.units.as_mut().unwrap().check = "inactive".into());
+        degraded(&report, "does not stop the login");
+        active(&with(|f| {
+            f.config = request("none", EARLIER);
+            f.units.as_mut().unwrap().check = "inactive".into();
+        }));
+    }
+
+    #[test]
+    fn a_locked_root_account_keeps_the_console_closed() {
+        for (shadow, open) in [
+            (
+                "root:$y$j9T$x$y:20000:0:99999:7:::\nalice:!:1::::::\n",
+                true,
+            ),
+            ("root::20000:0:99999:7:::\n", true),
+            ("root:!:20000:0:99999:7:::\n", false),
+            ("root:!$y$j9T$x$y:20000:0:99999:7:::\n", false),
+            ("root:*:20000:0:99999:7:::\n", false),
+            ("alice:$y$j9T$x$y:20000::::::\n", false),
+            ("", false),
+        ] {
+            assert_eq!(root_can_sign_in(shadow), open, "{shadow}");
+        }
+    }
+
+    #[test]
+    fn a_foreign_request_is_set_aside_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = fixture(dir.path());
+        let file = dir.path().join("amnesia.conf");
+        let kept = |n: u32| dir.path().join(format!("amnesia.conf.set-aside-{n}"));
+        put(&file, "local setting\n", 0o644);
+        assert_eq!(set_aside(&store, &file).unwrap(), Some(kept(1)));
+        assert_eq!(fs::read_to_string(kept(1)).unwrap(), "local setting\n");
+        symlink("/nowhere", &file).unwrap();
+        assert_eq!(set_aside(&store, &file).unwrap(), Some(kept(2)));
+        assert!(kept(2).symlink_metadata().unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(kept(1)).unwrap(), "local setting\n");
+        // A request of ours is removed, whatever its mode, and nothing is no error.
+        put(&file, &format!("{HEADER}none\n"), 0o666);
+        assert_eq!(set_aside(&store, &file).unwrap(), None);
+        assert_eq!(set_aside(&store, &file).unwrap(), None);
+        assert!(file.symlink_metadata().is_err() && !kept(3).exists());
+        let rows = fs::read_to_string(store.state.join("audit.jsonl")).unwrap();
+        let results: Vec<_> = rows
+            .lines()
+            .map(|row| serde_json::from_str::<Value>(row).unwrap()["result"].clone())
+            .collect();
+        assert_eq!(results, ["begin", "complete"].repeat(4));
     }
 
     #[test]
@@ -1641,8 +1967,10 @@ mod tests {
     #[test]
     fn unit_listing_is_read_by_name() {
         let shown = "Id=tungral-amnesia-degraded.service\nLoadState=not-found\nActiveState=inactive\n\n\
-            Id=tungral-memory-wipe.service\nLoadState=loaded\nActiveState=active\n";
+            Id=tungral-memory-wipe.service\nLoadState=loaded\nActiveState=active\n\n\
+            Id=tungral-volatile-home.service\nLoadState=loaded\nActiveState=failed\n";
         let found = units(shown).unwrap();
+        assert_eq!(found.check, "failed");
         assert_eq!(found.scrub, "active");
         assert!(!found.marker_loaded);
         assert!(
