@@ -371,7 +371,7 @@ def fault(name):
     def function(run):
         guest = run.booted("tungral.test_reboot=1")
         guest.detached(f"guest.sh panic {name}")
-        guest.down(900, f"PANIC_FAULT_OK {name}")
+        guest.down(900, f"PANIC_FAULT_OK {name}", "Power down")
         guest.boot()
         guest.expect("guest.sh panic after", f"PANIC_FAULT_AFTER_OK {name}")
     CASES[f"panic-{name}"] = (function, {})
@@ -389,7 +389,7 @@ def shutdown(how):
         guest.boot("init_on_free=1 tungral.pass=1 tungral.test_reboot=1")
         guest.expect("guest.sh mounts", "AMNESIA_WRITE_OK")
         guest.detached(f"guest.sh shutdown {how}", stopped=True)
-        guest.down(900, "Power down" if how == "poweroff" else "Restarting system")
+        guest.down(900, "Restarting system" if how == "reboot" else "Power down")
         guest.stopped_caller_report()
         guest.boot("init_on_free=1 tungral.pass=2")
         guest.expect("guest.sh mounts", "AMNESIA_REBOOT_OK")
@@ -398,8 +398,8 @@ def shutdown(how):
     CASES[f"shutdown-{how}"] = (function, {})
 
 
-shutdown("reboot")
-shutdown("poweroff")
+for way in ("default", "poweroff", "reboot"):
+    shutdown(way)
 
 
 @case("scrub")

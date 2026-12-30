@@ -20,11 +20,40 @@ const QUOTE: Duration = Duration::from_secs(5);
 const MANAGER: Duration = Duration::from_secs(10);
 const OUTPUT: Duration = Duration::from_secs(2);
 
+/// How the machine goes down. Without power the memory loses its contents, while a reboot can
+/// leave it powered, so only an explicit request reboots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shutdown {
+    PowerOff,
+    Reboot,
+}
+
+impl Shutdown {
+    pub fn new(reboot: bool) -> Self {
+        if reboot { Self::Reboot } else { Self::PowerOff }
+    }
+
+    fn action(self) -> &'static str {
+        match self {
+            Self::PowerOff => "poweroff",
+            Self::Reboot => "reboot",
+        }
+    }
+
+    /// systemd(1): SIGRTMIN+4 starts poweroff.target, SIGRTMIN+5 reboot.target.
+    fn signal(self) -> u8 {
+        match self {
+            Self::PowerOff => 4,
+            Self::Reboot => 5,
+        }
+    }
+}
+
 /// Lock, wipe and quote as far as each succeeds in time, arm the scrub and shut down.
 /// The target is started through the system manager, which does not consult logind
 /// inhibitor locks. Nothing here can confirm that the scrub completes.
-pub fn full_wipe(power_off: bool) -> Result<()> {
-    let action = if power_off { "poweroff" } else { "reboot" };
+pub fn full_wipe(shutdown: Shutdown) -> Result<()> {
+    let action = shutdown.action();
     let mut result = report(Mode::Wipe);
     result["mode"] = json!("full-wipe");
     result["action"] = json!(action);
@@ -44,7 +73,7 @@ pub fn full_wipe(power_off: bool) -> Result<()> {
     }
     let (requested, queued) = start(&target, &mut systemctl);
     let outcome = confirm(&target, &requested, &queued);
-    let signalled = outcome.is_err().then(|| signal(power_off));
+    let signalled = outcome.is_err().then(|| signal(shutdown));
     emit(json!({
         "action":action, "scrub_armed":armed.is_ok(), "shutdown_requested":requested.is_ok(),
         "shutdown_queued":queued.ok(), "shutdown_error":outcome.as_ref().err(),
@@ -73,11 +102,9 @@ fn confirm(target: &str, requested: &Result<()>, queued: &Result<bool>) -> Resul
 
 /// PID 1 starts the target on this signal without systemctl or D-Bus. Nothing reports whether a
 /// job followed, so the signal does not turn an unconfirmed shutdown into a confirmed one.
-fn signal(power_off: bool) -> Result<()> {
-    // systemd(1): SIGRTMIN+4 starts poweroff.target, SIGRTMIN+5 reboot.target.
-    let number = if power_off { 4 } else { 5 };
+fn signal(shutdown: Shutdown) -> Result<()> {
     let mut command = Command::new("/usr/bin/bash");
-    command.args(["-c", &format!("kill -s RTMIN+{number} 1")]);
+    command.args(["-c", &format!("kill -s RTMIN+{} 1", shutdown.signal())]);
     let output = bounded(command, Instant::now() + MANAGER).context("Cannot signal PID 1")?;
     signal_sent(&output)
 }

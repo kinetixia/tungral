@@ -217,7 +217,7 @@ case ${1:-} in
         if systemctl is-active --quiet tungral-memory-wipe.service; then fail 'the scrub unit is still active'; fi
         echo AMNESIA_RESTORED_OK ;;
     panic)
-        # Without an argument nothing reboots. A named fault runs a real --full-wipe with that fault,
+        # Without an argument nothing goes down. A named fault runs a real --full-wipe with that fault,
         # and "after" checks the boot that follows it.
         marker_file=/var/lib/tungral-test/panic-fault
         if [[ ${2:-} == after ]]; then
@@ -257,7 +257,7 @@ case ${1:-} in
                 systemctl)
                     # Every call about the shutdown target hangs. The others reach the manager.
                     install -m 755 /usr/bin/systemctl "$work/real/systemctl"
-                    stub systemctl "case \"\$*\" in *reboot.target*) exec sleep 100 ;; *) exec $work/real/systemctl \"\$@\" ;; esac"
+                    stub systemctl "case \"\$*\" in *poweroff.target*) exec sleep 100 ;; *) exec $work/real/systemctl \"\$@\" ;; esac"
                     # shellcheck disable=SC2016
                     run=(unshare --mount --propagation private sh -c
                         'mount --bind "$1" /usr/bin/systemctl && exec tungral panic --full-wipe' sh "$work/systemctl")
@@ -275,6 +275,7 @@ case ${1:-} in
             [[ $rc == "$expected" ]] || fail "exit status $rc instead of $expected"
             ((took <= 90)) || fail "the request took ${took}s"
             [[ $report == *'"scrub_armed":true'* ]] || fail 'the scrub was not armed'
+            [[ $report == *'"action":"poweroff"'* ]] || fail 'the default is not to power off'
             case $2 in
                 ack)
                     [[ $report == *'"confirmed":[]'* && $report == *"\"ended\":[$prompt]"* && $report == *'"unconfirmed":[]'* ]] ||
@@ -356,11 +357,13 @@ case ${1:-} in
         echo PANIC_OK ;;
     shutdown)
         # Shut down only a dedicated test guest after the marker has been written. An ordinary user
-        # holds a shutdown block lock and runs no screen locker. "shutdown poweroff" powers off.
-        case ${2:-reboot} in
-            reboot) option=() ;;
+        # holds a shutdown block lock and runs no screen locker. Without an argument the command
+        # gets no option and has to power off.
+        case ${2:-default} in
+            default) option=() ;;
             poweroff) option=(--power-off) ;;
-            *) fail 'expected shutdown [reboot|poweroff]' ;;
+            reboot) option=(--reboot) ;;
+            *) fail 'expected shutdown [default|poweroff|reboot]' ;;
         esac
         boot_pass
         [[ $pass == 1 ]] || fail 'shutdown needs tungral.pass=1'

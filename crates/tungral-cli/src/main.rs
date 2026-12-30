@@ -213,11 +213,14 @@ enum Action {
     Sandbox(Sandbox),
     /// Request a session lock, Grid cancellation and a gpg-agent flush. Print a JSON report.
     Panic {
-        /// Lock, wipe what can be reached, arm a bounded scrub and REBOOT. Unsaved work is lost.
+        /// Lock, wipe what can be reached, arm a bounded scrub and POWER OFF. Unsaved work is lost.
         #[arg(long, conflicts_with_all=["lock_only","wipe"])]
         full_wipe: bool,
-        /// With --full-wipe, power off instead of rebooting.
-        #[arg(long, requires = "full_wipe")]
+        /// With --full-wipe, reboot instead. The memory can keep its power and its contents.
+        #[arg(long, requires = "full_wipe", conflicts_with_all = ["power_off", "wipe", "lock_only"])]
+        reboot: bool,
+        /// With --full-wipe, power off. This is the default.
+        #[arg(long, requires = "full_wipe", conflicts_with_all = ["wipe", "lock_only"])]
         power_off: bool,
         /// Wait up to five seconds in total for Grid wipe confirmations.
         #[arg(long, conflicts_with = "lock_only")]
@@ -621,9 +624,9 @@ fn main() -> Result<()> {
         Action::Sandbox(Sandbox::Run(args)) => tungral_sandbox::run(args)?,
         Action::Panic {
             full_wipe: true,
-            power_off,
+            reboot,
             ..
-        } => emergency::full_wipe(power_off)?,
+        } => emergency::full_wipe(emergency::Shutdown::new(reboot))?,
         Action::Panic {
             lock_only, wipe, ..
         } => {
@@ -720,6 +723,7 @@ mod tests {
             "panic --wipe",
             "panic --full-wipe",
             "panic --full-wipe --power-off",
+            "panic --full-wipe --reboot",
             "apparmor reload",
             "apparmor conflicts --root /tmp/stage",
             "sandbox run --vm auto -- /usr/bin/true",
@@ -761,12 +765,42 @@ mod tests {
         }
     }
     #[test]
+    fn only_a_full_wipe_goes_down_and_it_powers_off_by_default() {
+        use emergency::Shutdown;
+        for (options, expected) in [
+            ("", None),
+            ("--wipe", None),
+            ("--lock-only", None),
+            ("--full-wipe", Some(Shutdown::PowerOff)),
+            ("--full-wipe --power-off", Some(Shutdown::PowerOff)),
+            ("--full-wipe --reboot", Some(Shutdown::Reboot)),
+        ] {
+            let words = ["tungral", "panic"]
+                .into_iter()
+                .chain(options.split_whitespace());
+            let Action::Panic {
+                full_wipe, reboot, ..
+            } = Cli::try_parse_from(words).unwrap().action
+            else {
+                panic!("not parsed as panic");
+            };
+            let shutdown = full_wipe.then(|| Shutdown::new(reboot));
+            assert_eq!(shutdown, expected, "{options}");
+        }
+    }
+    #[test]
     fn explicit_options() {
         Cli::try_parse_from(["tungral", "panic", "--wipe"]).unwrap();
         for args in [
             vec!["panic", "--wipe", "--lock-only"],
             vec!["panic", "--full-wipe", "--wipe"],
             vec!["panic", "--power-off"],
+            vec!["panic", "--reboot"],
+            vec!["panic", "--wipe", "--reboot"],
+            vec!["panic", "--wipe", "--power-off"],
+            vec!["panic", "--lock-only", "--reboot"],
+            vec!["panic", "--lock-only", "--power-off"],
+            vec!["panic", "--full-wipe", "--reboot", "--power-off"],
             vec![
                 "apply",
                 "--profile",

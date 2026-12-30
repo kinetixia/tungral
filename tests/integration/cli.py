@@ -445,8 +445,9 @@ assert max(map(len, banner.splitlines())) <= 80
 invoke("attest", "--swtpm", "relative.sock", "--trust", "/tmp", ok=False)
 invoke("grid", "decoy", "invalid", ok=False)
 invoke("panic", "--power-off", ok=False)
+invoke("panic", "--reboot", ok=False)
 for args, expected in [
-    (["panic"], ["--lock-only", "--wipe", "--full-wipe", "--power-off"]),
+    (["panic"], ["--lock-only", "--wipe", "--full-wipe", "--reboot", "--power-off"]),
     (["apply"], ["--profile", "--sysctl", "--sysctl-irreversible", "--prepare-uki", "--commit"]),
     (["grid", "decoy"], ["on", "off", "status"]),
     (["recovery"], ["--reason"]),

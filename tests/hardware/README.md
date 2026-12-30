@@ -128,11 +128,11 @@ For every item record the date, the build revision, the expected and the observe
 
   ```sh
   systemd-inhibit --what=shutdown --mode=block --who=test --why=test sleep 600 &
-  sudo tungral panic --full-wipe               # then again with --power-off
+  sudo tungral panic --full-wipe               # powers off, then again with --reboot
   sudo tungral amnesia status                  # after the next boot
   ```
 
-  Expected: the machine goes down despite the lock. A serial log or another independent record shows the unmounts and the scrub, and `previous_scrub` reports `completed`. Record the observed time to power off and that field. A clean reboot does not show that all RAM was erased.
+  Expected: the machine powers off despite the lock, and reboots with `--reboot`. A serial log or another independent record shows the unmounts and the scrub, and `previous_scrub` reports `completed`. Record the observed time to power off and that field. A clean reboot does not show that all RAM was erased.
 
 ## What emulated devices do not cover
 
