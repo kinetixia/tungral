@@ -166,8 +166,18 @@ enum Action {
         #[arg(long)]
         reason: String,
     },
+    /// Review or remove account egress rules, refresh a slice or start a fixed browser service.
+    Egress {
+        #[arg(value_parser=["status","rollback","refresh","firefox","chromium"])]
+        action: String,
+        #[arg(long)]
+        commit: bool,
+    },
     /// Check nftables rules or load them with --commit.
     Firewall {
+        /// Preview a single account restriction. Activation requires --commit and --trial.
+        #[arg(long,conflicts_with_all=["persist","allow_remote","allow_blocked_sources","tunnel","portal","offline","online","no_persist","trial_restore"])]
+        egress: Option<u32>,
         #[arg(long)]
         commit: bool,
         /// Use the WireGuard policy for wg0.
@@ -624,7 +634,24 @@ fn main() -> Result<()> {
         Action::RecoveryBoot => deployment::log_recovery_boot()?,
         Action::Recovery { reason } => recover(Operation::Recovery, &reason)?,
         Action::Bypass { reason } => recover(Operation::Reset, &reason)?,
+        Action::Egress { action, commit } => net::firewall::egress::manage(&action, commit)?,
         Action::Firewall {
+            egress: Some(uid),
+            trial,
+            commit,
+            ..
+        } => {
+            if commit {
+                net::firewall::egress::start(
+                    uid,
+                    trial.context("Egress activation requires --trial MINUTES")?,
+                )?;
+            } else {
+                net::firewall::egress::preview(uid)?;
+            }
+        }
+        Action::Firewall {
+            egress: None,
             commit,
             tunnel,
             persist,

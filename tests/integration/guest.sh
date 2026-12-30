@@ -77,6 +77,45 @@ previous_scrub() {
 # The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
+    egress)
+        nft -f /usr/local/share/tungral/configs/nftables/tungral.nft
+        systemctl start user@1000.service
+        # The guest is offline. Exercise the loopback resolver configuration without DNS traffic.
+        rm -f /etc/resolv.conf
+        echo 'nameserver 127.0.0.1' >/etc/resolv.conf
+        if tungral firewall --egress 1000 --commit; then fail 'untimed activation'; fi
+        coproc TRIAL { tungral firewall --egress 1000 --commit --trial 3; }
+        trial_pid=$!
+        read -r line <&"${TRIAL[0]}"
+        [[ $line =~ Type[[:space:]]([^[:space:]]+) ]] || fail 'missing confirmation'
+        echo "${BASH_REMATCH[1]}" >&"${TRIAL[1]}"
+        wait "$trial_pid"
+        tungral egress status | grep -q '"state":"loaded"'
+        systemd-run --collect --unit=tungral-egress-probe /usr/bin/systemd-socket-activate --listen=127.0.0.1:443 --accept --inetd /usr/bin/cat
+        sleep 1
+        systemctl is-active tungral-egress-probe.service
+        # A system service is admitted, even though its account cannot join the slice.
+        web='echo probe >/dev/tcp/127.0.0.1/443'
+        systemd-run --collect --pipe --wait --slice=tungralnet.slice --uid=1000 /usr/bin/timeout 4 /usr/bin/bash -c "$web"
+        if as_user bash -c 'echo "$$" > /sys/fs/cgroup/tungralnet.slice/cgroup.procs'; then fail 'direct cgroup admission'; fi
+        as_user systemd-run --user --pipe --collect --wait --slice=tungralnet.slice /usr/bin/cat /proc/self/cgroup >/run/user-net-group
+        grep -q '^0::/user.slice/' /run/user-net-group
+        if as_user systemd-run --user --pipe --collect --wait --slice=tungralnet.slice /usr/bin/timeout 3 /usr/bin/bash -c "$web"; then fail 'user service bypassed egress'; fi
+        nft list table inet tungral_egress | grep -Eq 'counter packets [1-9]'
+        systemctl stop tungralnet.slice
+        systemctl start tungralnet.slice
+        tungral egress status | grep -q '"state":"degraded"'
+        if systemd-run --collect --pipe --wait --slice=tungralnet.slice --uid=1000 /usr/bin/timeout 3 /usr/bin/bash -c "$web"; then fail 'old binding admitted a replacement'; fi
+        tungral egress refresh --commit
+        systemd-run --collect --pipe --wait --slice=tungralnet.slice --uid=1000 /usr/bin/timeout 4 /usr/bin/bash -c "$web"
+        tungral egress status | grep -q '"state":"loaded"'
+        tungral egress rollback --commit
+        tungral egress status | grep -q '"state":"off"'
+        if tungral firewall --egress 1000 --commit --trial 3 </dev/null; then fail 'unconfirmed trial'; fi
+        tungral egress status | grep -q '"state":"loaded"'
+        tungral firewall --trial-restore
+        tungral egress status | grep -q '"state":"off"'
+        echo EGRESS_OK ;;
     root-guard)
         loader=/usr/local/libexec/tungral/tungral-monitor
         systemctl restart tungral-lsm.service

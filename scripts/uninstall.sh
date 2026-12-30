@@ -46,6 +46,9 @@ require() {
 # Every change that was made after installation is undone here, while its tools still exist.
 undo_managed() {
     local cli=/usr/local/bin/tungral uid
+    if [[ -x /usr/sbin/nft ]] && /usr/sbin/nft list table inet tungral_egress &>/dev/null; then
+        require "$cli" egress rollback --commit
+    fi
     # Offline accounts need the loaded and saved firewall policy, so they come first.
     if [[ -e /etc/tungral/offline ]]; then
         while read -r uid _; do

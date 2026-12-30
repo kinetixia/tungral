@@ -92,6 +92,8 @@ Preview `tungral mount-policy` for temporary directories. Use `sudo tungral auto
 
 `tungral root-guard` previews a runtime restriction on privileged BPF loads and ptrace attach. Keep a recovery console. Use `--status` as root to verify the pinned flag.
 
+`tungral firewall --egress UID` previews an additional output filter for one desktop account. It requires a local DNS stub and an existing Tungral firewall. Activate only at a console with `--commit --trial MINUTES`.
+
 ## Documentation
 
 - [Repository map](docs/files.md) and [architecture and D-Bus](docs/architecture.md)

@@ -114,6 +114,8 @@
 
 - Add an opt-in runtime restriction for privileged BPF loads and ptrace attachment.
 
+- Add a timed cgroup v2 egress trial and restricted system browser launches for one account.
+
 ## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.

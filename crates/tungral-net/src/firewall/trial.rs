@@ -136,7 +136,13 @@ fn load(tunnel: bool, minutes: u8, allow_blocked_sources: bool) -> Result<()> {
         let _ = output(SYSTEMCTL, 30, &["stop", &format!("{UNIT}.timer")]);
     }
     let script = restore_script(previous()?.as_deref());
-    nft(&script, true).context("The loaded table cannot be restored later. Nothing was loaded")?;
+    arm(&script, minutes, || {
+        commit(tunnel, false, allow_blocked_sources)
+    })
+}
+
+fn arm(script: &str, minutes: u8, apply: impl FnOnce() -> Result<()>) -> Result<()> {
+    nft(script, true).context("The loaded table cannot be restored later. Nothing was loaded")?;
     let mut file = fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -149,9 +155,9 @@ fn load(tunnel: bool, minutes: u8, allow_blocked_sources: bool) -> Result<()> {
         fs::remove_file(script_path())?;
         return Err(e.context("Cannot schedule the restore, so nothing was loaded"));
     }
-    if let Err(e) = commit(tunnel, false, allow_blocked_sources) {
+    if let Err(e) = apply() {
         // The timer stays armed unless the previous rules are certainly back.
-        nft(&script, false).and_then(|()| cancel())?;
+        nft(script, false).and_then(|()| cancel())?;
         return Err(e);
     }
     Ok(())
@@ -169,7 +175,7 @@ pub(super) fn start(tunnel: bool, minutes: u8, allow_blocked_sources: bool) -> R
         || load(tunnel, minutes, allow_blocked_sources),
         || committed(tunnel),
     )?;
-    confirm(tunnel, minutes, deadline)
+    confirm(tunnel, minutes, deadline, None)
 }
 
 /// A code that only a caller who still receives the output can know.
@@ -179,7 +185,28 @@ fn code() -> Result<String> {
     Ok(format!("{:04}", u16::from_ne_bytes(bytes) % 10_000))
 }
 
-fn confirm(tunnel: bool, minutes: u8, deadline: Instant) -> Result<()> {
+pub(super) fn program(uid: u32, minutes: u8) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
+    history::recorded(
+        "egress-trial",
+        &[format!("uid {uid}")],
+        || {
+            let _lock = lock()?;
+            ensure!(
+                !pending()? && !script_path().try_exists()?,
+                "Another firewall trial is pending"
+            );
+            super::egress::prepare(uid)?;
+            arm(super::egress::REMOVE, minutes, || {
+                super::egress::apply(uid, false)
+            })
+        },
+        || super::egress::verified(uid),
+    )?;
+    confirm(false, minutes, deadline, Some(uid))
+}
+
+fn confirm(tunnel: bool, minutes: u8, deadline: Instant, program: Option<u32>) -> Result<()> {
     let code = code()?;
     let mut out = std::io::stdout();
     writeln!(
@@ -198,7 +225,7 @@ fn confirm(tunnel: bool, minutes: u8, deadline: Instant) -> Result<()> {
     });
     loop {
         match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(line) if line.trim() == code => return keep(tunnel),
+            Ok(line) if line.trim() == code => return keep(tunnel, program),
             Ok(_) => writeln!(out, "Not the code. Type {code} to keep the new rules.")?,
             Err(RecvTimeoutError::Timeout) => {
                 bail!("Not confirmed in time. {UNIT}.timer puts the previous rules back")
@@ -210,7 +237,7 @@ fn confirm(tunnel: bool, minutes: u8, deadline: Instant) -> Result<()> {
     }
 }
 
-fn keep(tunnel: bool) -> Result<()> {
+fn keep(tunnel: bool, program: Option<u32>) -> Result<()> {
     history::recorded(
         "firewall-trial-keep",
         &["inet tungral".to_owned()],
@@ -220,11 +247,26 @@ fn keep(tunnel: bool) -> Result<()> {
                 script_path().try_exists()?,
                 "Too late: the trial has ended. The previous rules are back, or the saved policy was loaded"
             );
+            if let Some(uid) = program {
+                ensure!(
+                    fs::read_to_string(script_path())? == super::egress::REMOVE
+                        && super::egress::verified(uid) == Some(true),
+                    "The egress rule is no longer verified"
+                );
+            }
             cancel()
         },
-        || committed(tunnel),
+        || program.map_or_else(|| committed(tunnel), super::egress::verified),
     )?;
-    println!("Kept. These rules are not saved for the next boot; --commit --persist saves them.");
+    if program.is_some() {
+        println!(
+            "Kept for this boot. Use tungral egress rollback --commit to remove the restriction."
+        );
+    } else {
+        println!(
+            "Kept. These rules are not saved for the next boot; --commit --persist saves them."
+        );
+    }
     Ok(())
 }
 
@@ -280,6 +322,12 @@ fn put_back() -> Result<()> {
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
+    if script == super::egress::REMOVE {
+        super::egress::remove()?;
+        fs::remove_file(script_path())?;
+        let _ = output(SYSTEMCTL, 30, &["stop", &format!("{UNIT}.timer")]);
+        return Ok(());
+    }
     let recorded = match crate::offline::recorded() {
         Ok(accounts) => Some(crate::offline::members(&accounts)),
         Err(e) => {

@@ -2,6 +2,7 @@
 //! Load the nftables policy, keep it across reboots on request and open timed portal exceptions.
 use crate::apt;
 
+pub mod egress;
 mod remote;
 mod trial;
 use anyhow::{Context, Result, bail, ensure};
@@ -118,7 +119,7 @@ pub(crate) fn listing(args: &[&str]) -> Result<Value> {
         output.status.success(),
         "nft {}: {}",
         args.join(" "),
-        String::from_utf8_lossy(&output.stderr).trim()
+        tungral_kernel::visible::line(&output.stderr)
     );
     Ok(serde_json::from_slice(&output.stdout)?)
 }

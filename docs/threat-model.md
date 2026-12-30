@@ -33,4 +33,6 @@ Session labels do not cover a desktop launched from an ordinary login entry, a p
 
 The optional root guard raises the cost of loading a program directly. An administrator with other capabilities can change trusted files, control a trusted process, access a map by ID or remove the pinned links. Identity refresh requires a live loader. This is outside the guarantees of a trusted boot chain.
 
+Account egress limits host sockets attributed to one UID. It does not isolate a browser profile, its subprocesses, an existing privileged broker, subordinate UIDs, forwarded container packets or DNS queries sent to the local resolver. A user manager can create a slice with the same name only below user.slice. It cannot satisfy the level-one match. A recreated system slice requires an explicit refresh.
+
 After an unexpected attestation failure, stop using secrets, preserve logs and verify signed images from trusted media. After a radio alert, compare the baseline with the network administrator's configuration. No single control guarantees protection against physical access or a highly resourced adversary.

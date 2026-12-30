@@ -589,6 +589,14 @@ Start with a working enforcing LSM. `sudo tungral root-guard --commit` adds a ru
 
 Test service creation, upgrades and shutdown before use on a workstation. Debuggers and other BPF loaders can fail. The guard activates after the loader attaches. It does not cover early boot. Use `sudo tungral root-guard --rollback` before switching to monitor mode. Reboot removes the runtime override and all pins.
 
+## Account egress trials
+
+Inspect the base firewall first. Set up a local DNS resolver and verify lookups. A single loopback nameserver in /etc/resolv.conf is required. Unbound and other local resolvers can be used without systemd-resolved. The filter checks the configured address only. The resolver must have an upstream transport allowed by the base rules. Use `sudo tungral firewall --egress 1000 --commit --trial 3` with the actual login UID. This blocks other traffic from that UID, including existing connections, user VPN daemons and local proxies. Do not run during a remote session. Verify services before typing the confirmation. The existing timer removes an unconfirmed overlay.
+
+The extra output chain permits DNS to the configured stub. Only a system service below tungralnet.slice can use TCP ports 80 and 443, still subject to the base firewall, tunnel and timed portal rules. System apt, NTP, DHCP and system VPN accounts stay outside this UID filter. At a local administrative console use `sudo tungral egress firefox --commit` or `chromium` to have PID 1 launch a checked Debian binary under the selected account. This requires a working wayland-0 session. No arguments or environment are accepted from the desktop. Use the existing `firewall --portal` with the managed browser for a temporary HTTP exception. Browser support needs local validation before relying on it.
+
+Check `sudo tungral egress status`. If the slice is recreated the old cgroup ID stops matching. Traffic stays blocked until `sudo tungral egress refresh --commit` binds an atomic replacement. `sudo tungral egress rollback --commit` removes only the verified overlay. Reboot ends the rule. `--persist` saves only base rules.
+
 ## Release verification
 
 Obtain the checksum signature, public key fingerprint and revision through independent channels. Verify the signature and then the archive and CycloneDX checksums before staging. See the [release checklist](release.md) for generation, optional cosign support and limitations.
