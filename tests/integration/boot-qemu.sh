@@ -5,10 +5,8 @@
 #
 # boot-qemu.sh TREE TARGET [CASE]...
 #
-# TREE    a Debian 13 root file system (debootstrap) with linux-image-amd64, systemd-boot-efi,
-#         systemd-ukify, systemd-cryptsetup, dracut, ovmf, python3-virt-firmware, sbsigntool,
-#         swtpm, tpm2-tools, openssl, gpg, gpgv, binutils, dosfstools, mtools, fdisk, apparmor
-#         and dbus. It is copied, not changed.
+# TREE    WORK/boot from "guest-image.sh tree boot WORK", a Debian 13 tree with the packages of
+#         guest-packages/boot.list. It is copied, not changed.
 # TARGET  a CARGO_TARGET_DIR with release/ binaries of this source tree.
 # CASE    attest, unsigned, modified, recovery, locked, root-mismatch. Default: all.
 #
@@ -17,6 +15,8 @@
 set -euo pipefail
 (( $# >= 2 && EUID == 0 )) || { sed -n '2,/^set /p' "$0" >&2; exit 2; }
 src=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source-path=SCRIPTDIR source=guest-lib.sh
+. "$src/tests/integration/guest-lib.sh"
 tree=$(realpath "$1") target=$(realpath "$2")
 shift 2
 cases=("$@")
@@ -75,12 +75,7 @@ daemon=$(cd "$root" && find etc/systemd/system usr/local/lib/systemd/system usr/
 ln -sfn "/$daemon" "$root/etc/systemd/system/multi-user.target.wants/tungrald.service"
 ln -sfn /usr/lib/systemd/system/graphical.target "$root/etc/systemd/system/default.target"
 printf '[Login]\nHandlePowerKey=ignore\n' >"$root/etc/systemd/logind.conf.d/tgtest.conf"
-for unit in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service \
-    systemd-resolved.service systemd-timesyncd.service apt-daily.timer apt-daily-upgrade.timer dpkg-db-backup.timer \
-    e2scrub_all.timer e2scrub_reap.service fstrim.timer getty@tty1.service serial-getty@ttyS0.service \
-    systemd-remount-fs.service; do
-    ln -sfn /dev/null "$root/etc/systemd/system/$unit"
-done
+mask_units "$root" systemd-resolved.service systemd-remount-fs.service
 echo 0123456789abcdef0123456789abcdef >"$root/etc/machine-id"
 # The baseline is signed after the image is built, so it lives outside the measured image.
 # The verification key stays inside it.

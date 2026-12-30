@@ -236,6 +236,205 @@ step_wifi() {
     done
 }
 
+wifi_setting() { nmcli -g "802-11-wireless-security.$2" con show uuid "$1"; }
+wifi_profile() { # NAME SETTING...
+    local name=$1
+    shift
+    nmcli con add type wifi ifname wlan0 con-name "$name" ssid "$name" ipv4.method link-local ipv6.method link-local "$@" >/dev/null
+    nmcli -g connection.uuid con show "$name"
+}
+# EC P-384 certificates, where the NetworkManager profile lets it read them.
+suite_b_ap() {
+    local dir=/etc/NetworkManager/tg-sb name
+    mkdir -p "$dir"
+    for name in ca srv cli; do openssl ecparam -name secp384r1 -genkey -noout -out "$dir/$name.key"; done
+    openssl req -x509 -new -key "$dir/ca.key" -sha384 -days 30 -subj /CN=tg-ca -out "$dir/ca.pem" \
+        -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign
+    for name in srv:serverAuth cli:clientAuth; do
+        openssl req -new -key "$dir/${name%:*}.key" -subj "/CN=${name%:*}" -out "$dir/${name%:*}.csr"
+        printf 'extendedKeyUsage=%s\nkeyUsage=digitalSignature\n' "${name#*:}" > "$dir/ext"
+        openssl x509 -req -sha384 -in "$dir/${name%:*}.csr" -CA "$dir/ca.pem" -CAkey "$dir/ca.key" \
+            -CAcreateserial -days 30 -extfile "$dir/ext" -out "$dir/${name%:*}.pem"
+    done
+    echo '* TLS' > /run/tg-hostapd.users
+    printf '%s\n' interface=wlan1 ssid=tg-sb hw_mode=g channel=1 wpa=2 wpa_key_mgmt=WPA-EAP-SUITE-B-192 \
+        rsn_pairwise=GCMP-256 group_cipher=GCMP-256 group_mgmt_cipher=BIP-GMAC-256 ieee80211w=2 ieee8021x=1 \
+        eap_server=1 eap_user_file=/run/tg-hostapd.users "ca_cert=$dir/ca.pem" "server_cert=$dir/srv.pem" \
+        "private_key=$dir/srv.key" openssl_ciphers=SUITEB192 > /run/tg-hostapd.conf
+}
+step_wifi_command() {
+    wifi_radios
+    need tungral openssl
+    local uuid open enterprise suite dir=/etc/NetworkManager/tg-sb
+    ap_config tg-cmd WPA-PSK
+    ap_start
+    uuid=$(wifi_profile tg-cmd wifi-sec.key-mgmt wpa-psk wifi-sec.psk tg-passphrase-1)
+    wait_for 60 scanned tg-cmd
+    nmcli -w 90 con up uuid "$uuid"
+    # A WPA2 association does not pass, and the preview changes nothing.
+    ! tungral wifi --uuid "$uuid" --verify || return 1
+    tungral wifi --uuid "$uuid" | grep -F 'key-mgmt: wpa-psk -> sae'
+    [[ $(wifi_setting "$uuid" key-mgmt) == wpa-psk ]]
+    ap_stop
+    ap_config tg-cmd SAE
+    ap_start
+    tungral wifi --uuid "$uuid" --commit
+    wait_for 60 scanned tg-cmd
+    tungral wifi --uuid "$uuid" --verify --reconnect
+    confined tungral-NetworkManager $(pidof NetworkManager)
+    nmcli con modify uuid "$uuid" 802-11-wireless.powersave 3
+    tungral wifi --uuid "$uuid" --undo | grep -F 'left as it is: 802-11-wireless.powersave'
+    [[ $(wifi_setting "$uuid" key-mgmt) == wpa-psk ]]
+    [[ $(nmcli -g 802-11-wireless.powersave con show uuid "$uuid") == enable* ]]
+    [[ $(nmcli -s -g 802-11-wireless-security.psk con show uuid "$uuid") == tg-passphrase-1 ]]
+    nmcli dev disconnect wlan0
+    ! tungral wifi --uuid "$uuid" --verify || return 1
+    ap_stop
+    nmcli con del uuid "$uuid"
+    # Open is refused. Enterprise keeps its key management.
+    open=$(wifi_profile tg-open)
+    ! tungral wifi --uuid "$open" --commit || return 1
+    [[ -z $(wifi_setting "$open" key-mgmt) ]]
+    enterprise=$(wifi_profile tg-eap wifi-sec.key-mgmt wpa-eap 802-1x.eap peap 802-1x.identity tg \
+        802-1x.password tg-passphrase-1 802-1x.phase2-auth mschapv2)
+    tungral wifi --uuid "$enterprise" --commit
+    [[ $(wifi_setting "$enterprise" key-mgmt) == wpa-eap ]]
+    tungral wifi --uuid "$enterprise" --undo
+    nmcli con del uuid "$open" uuid "$enterprise"
+    suite_b_ap
+    ap_start
+    suite=$(wifi_profile tg-sb wifi-sec.key-mgmt wpa-eap-suite-b-192 802-1x.eap tls 802-1x.identity cli \
+        802-1x.ca-cert "$dir/ca.pem" 802-1x.client-cert "$dir/cli.pem" 802-1x.private-key "$dir/cli.key" \
+        802-1x.private-key-password-flags 4)
+    wait_for 60 scanned tg-sb
+    tungral wifi --uuid "$suite" --commit
+    tungral wifi --uuid "$suite" --verify --reconnect
+    tungral wifi --uuid "$suite" --undo
+    ap_stop
+    nmcli con del uuid "$suite"
+    rm -rf "$dir"
+}
+
+# NetworkManager renews by unicast through the output chain, so the shipped rules decide it.
+step_firewall_dhcp() {
+    need NetworkManager nmcli dnsmasq ip nft
+    local policy=/usr/local/share/tungral/configs/nftables/tungral.nft before
+    nft -f "$policy"
+    dhcp_connection
+    before=$(requests)
+    wait_for 100 renewed "$before"
+    # The same renewal does not reach the server without the client rule.
+    sed '/udp sport 68 udp dport 67 accept/d' "$policy" | nft -f -
+    before=$(requests)
+    ! wait_for 75 renewed "$before" || return 1
+    nft -f "$policy"
+    wait_for 60 renewed "$before"
+    has_addr eth7 10.77.0.
+    nft delete table inet tungral
+}
+
+offline_has() { nft -n list set inet tungral offline_uids | grep -qw "$1"; }
+portal_empty() { ! nft -n list set inet tungral portal_ifs | grep -F elements >/dev/null; }
+tunnel_loaded() { nft list chain inet tungral output | grep -F 'oifname != "wg0" drop' >/dev/null; }
+table_gone() { ! nft list table inet tungral >/dev/null 2>&1; }
+trial_open() { [[ -e /run/tungral-firewall-trial/restore.nft ]]; }
+# Without input there is no confirmation, so the command fails and the trial stays open.
+trial_begin() { # OPTION...
+    ! tungral firewall --commit --allow-blocked-sources --trial "${minutes:-30}" "$@" || return 1
+    trial_open
+}
+trial_end() {
+    systemctl start tungral-firewall-trial.service
+    ! trial_open
+}
+step_firewall() {
+    need nft ss tungral systemctl ip
+    local uid saved=/etc/tungral/firewall.nft input=/run/tg-trial.in output=/run/tg-trial.out code pid
+    id tgoff >/dev/null 2>&1 || useradd -M tgoff
+    uid=$(id -u tgoff)
+    ip link add tgp type dummy && ip link set tgp up
+    nft delete table inet tungral 2>/dev/null || true
+    tungral firewall --commit --persist --allow-blocked-sources
+    # A portal exception that still runs is not brought back, and an account that goes offline
+    # during the trial stays offline.
+    nft add element inet tungral portal_ifs '{ "tgp" timeout 30m }'
+    trial_begin --tunnel
+    tunnel_loaded
+    tungral firewall --offline tgoff
+    tungral firewall --portal tgp
+    trial_end
+    ! tunnel_loaded || return 1
+    portal_empty
+    offline_has "$uid"
+    # One that comes back online during the trial is not taken offline by the earlier table.
+    trial_begin
+    tungral firewall --online tgoff
+    trial_end
+    ! offline_has "$uid" || return 1
+    # No earlier table: the saved policy takes its place while an account is offline.
+    nft delete table inet tungral
+    trial_begin
+    tungral firewall --offline tgoff
+    trial_end
+    offline_has "$uid"
+    # The set comes back with the saved policy, as at a boot.
+    nft delete table inet tungral
+    systemctl restart tungral-firewall.service
+    offline_has "$uid"
+    tungral firewall --online tgoff
+    nft delete table inet tungral
+    trial_begin
+    trial_end
+    table_gone
+    # Loading the saved policy ends the trial, and the saved rules stay.
+    trial_begin --tunnel
+    systemctl restart tungral-firewall.service
+    ! trial_open || return 1
+    trial_end
+    ! tunnel_loaded || return 1
+    # A saved policy that does not load leaves the closed one, not the earlier table.
+    cp "$saved" /run/tg-firewall.saved
+    echo 'not nft' >> "$saved"
+    nft delete table inet tungral
+    trial_begin
+    ! systemctl restart tungral-firewall.service || return 1
+    trial_end
+    ! nft list chain inet tungral output | grep -F dport >/dev/null || return 1
+    cp /run/tg-firewall.saved "$saved"
+    systemctl reset-failed tungral-firewall.service
+    systemctl restart tungral-firewall.service
+    # Without the saved policy the earlier table returns.
+    nft add rule inet tungral input tcp dport 9999 drop comment '"tg-own"'
+    trial_begin --tunnel
+    tungral firewall --no-persist
+    trial_end
+    nft list chain inet tungral input | grep -F tg-own >/dev/null
+    # Confirmed with the printed code.
+    nft delete table inet tungral
+    rm -f "$input"
+    mkfifo "$input"
+    tungral firewall --commit --allow-blocked-sources --trial 1 < "$input" > "$output" & pid=$!
+    exec 9> "$input"
+    wait_for 30 grep -q Type "$output"
+    code=$(sed -n 's/.*Type \([0-9]*\) and.*/\1/p' "$output")
+    echo "$code" >&9
+    wait "$pid"
+    exec 9>&-
+    ! trial_open || return 1
+    [[ $(systemctl show -P ActiveState tungral-firewall-trial.timer) == inactive ]]
+    # The timer restores after the caller was killed.
+    nft delete table inet tungral
+    tungral firewall --commit --allow-blocked-sources --trial 1 < "$input" > "$output" & pid=$!
+    exec 9> "$input"
+    wait_for 30 grep -q Type "$output"
+    kill -KILL "$pid"
+    exec 9>&-
+    trial_open
+    wait_for 100 table_gone
+    ip link del tgp
+    userdel tgoff
+}
+
 bt_paired() { busctl get-property org.bluez "/org/bluez/hci0/dev_${1//:/_}" org.bluez.Device1 Paired | grep true >/dev/null; }
 bt() { # COMMAND... each followed by the seconds to wait
     while [[ $# -gt 0 ]]; do
@@ -359,9 +558,10 @@ step_tungrald() {
         grep -qF checks
 }
 
-wids_frames() { grep -qE '"frames": ?[1-9]' /run/tungral-wids/status.json; }
+wids_frames() { grep -qE '"frames": ?[1-9]' /run/tungral-wids/hwsim0/status.json; }
 step_wids() {
-    need dumpcap tshark
+    need dumpcap tshark busctl tungral
+    systemctl restart tungrald.service
     wifi_radios
     ap_config tg-wids WPA-PSK
     ap_start
@@ -372,8 +572,16 @@ step_wids() {
     systemctl restart tungral-wids@hwsim0.service
     wait_for 90 wids_frames
     confined tungral-wids $(pgrep -f '^/usr/local/bin/tungral-wids')
-    cat /run/tungral-wids/status.json
+    cat /run/tungral-wids/hwsim0/status.json
+    tungral status --json | grep -qF '"wids_status": "monitoring"'
+    # The status of the confined daemon reads the same evidence and the unit states.
+    wait_for 30 eval 'busctl --system call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 \
+        io.github.kinetixia.Tungral1 Status | grep -F monitoring > /dev/null'
+    systemctl kill -s STOP tungral-wids@hwsim0.service
+    wait_for 40 eval 'tungral status --json | grep -F "the reader stopped reporting" > /dev/null'
+    systemctl kill -s CONT tungral-wids@hwsim0.service
     systemctl stop tungral-wids@hwsim0.service
+    tungral status --json | grep -qF '"wids_status": "inactive"'
     ap_stop
     if ((saved)); then cp -p /run/tg-wids.saved /etc/tungral/wids.json; else rm -f /etc/tungral/wids.json; fi
 }
@@ -480,11 +688,12 @@ step() {
 sysctl -qw kernel.printk_ratelimit=0
 probe=/run/tungral-desktop.probe
 steps=("$@")
-[[ $# -gt 0 ]] || steps=(nm_dhcp nm_changes wifi bluetooth pipewire xorg weston tungrald wids panel)
+[[ $# -gt 0 ]] || steps=(nm_dhcp nm_changes wifi wifi_command bluetooth pipewire xorg weston tungrald wids panel firewall firewall_dhcp)
 # Denials since boot, then proof that a refused access reaches the log that is read.
 # The probe of an earlier run of this script is not a finding.
 denied=$(dmesg | grep -vF "name=\"$probe\"" | new_denials)
-if ! dmesg | head -n 5 | grep 'Linux version' >/dev/null; then
+# head ends the pipe early, so the status of the pipeline says nothing here.
+if [[ $(dmesg | head -n 5) != *'Linux version'* ]]; then
     echo 'FAIL boot: the kernel log no longer starts at boot, denials are unknown'
     failed=1
 elif [[ -n $denied ]]; then

@@ -100,7 +100,7 @@ case ${1:-} in
         tungral audit --cis --stig --markdown > /run/audit-after
         grep 'TG-kernel.kptr_restrict .* pass ' /run/audit-after
         grep -q 'TG-AA-01 .* pass ' /run/audit-after
-        tungral doctor > /run/diagnostics
+        tungral doctor > /run/diagnostics || [[ $? == 3 ]]
         grep 'HIGH: read-only dm-verity root not confirmed' /run/diagnostics
         echo AUDIT_OK ;;
     session)
@@ -587,7 +587,7 @@ WRAPPER
             [[ $(systemctl show -p ActiveState --value "$unit") == failed ]] || fail "$unit is not failed"
             [[ $(systemctl show -p ExecMainStatus --value "$unit") == 78 ]] || fail 'the loader did not exit with 78'
             [[ ! -e $report ]] || fail 'there is a status report without hooks'
-            tungral doctor > /run/diagnostics
+            tungral doctor > /run/diagnostics || [[ $? == 3 ]]
             grep -q 'HIGH: bpf is not in the active LSM list' /run/diagnostics
             tungral audit --cis --stig --markdown > /run/audit-lsm
             grep -q 'TG-LSM-01 .* fail ' /run/audit-lsm
@@ -597,7 +597,7 @@ WRAPPER
             systemctl is-active --quiet sysinit.target || fail 'sysinit.target was not reached'
             [[ $(systemctl show -p ActiveState --value "$unit") == activating ]] || fail "$unit is not retried"
             [[ $(/usr/local/libexec/tungral/tungral-monitor --verify) == absent ]] || fail 'a set is pinned'
-            tungral doctor > /run/diagnostics
+            tungral doctor > /run/diagnostics || [[ $? == 3 ]]
             grep -F 'HIGH: the LSM loader keeps failing' /run/diagnostics
             grep -F 'HIGH: no BPF LSM link is pinned' /run/diagnostics
             install -m644 /var/lib/tungral-test/lsm.o /usr/local/libexec/tungral/tungral_lsm.bpf.o
@@ -653,8 +653,8 @@ WRAPPER
                 [[ -s /run/lsm-tries && ! -s /run/lsm-bad ]] || fail "an unprivileged attempt changed during: $1"
                 echo "$1: $(wc -l < /run/lsm-tries) attempts, all as expected for $mode"
             }
-            report_now() { tungral status --json > /run/status; }
-            diagnose() { tungral doctor > /run/diagnostics; }
+            report_now() { tungral status --json > /run/status || [[ $? == 3 ]]; }
+            diagnose() { tungral doctor > /run/diagnostics || [[ $? == 3 ]]; }
 
             # A killed loader comes back and applies the same mode.
             watch_start

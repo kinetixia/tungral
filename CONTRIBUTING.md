@@ -46,13 +46,11 @@ Use a disposable guest with BTF, BPF LSM and a kernel policy that permits a pare
 
 ## Fuzzing
 
-Use cargo-fuzz with nightly Rust and a working corpus outside the source tree.
+`tests/fuzz/seeds` holds small synthetic inputs for each target, and `cargo test` replays them through the same checks (`tests/fuzz/checks`) without cargo-fuzz. To fuzz, use cargo-fuzz with nightly Rust and a copy of the seeds outside the source tree as the working corpus.
 
 ```sh
 work=$(mktemp -d)
-mkdir "$work/policy" "$work/observations"
-cp profiles/*.toml "$work/policy/"
-cp configs/wids.json "$work/observations/"
+cp -r tests/fuzz/seeds/. "$work/"
 cargo +nightly fuzz run --fuzz-dir tests/fuzz policy "$work/policy" -- -max_total_time=60
 cargo +nightly fuzz run --fuzz-dir tests/fuzz observations "$work/observations" -- -max_total_time=60
 cargo +nightly fuzz run --fuzz-dir tests/fuzz attachments "$work/attachments" -- -max_total_time=60
@@ -63,17 +61,49 @@ The policy target parses TOML and compiles seccomp filters. Landlock and seccomp
 
 ## Disposable guest matrix
 
-Run `python3 tests/integration/release.py` to test the dry run without a signing key. Use an isolated QEMU image with Linux 6.12+, systemd, securityfs, AppArmor, BTF, cgroup v2, the installed binaries and a local test user with UID 1000. Boot only this image with `tungral.test=1`. Install `tests/integration/guest.sh` as `/usr/bin/guest.sh`, compile `guest-probe.c` as `/usr/bin/guest-probe` and `lsm.c` as `/usr/bin/probe`.
+Run `python3 tests/integration/release.py` to test the dry run without a signing key.
 
-- Run `guest.sh audit` as root on an image installed with the default profile set in which no other profile names the eight programs. On Debian 13 the installer disables the unchanged `/etc/apparmor.d/Xorg` itself. The case changes kptr_restrict temporarily, starts tungrald without its profile, expects `TG-AA-01` to fail until the daemon is restarted and expects a test root without verity. `guest.sh profiles` only checks that the installed profiles are loaded in enforce mode.
-- Install `tests/integration/desktop.sh` as `/usr/bin/desktop.sh` and run it as root after a boot with the BPF LSM enforcing and all eight profiles installed, with no display manager running. It exercises NetworkManager, hwsim Wi-Fi, vhci Bluetooth, PipeWire, Xorg, Weston and the Tungral programs, keeps the output and kernel log of each step in `/var/log/tungral-desktop` and ends in `DESKTOP_OK`, `DESKTOP_INCOMPLETE` when a program or module is missing, or `DESKTOP_FAILED`. Step names as arguments run only those steps.
-- On a fresh manager without pre-existing session files use `guest.sh session`. It checks PAM logins and user units for the account with UID 1000.
-- Run `guest.sh lsm monitor` or `guest.sh lsm enforce` after starting the loader in that mode with no concurrent tracing activity. It kills the loader, waits for the restart and repeats the probe. Then boot with an `lsm=` list that has no `bpf` and run `guest.sh lsm inactive`.
-- Run `guest.sh gvisor` as the test user with a user bus and delegated cgroup limits. Test KVM with enforce, or systrap with an explicit monitor override. With systrap and enforce expect refusal on attach. Confirm no native retry.
-- Run `guest.sh gvisor-kvm` as root with the LSM enforcing, `/dev/kvm` present, the UID 1000 account in the `kvm` group and its user manager running. It expects `sandbox check` to succeed on the KVM platform and a program status of 128 to be reported as the program's own. `-cpu max` of QEMU without acceleration emulates AMD SVM, enough for `kvm_amd` in the guest.
-- Run `guest.sh browsers` as root in the same guest with `chromium` or `firefox-esr` installed. Each must render a page through `tungral-wrap-browser` with the default `tinfoil-max` profile.
-- Run `guest.sh gvisor-refused` as root with the LSM enforcing, that user manager running and no `/dev/kvm`, for example after `modprobe -r kvm_amd` and removing the node. It expects `check` to fail with `attach_denied` and `run` to refuse, then moves runsc aside and expects `not_tested` and a refused run. No unit, bundle or process may remain.
-- Run `amnesia on` in the guest and reboot the same disk three times. Boot with `init_on_free=1 tungral.pass=1` and run `guest.sh mounts` as root. Keep `init_on_free=1` on the later boots. It requires the active state and writes volatile markers and a persistent control file. Boot with `tungral.pass=2` and repeat it. It requires a new boot ID, the control file and no markers. Run `amnesia off`, boot with `tungral.pass=3` and run `guest.sh restored` to compare the original home. A missing or repeated pass number fails.
-- Run `guest.sh scrub` as root in a guest with volatile storage active. It stops the scrub unit with a failing, hanging and missing sdmem, with low memory and with a read-only record directory, and checks each record. It restores sdmem and starts the unit again. Reboot and run `guest.sh scrub after`, which requires a completed scrub in `previous_scrub`.
-- Run `guest.sh panic` as root in a guest with polkit. It opens a login for the UID 1000 user, checks that this user can lock their own sessions and cannot shut down, starts the panic service, sends a request to a stopped Grid prompt and sends ten requests at once. Nothing reboots. With `tungral.test_reboot=1`, `guest.sh panic ack`, `quote-fails`, `quote-hangs` or `systemctl` runs `panic --full-wipe` with a silent Grid prompt, a failing or hanging `tpm2_quote`, or a `systemctl` that hangs on the reboot target. Each reboots the guest; run `guest.sh panic after` in the next boot. The quote cases need a guest without an attestation baseline.
-- On a separate disposable image only, `tungral.test_reboot=1` permits `guest.sh shutdown` to request an actual reboot after pass 1, and `guest.sh shutdown poweroff` to power off. The test user holds a shutdown block lock and runs no locker. Capture serial output and check independently that the machine went down and that the volatile paths were unmounted before the scrub.
+The guest cases run in QEMU on Debian 13 disks built from pinned packages. On a Debian 13 host with Rust 1.88 or newer (Debian 13 ships 1.85, so install it with rustup), `clang`, `bpftool`, `libbpf-dev`, `gcc`, `libc6-dev`, `make`, `sudo`, `debootstrap`, `curl`, `dpkg`, `e2fsprogs`, `qemu-system-x86` and `qemu-utils`, one command builds this tree, the disks and runs every case:
+
+```sh
+tests/integration/guest-test.sh WORK                     # or: WORK --require-all, WORK audit live
+RUNSC=none tests/integration/guest-test.sh WORK          # without gVisor
+```
+
+`WORK` needs about 8 GB. `guest-image.sh tree guest WORK` downloads the packages of `guest-packages/guest.lock`, checks every SHA-256 and installs exactly those versions. A version that neither the mirror nor snapshot.debian.org serves is named and the build stops. `guest-image.sh lock` resolves `guest-packages/*.list` again against the Debian indexes with apt's signature check and rewrites the lock files. Review that change like a dependency update. The gVisor package is downloaded from the gVisor release repository at the version, URL and SHA-256 in `guest.lock`. `RUNSC` names a local copy of it instead, and `RUNSC=none` builds disks without gVisor, whose cases are then skipped. `tree` and `disk` run as root in a private mount namespace and write only below `WORK`.
+
+`guest-run.py --self-test WORK` checks that a wrong marker, a silent guest, a guest panic and a missing `/dev/kvm` never read `ok`. `guest-run.py WORK [CASE...]` boots disposable overlays with no network card, gives every case its own disk and keeps one serial log per boot, the commands with their output and `summary.txt` in `WORK/logs/`. A case is `ok`, `failed` or `skipped` with a reason, and a skip is not a pass. `--require-all` turns skips into a failure. A guest kernel panic or fault fails the case without a retry. A soft lockup, which a slow emulated CPU can report, is listed as a finding with its log line. `--list` prints the cases. The summary and every serial log name the kind of evidence: an emulated CPU or KVM, no TPM, simulated radios and synthetic data. None of it replaces the [physical checklist](tests/hardware/README.md).
+
+| Case | What it proves |
+| --- | --- |
+| `audit` | `guest.sh audit` changes kptr_restrict, starts tungrald without its profile, expects `TG-AA-01` to fail until the daemon is restarted and expects a test root without verity. |
+| `profiles` | The installed AppArmor profiles are loaded in enforce mode. |
+| `session` | PAM logins and user units of the account with UID 1000 get the session policy, and rollback removes it. |
+| `amnesia` | Three boots of one disk after `amnesia on --home-tmpfs`: the volatile mounts and markers, no markers after a reboot with a new boot ID, and the original home after `amnesia off`. |
+| `firewall` | The saved firewall policy, its sets and an offline account are back after a boot. |
+| `live` | `install.sh` on a booted guest without Tungral, a reboot with the services up, `uninstall.sh`, and none of the listed files or units left. |
+| `panic` | A user locks their own sessions and cannot shut down, the panic service locks, a stopped Grid prompt is named and ten requests at once end. Nothing reboots. |
+| `panic-ack`, `panic-quote-fails`, `panic-quote-hangs`, `panic-systemctl` | `panic --full-wipe` with a silent prompt, a failing or hanging `tpm2_quote`, or a hanging `systemctl` still takes the machine down, and the next boot reports a completed scrub. |
+| `shutdown-reboot`, `shutdown-poweroff` | `panic --full-wipe` goes down despite a shutdown block lock. The caller's unit is stopped by the shutdown and never prints that the shutdown was not confirmed. The serial log shows the shutdown, and the next boot requires no markers and a completed scrub. |
+| `scrub` | Each outcome of the shutdown scrub with a failing, hanging and missing sdmem, low memory and a read-only record directory, then a completed scrub after a reboot. |
+| `gvisor`, `gvisor-kvm` | gVisor on the KVM platform under the enforcing LSM, with one CPU. `check` succeeds and a program status of 128 is reported as the program's own. |
+| `gvisor-refused` | Without `/dev/kvm` the check fails with `attach_denied`, without runsc it reads `not_tested`, the run is refused and nothing remains. |
+| `browsers` | Chromium and Firefox render a page through `tungral-wrap-browser` with the `tinfoil-max` profile. |
+| `sandbox` | `sandbox.py` as an ordinary user. Its skipped checks are listed as skipped. |
+| `firewall-net` | `firewall.sh`, which runs `firewall-net.sh`: the rule sets against packets between network namespaces. |
+| `rollback` | A profile load that fails during an upgrade leaves the earlier profiles and files in place. |
+| `lsm-monitor`, `lsm-enforce` | The loader is killed, hung, stopped, started without BTF and given a damaged object, and the unprivileged probes get the same decision throughout. |
+| `lsm-inactive`, `lsm-failing` | Without `bpf` in the `lsm=` list, and with a damaged object at boot, the state is reported as failed and never as enforced. |
+| `desktop` | `desktop.sh`: NetworkManager, hwsim Wi-Fi, vhci Bluetooth, PipeWire, Xorg, Weston and the Tungral programs under enforced profiles with no denial, one result per step. It also runs the `wifi` command up to Suite B 192, firewall trials and DHCP renewal under the firewall. |
+| `desktop-wifi-resume` | NetworkManager reconnects after s2idle. The runner ends the suspend with the QMP power key. |
+
+With KVM on the host, the gVisor cases need nested virtualization, and without it they are skipped. To debug one case by hand, the guest needs the kernel flag `tungral.test=1`, which every script requires before it changes anything.
+
+The Secure Boot, verity and TPM guests use a second tree:
+
+```sh
+sudo tests/integration/guest-image.sh tree boot WORK
+sudo tests/integration/boot-qemu.sh WORK/boot "$PWD/target"
+```
+
+`boot-qemu.sh` needs the release build in `target`, and on the host `veritysetup` (package `cryptsetup-bin`) and `mke2fs` to build the images.
