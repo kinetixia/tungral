@@ -28,6 +28,14 @@ profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnect
     /etc/NetworkManager/system-connections/{,**} rwk,
     # A replacement file is written next to the target and renamed over it.
     /etc/resolv.conf{,.*} rw,
+    # Gateway checks of a connection with ip-ping-addresses.
+    /usr/bin/ping rix,
+    # Reverse lookups for the transient hostname run in this helper.
+    /usr/libexec/nm-daemon-helper rix,
+    # WireGuard peer names are resolved in this process. With systemd-resolved
+    # /etc/resolv.conf is a link into /run.
+    /etc/host.conf r,
+    /run/systemd/resolve/{stub-resolv,resolv}.conf r,
     /usr/lib/NetworkManager/** mr,
     /run/NetworkManager/{,**} rwk,
     /var/lib/NetworkManager/{,**} rwk,

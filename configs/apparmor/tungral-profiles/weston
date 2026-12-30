@@ -37,6 +37,14 @@ profile tungral-weston /usr/bin/weston flags=(attach_disconnected) {
     owner @{HOME}/.config/weston.ini r,
     owner /run/user/@{uid}/wayland-*.lock rwk,
     owner /run/user/@{uid}/wayland-* rw,
+    # --xwayland: Weston creates the X lock and sockets itself and starts Xwayland on first use.
+    # The server compiles its keyboard map through the shell.
+    /tmp/.X11-unix/{,X*} rwk,
+    owner /tmp/.{X,tX}[0-9]*-lock rwkl,
+    /usr/bin/{Xwayland,xkbcomp,dash} rix,
+    owner /run/user/@{uid}/server-[0-9]*.xkm rw,
+    # Client command lines only name clients in the Xwayland log.
+    deny /proc/@{pid}/cmdline r,
 
     # At exit the kernel signals the PAM helper of a unit that uses PAMName=.
     deny signal (send) set=(term) peer=unconfined,

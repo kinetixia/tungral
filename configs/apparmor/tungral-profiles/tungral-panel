@@ -40,6 +40,10 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
     /etc/{passwd,group,nsswitch.conf} r,
     owner /run/user/@{uid}/tungral/ rw,
     include <abstractions/dri-enumerate>
+    # Mesa probes udmabuf to share buffers and works without it.
+    deny /dev/udmabuf rw,
+    # Fontconfig tries to update the system cache, which the user cannot write anyway.
+    deny /var/cache/fontconfig/ w,
     # XDG_CACHE_HOME of the panel unit: font and shader caches.
     owner /run/user/@{uid}/tungral-panel/{,**} rwkl,
     # A prompt may use another runtime directory.
