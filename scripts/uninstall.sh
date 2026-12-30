@@ -3,6 +3,8 @@
 # Remove what install.sh wrote, as its manifest lists it.
 set -euo pipefail
 export LC_ALL=C
+# shellcheck source-path=SCRIPTDIR source=record.sh
+. "$(dirname "$0")/record.sh"
 purge=no
 case ${1:-} in
     --purge) purge=yes; shift ;;
@@ -130,12 +132,36 @@ restore_xorg() {
     rm -f -- "$record"
 }
 
+# Whether the programs are gone, apart from changed ones that stay.
+uninstalled() {
+    local item
+    for item in tungral tungrald tungral-sandbox tungral-wids; do
+        [[ ! -e /usr/local/bin/$item || " ${kept[*]} " == *" /usr/local/bin/$item "* ]] || return 1
+    done
+}
+finish() {
+    local status=$? readback=confirmed
+    uninstalled || readback=mismatch
+    record_end "$status" "$readback"
+}
 if [[ -z $dest ]]; then
+    if record_begin uninstall /usr/local /etc/apparmor.d /etc/systemd/system; then
+        trap finish EXIT
+        trap 'exit 1' INT TERM HUP
+    elif [[ $purge == no ]]; then
+        echo 'Not started, because it cannot be recorded. Nothing was changed.' >&2
+        exit 1
+    else
+        echo 'Warning: the removal cannot be recorded. --purge removes the log anyway.' >&2
+    fi
+    # The commands that undo changes record on their own.
+    record_unlock
     undo_managed
     if [[ -d /run/systemd/system ]]; then
         stop_user_units
         stop_units
     fi
+    if [[ -n $record_head ]]; then record_lock; fi
     while read -r kind value path; do
         [[ $path == /etc/apparmor.d/tungral.* ]] || continue
         name=${path#/etc/apparmor.d/tungral.}

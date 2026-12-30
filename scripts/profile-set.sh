@@ -2,12 +2,16 @@
 # SPDX-License-Identifier: MPL-2.0
 # Change the set of Tungral AppArmor profiles as one step, and undo the last such change.
 # install.sh runs "apply". "restore" is run by hand. DESTDIR names the file tree.
+# "keep", "putback" and "differs" save the loaded policy of profiles, load it again and compare.
 set -euo pipefail
 shopt -s nullglob
 export LC_ALL=C
+# shellcheck source-path=SCRIPTDIR source=record.sh
+. "$(dirname "$0")/record.sh"
 usage() {
     echo 'Usage: profile-set.sh restore' >&2
     echo '       profile-set.sh apply [--load] [--disable-xorg | --enable-xorg] SOURCE [+NAME | -NAME]...' >&2
+    echo '       profile-set.sh keep | putback | differs DIR LABEL...' >&2
     exit 2
 }
 dest=${DESTDIR:-}
@@ -20,6 +24,8 @@ record_text='Disabled by install.sh in favor of tungral.Xorg'
 store=$dest/usr/local/share/tungral/profiles-previous
 manifest=$dest/usr/local/share/tungral/install.manifest
 kernel=$dest/sys/kernel/security/apparmor/profiles
+policy=$dest/sys/kernel/security/apparmor/policy/profiles
+boot=/proc/sys/kernel/random/boot_id
 load=no
 
 label() { if [[ $1 == tungral* ]]; then echo "$1"; else echo "tungral-$1"; fi; }
@@ -32,12 +38,137 @@ state() {
     else echo -; fi
 }
 
+# Directory in apparmorfs of a loaded profile. A child profile is named parent//child.
+slot() {
+    local base=$policy rest=$1 part dir name found
+    while :; do
+        part=${rest%%//*} found=
+        for dir in "$base"/*/; do
+            name=
+            { read -r name <"$dir/name"; } 2>/dev/null || true
+            if [[ $name == "$part" ]]; then found=${dir%/}; break; fi
+        done
+        [[ -n $found ]] || return 1
+        [[ $rest == *//* ]] || { echo "$found"; return 0; }
+        base=$found/profiles rest=${rest#*//}
+    done
+}
+# A loaded profile and its child profiles, parents first.
+family() {
+    local dir name
+    dir=$(slot "$1") || return 0
+    echo "$1"
+    for dir in "$dir"/profiles/*/; do
+        name=
+        { read -r name <"$dir/name"; } 2>/dev/null || continue
+        family "$1//$name"
+    done
+}
+# Hashes and mode of a loaded profile, with "-" for what the kernel does not show.
+fingerprint() {
+    local dir file value line=
+    dir=$(slot "$1") || { echo absent; return 0; }
+    for file in sha256 raw_sha256 mode; do
+        value=-
+        { read -r value <"$dir/$file"; } 2>/dev/null || true
+        line+="$value "
+    done
+    echo "${line% }"
+}
+
+# Save the loaded policy of the given profiles into $1, root only. The kernel keeps the binary
+# policy as it was loaded, which can differ from the profile file. A child profile has a binary of
+# its own, and one load can hold several profiles, so all of those are saved too.
+keep() {
+    local dir=$1 label from name other shared=' '; shift
+    local -a all=()
+    (umask 077; mkdir -p "$dir")
+    cat "$boot" >"$dir/boot"
+    for label in "$@"; do
+        while read -r name; do all+=("$name"); done < <(family "$label")
+    done
+    for name in "${all[@]}"; do
+        other=$(readlink "$(slot "$name")/raw_data" 2>/dev/null) || continue
+        shared+="${other##*raw_data/} "
+    done
+    for from in "$policy"/*/; do
+        name=
+        { read -r name <"$from/name"; } 2>/dev/null || continue
+        other=$(readlink "${from}raw_data" 2>/dev/null) || continue
+        [[ $shared == *" ${other##*raw_data/} "* && " ${all[*]} " != *" $name "* ]] || continue
+        while read -r name; do all+=("$name"); done < <(family "$name")
+    done
+    for name in "${all[@]}"; do
+        from=$(slot "$name") || continue
+        label=${name//\//%}
+        echo "$name" >>"$dir/order"
+        fingerprint "$name" >"$dir/$label.was"
+        if ! (umask 077; cat "$from/raw_data" >"$dir/$label.policy") 2>/dev/null || [[ ! -s $dir/$label.policy ]]; then
+            rm -f -- "$dir/$label.policy"
+            echo "The kernel does not export the loaded policy of $name (apparmor.export_binary=0 or no permission). A rollback loads its file." >&2
+        fi
+    done
+}
+
+# Whether the saved policy of a label can be loaded in this boot.
+kept() {
+    [[ -f $1/${2//\//%}.policy && -f $1/boot && $(<"$1/boot") == "$(<"$boot")" ]]
+}
+
+# The saved names of a profile and its child profiles, parents first.
+saved_family() {
+    local name
+    [[ -f $1/order ]] || return 0
+    while read -r name; do
+        if [[ $name == "$2" || $name == "$2//"* ]]; then echo "$name"; fi
+    done <"$1/order"
+}
+
+# Of the given profiles and their children, those that are not loaded as they were saved.
+differs() {
+    local dir=$1 label name; shift
+    for label in "$@"; do
+        [[ -f $dir/${label//\//%}.was ]] || continue
+        while read -r name; do
+            [[ $(fingerprint "$name") == "$(<"$dir/${name//\//%}.was")" ]] || echo "$name"
+        done < <(saved_family "$dir" "$label")
+        while read -r name; do
+            [[ -f $dir/${name//\//%}.was ]] || echo "$name"
+        done < <(family "$label")
+    done
+}
+
+# Load the saved policy of the given profiles and their children and compare hashes and mode.
+putback() {
+    local dir=$1 label name failed=0; shift
+    for label in "$@"; do
+        if ! kept "$dir" "$label"; then
+            echo "No loaded policy of $label is saved for this boot." >&2
+            failed=1
+            continue
+        fi
+        # A replaced parent keeps the children that are loaded, so each one is replaced too.
+        while read -r name; do
+            apparmor_parser -B -r "$dir/${name//\//%}.policy" || { echo "Failed to load $name" >&2; failed=1; }
+        done < <(saved_family "$dir" "$label")
+        while read -r name; do
+            [[ -f $dir/${name//\//%}.was ]] ||
+                printf '%s' "$name" >"$dest/sys/kernel/security/apparmor/.remove" || failed=1
+        done < <(family "$label")
+        if [[ -n $(differs "$dir" "$label") ]]; then
+            echo "The loaded policy of $label does not match the saved hashes and mode." >&2
+            failed=1
+        fi
+    done
+    return "$failed"
+}
+
 # Put back what a record holds. A path that differs from both sides of the record was changed by
 # someone else and stays. $1 is the record, $2 is "abort" for a run that did not finish.
 undo() {
     local dir=$1 why=$2 kind a b c d path file failed=0
     local -A before=() after=() verdict=()
-    local -a paths=() names=() files=() was=() now=() entries=()
+    local -a paths=() names=() files=() was=() now=() entries=() exact=()
     while read -r kind a b c d; do
         case $kind in
             path) paths+=("$a"); before[$a]=$b; after[$a]=$c ;;
@@ -81,10 +212,18 @@ undo() {
             continue
         fi
         if [[ -e $dest$base/disable/${files[i]##*/} || -L $dest$base/disable/${files[i]##*/} ]]; then continue; fi
+        if kept "$dir/loaded" "${names[i]}"; then
+            exact+=("${names[i]}")
+            continue
+        fi
         file=$dest${files[i]}
         [[ -f $file ]] || file=$dir/saved/${files[i]##*/}
-        apparmor_parser -r -T "$file" || { echo "Failed to load ${names[i]}" >&2; failed=1; }
+        apparmor_parser -r -T "$file" || { echo "Failed to load ${names[i]}" >&2; failed=1; continue; }
+        if [[ -n $(differs "$dir/loaded" "${names[i]}") ]]; then
+            echo "${names[i]} was loaded from its file, which differs from the policy loaded before the change." >&2
+        fi
     done
+    if (( ${#exact[@]} )); then putback "$dir/loaded" "${exact[@]}" || failed=1; fi
     if [[ -f $manifest ]]; then
         local -A lines=()
         while read -r a b c; do lines[$c]="$a $b"; done <"$manifest"
@@ -96,6 +235,10 @@ undo() {
         for path in "${!lines[@]}"; do printf '%s %s\n' "${lines[$path]}" "$path"; done |
             sort -k3 >"$manifest.new" && mv "$manifest.new" "$manifest" || failed=1
     fi
+    for path in "${paths[@]}"; do
+        [[ ${verdict[$path]} != revert || $(state "$path") == "${before[$path]}" ]] ||
+            { echo "$path does not read back as restored" >&2; failed=1; }
+    done
     if (( failed )); then
         echo "The earlier profile state is not complete. Its record stays in $dir." >&2
         echo 'Correct the cause and run: profile-set.sh restore' >&2
@@ -121,7 +264,17 @@ restore() {
         echo "Cannot read $kernel. Nothing was changed." >&2
         return 1
     fi
+    if [[ -z $dest ]]; then
+        local -a names=()
+        mapfile -t names < <(awk '$1 == "label" { print $2 }' "$dir/changes")
+        record_begin profile-restore "${names[@]}" ||
+            { echo 'Not started, because it cannot be recorded. Nothing was changed.' >&2; return 1; }
+        trap 'record_end $? mismatch' EXIT
+        trap 'exit 1' INT TERM HUP
+    fi
     undo "$dir" "$why"
+    record_end 0 confirmed
+    trap - EXIT INT TERM HUP
     echo 'Restored the profile state from before the recorded installer run.'
 }
 
@@ -228,6 +381,19 @@ apply() {
     fi
     if (( ${#changes[@]} )); then printf '%s\n' "${changes[@]}"; fi >"$store.new/changes"
 
+    local -a labels=()
+    local line
+    for line in "${changes[@]}"; do
+        if [[ $line == 'label '* ]]; then read -r _ name _ <<<"$line"; labels+=("$name"); fi
+    done
+    if [[ $load == yes ]]; then keep "$store.new/loaded" "${labels[@]}"; fi
+
+    if [[ -z $dest ]] && ! record_begin profile-apply "${labels[@]}"; then
+        rm -rf -- "$store.new"
+        echo 'Not started, because it cannot be recorded. No profile was changed.' >&2
+        exit 1
+    fi
+
     # Any exit before the end puts the earlier state back.
     # The trap runs after this function's locals are gone.
     step='writing the profile set'
@@ -236,6 +402,9 @@ apply() {
         echo "Profile installation failed while $step. Restoring the earlier profiles." >&2
         if undo "$store.new" abort; then
             echo 'The earlier profile files and loaded profiles are in place again.' >&2
+            record_end 1 confirmed
+        else
+            record_end 1 mismatch
         fi
         exit 1
     }
@@ -281,7 +450,20 @@ apply() {
         fi
         rm -f -- "$dest$record"
     fi
+    step='reading the profile set back'
+    local readback=confirmed kind a b c d
+    for line in "${changes[@]}"; do
+        read -r kind a b c d <<<"$line"
+        if [[ $kind == path && $(state "$a") != "$c" ]]; then readback=mismatch; fi
+        if [[ $kind == label && $load == yes ]]; then
+            if [[ ! -r $kernel ]]; then readback=unknown
+            elif loaded "$a"; then [[ $d == yes ]] || readback=mismatch
+            else [[ $d == no ]] || readback=mismatch; fi
+        fi
+    done
     step='saving the record of earlier profiles'
+    # Unchanged files can still replace a loaded policy that differed from them.
+    if [[ $load == yes && -n $(differs "$store.new/loaded" "${labels[@]}") ]]; then changed=yes; fi
     # A run that changed nothing keeps the record of the last run that did.
     if [[ $changed == yes ]]; then
         rm -rf -- "$store"
@@ -289,6 +471,7 @@ apply() {
     else
         rm -rf -- "$store.new"
     fi
+    record_end 0 "$readback"
     trap - EXIT INT TERM HUP
     local -a all=("${add[@]}")
     echo "Unchanged profile files: ${unchanged[*]:-none}"
@@ -299,6 +482,9 @@ apply() {
 
 case ${1:-} in
     apply) shift; apply "$@" ;;
+    keep | putback | differs)
+        (( $# >= 2 )) || usage
+        "$@" ;;
     restore)
         shift
         if [[ ${1:-} == --load ]]; then load=yes; shift; fi

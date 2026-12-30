@@ -3,6 +3,7 @@
 """Exercise the staged installer without root or changes to the host."""
 import configparser
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -21,18 +22,31 @@ SYSTEM = {"Xorg", "NetworkManager", "bluetoothd", "weston", "pipewire"}
 PARSER = r"""#!/bin/bash
 set -eu
 echo "$*" >> "$STUB/calls"
+binary=no
+if [[ $1 == -B ]]; then binary=yes; shift; fi
 file=${@: -1}
 base=${file##*/}
+# A saved binary policy is named after its profile and not after the profile file.
+[[ $binary == no ]] || base=tungral.${base%.policy}
 if [[ $1 == -r ]]; then
     if grep -qsx "$base" "$STUB/fail-once"; then rm "$STUB/fail-once"; touch "$STUB/failed"; exit 1; fi
     if [[ -e $STUB/failed ]] && grep -qsx "$base" "$STUB/fail-after"; then exit 1; fi
 fi
 name=$(sed -n 's/^profile \([^ ]*\).*/\1/p' "$file" | head -n 1)
 [[ -n $name ]]
+slot=$DESTDIR/sys/kernel/security/apparmor/policy/profiles/$name.0
 if [[ $1 == -R ]]; then
     rm "$STUB/loaded/$name"
+    rm -rf "$slot"
 else
     cp "$file" "$STUB/loaded/$name"
+    mkdir -p "$slot"
+    echo "$name" > "$slot/name"
+    echo enforce > "$slot/mode"
+    sum=$(sha256sum < "$file")
+    echo "${sum%% *}" > "$slot/sha256"
+    echo "${sum%% *}" > "$slot/raw_sha256"
+    [[ -e $STUB/no-export ]] || cp "$file" "$slot/raw_data"
 fi
 list=$DESTDIR/sys/kernel/security/apparmor/profiles
 : > "$list"
@@ -70,6 +84,62 @@ class Stage:
 
     def active(self):
         return {p.name.split(".", 1)[1] for p in self.policy.glob("tungral.*")}
+
+
+class Records(unittest.TestCase):
+    """The shell helper that writes the administrative records, against a private directory."""
+
+    def script(self, state, body):
+        head = f'set -euo pipefail\n. "{ROOT}/scripts/record.sh"\naudit_dir="{state}"\n'
+        return subprocess.run(["bash", "-c", head + body], capture_output=True, text=True, timeout=60)
+
+    @staticmethod
+    def rows(state):
+        return [json.loads(line) for line in (state / "audit.jsonl").read_text().splitlines() if line]
+
+    def test_begin_and_outcome(self):
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work) / "state"
+            result = self.script(state, "record_begin install /usr/local b\nrecord_end 0 confirmed\n")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            first, last = self.rows(state)
+            self.assertEqual((first["phase"], last["phase"], last["result"]), ("begin", "outcome", "complete"))
+            for field in ("id", "boot_id", "uid", "login_uid", "operation", "keys", "unix_time"):
+                self.assertEqual(field in first and field in last, True, field)
+            self.assertEqual(first["id"], last["id"])
+            self.assertEqual((state / "audit.jsonl").stat().st_mode & 0o777, 0o600)
+
+    def test_refusals_and_a_removed_log(self):
+        with tempfile.TemporaryDirectory() as work:
+            state = Path(work) / "state"
+            for value in ('a b', 'a"', "a\\n", ""):
+                result = self.script(state, f"record_begin test '{value}'\n")
+                self.assertNotEqual(result.returncode, 0, value)
+            self.assertFalse(state.exists())
+            blocked = Path(work) / "file"
+            blocked.write_text("")
+            self.assertNotEqual(self.script(blocked, "record_begin test a\n").returncode, 0)
+            state.mkdir(mode=0o700)
+            (state / "audit.jsonl").symlink_to(blocked)
+            self.assertNotEqual(self.script(state, "record_begin test a\n").returncode, 0)
+            self.assertEqual(blocked.read_text(), "")
+            (state / "audit.jsonl").unlink()
+            result = self.script(state, f'record_begin test a\nrm -r "{state}"\nrecord_end 0 confirmed\n')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(state.exists())
+
+    def test_signals_and_the_lock(self):
+        body = ("trap 'record_end $? mismatch' EXIT\ntrap 'exit 1' TERM\nrecord_begin test a\n"
+                'if flock -n "$audit_dir/audit.jsonl" true; then echo unlocked; fi\n'
+                'record_yield flock -n "$audit_dir/audit.jsonl" true\n'
+                'if flock -n "$audit_dir/audit.jsonl" true; then echo unlocked; fi\n'
+                "kill -SIGNAL $$\nsleep 5\n")
+        for signal, outcomes in (("TERM", ["failed"]), ("KILL", [])):
+            with self.subTest(signal), tempfile.TemporaryDirectory() as work:
+                state = Path(work) / "state"
+                result = self.script(state, body.replace("SIGNAL", signal))
+                self.assertNotIn("unlocked", result.stdout)
+                self.assertEqual([r["result"] for r in self.rows(state)], ["begin", *outcomes], result.stderr)
 
 
 class Packaging(unittest.TestCase):
@@ -253,6 +323,27 @@ class Packaging(unittest.TestCase):
             self.uninstall(stage.dest)
             self.assertEqual(self.listing(stage.dest), before)
 
+    def test_uninstall_removes_the_scrub_record_unit(self):
+        with tempfile.TemporaryDirectory() as work:
+            stage = self.full_stage(work)
+            stage.install()
+            unit = stage.dest / "usr/local/lib/systemd/system/tungral-scrub-record.service"
+            link = stage.dest / "etc/systemd/system/multi-user.target.wants/tungral-scrub-record.service"
+            record = stage.dest / "var/lib/tungral/scrub.record"
+            self.assertTrue(unit.is_file() and link.is_symlink())
+            # The administrative log is in the same directory. A second run must not open it.
+            stage.install()
+            self.assertEqual(record.parent.stat().st_mode & 0o777, 0o700)
+            manifest = stage.dest / "usr/local/share/tungral/install.manifest"
+            self.assertIn(f" /{link.relative_to(stage.dest)}\n", manifest.read_text())
+            record.write_text("boot=x\nstate=completed\n")
+            self.uninstall(stage.dest)
+            self.assertFalse(unit.exists() or link.is_symlink())
+            self.assertTrue(record.is_file())
+            stage.install()
+            self.uninstall(stage.dest, "--purge")
+            self.assertFalse(record.exists() or unit.exists() or link.is_symlink())
+
     def test_uninstall_keeps_changed_files_and_data(self):
         with tempfile.TemporaryDirectory() as work:
             stage = self.full_stage(work)
@@ -411,6 +502,40 @@ class Packaging(unittest.TestCase):
             self.assertEqual(self.snapshot(stage), tree)
             self.assertEqual(self.loaded(stage), labels)
             self.assertNotEqual(self.profile_set(stage, "restore", "--load", check=False).returncode, 0)
+
+    def test_a_loaded_policy_that_differs_from_its_file_comes_back(self):
+        with tempfile.TemporaryDirectory() as work:
+            stage = self.kernel_stage(work, "--no-system-profiles")
+            edited = Path(work) / "tungral.tungrald"
+            edited.write_text((stage.policy / "tungral.tungrald").read_text() + "# loaded only\n")
+            self.tool(stage, "apparmor_parser", "-r", edited)
+            before = self.loaded(stage)
+            # A late failure.
+            (stage.stub / "fail-once").write_text("tungral.weston\n")
+            self.assertNotEqual(self.apply(stage, self.ORDER).returncode, 0)
+            self.assertEqual(self.loaded(stage), before)
+            # A run whose files are all unchanged still replaces the edit, so it keeps a way back.
+            own = self.ORDER[:3]
+            for name in own:
+                shutil.copy(stage.policy / f"tungral.{name}", stage.source / name)
+            self.apply(stage, own, check=True)
+            self.assertNotEqual(self.loaded(stage), before)
+            self.profile_set(stage, "restore", "--load")
+            self.assertEqual(self.loaded(stage), before)
+
+    def test_a_policy_that_is_not_exported_is_loaded_from_its_file_and_named(self):
+        with tempfile.TemporaryDirectory() as work:
+            stage = self.kernel_stage(work, "--no-system-profiles")
+            shutil.rmtree(stage.dest / "sys/kernel/security/apparmor/policy")
+            (stage.stub / "no-export").touch()
+            for name in self.ORDER[:3]:
+                self.tool(stage, "apparmor_parser", "-r", stage.policy / f"tungral.{name}")
+            labels = self.loaded(stage)
+            (stage.stub / "fail-once").write_text("tungral.weston\n")
+            result = self.apply(stage, self.ORDER)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("does not export the loaded policy of tungrald", result.stderr)
+            self.assertEqual(self.loaded(stage), labels)
 
     def test_way_back_keeps_later_changes(self):
         with tempfile.TemporaryDirectory() as work:

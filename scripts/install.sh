@@ -3,6 +3,7 @@
 set -euo pipefail
 shopt -s nullglob
 cd "$(dirname "$0")/.."
+. scripts/record.sh
 system_profiles=all
 case ${1:-} in
     --system-profiles) system_profiles=all; shift ;;
@@ -155,7 +156,30 @@ for name in "${profiles[@]}"; do
         *) echo "Unexpected conflict check result: $line" >&2; exit 1 ;;
     esac
 done
+# What a finished run leaves, read back for the outcome record.
+installed() {
+    local item
+    for item in tungral tungrald tungral-sandbox tungral-wids; do
+        cmp -s "$bin/$item" "/usr/local/bin/$item" || return 1
+    done
+    for item in "${written[@]}"; do
+        [[ -e $item || -L $item ]] || return 1
+    done
+}
+finish() {
+    local status=$? readback=confirmed
+    installed || readback=mismatch
+    record_end "$status" "$readback"
+}
+if [[ -z $dest ]]; then
+    record_begin install /usr/local /etc/apparmor.d /etc/systemd/system ||
+        { echo 'Not started, because it cannot be recorded. Nothing was changed.' >&2; exit 1; }
+    trap finish EXIT
+    trap 'exit 1' INT TERM HUP
+fi
 install -d "$dest/etc/tungral" "$dest/usr/local/bin" "$dest/usr/local/libexec/tungral"
+# The shutdown scrub can write its record only into a directory that exists.
+install -d -m 700 "$dest/var/lib/tungral"
 # The tungral commands write here later. Listing missing ones now lets uninstall.sh remove them.
 install -d "$dest/etc/sysctl.d" "$dest/etc/modprobe.d" "$dest/etc/security/limits.d" \
     "$dest/etc/systemd/system/user@.service.d"
@@ -164,6 +188,7 @@ for item in systemd-resolved avahi-daemon nscd cups; do
 done
 install -m 755 "$bin"/{tungral,tungrald,tungral-sandbox,tungral-wids} "$dest/usr/local/bin/"
 install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh,user-runtime.sh,uninstall.sh,profile-set.sh} "$dest/usr/local/libexec/tungral/"
+install -m 644 scripts/record.sh "$dest/usr/local/libexec/tungral/"
 # /etc is available when generators run even if /usr/local is a separate file system.
 install -Dm755 scripts/tungral-amnesia-generator.sh "$dest/etc/systemd/system-generators/tungral-amnesia"
 rm -f "$dest/usr/local/lib/systemd/system-generators/tungral-amnesia"
@@ -223,6 +248,7 @@ change_profiles() {
     store=$dest/usr/local/share/tungral/profiles-previous
     missing "$dest/etc/apparmor.d"
     missing "$store/saved"
+    missing "$store/loaded"
     if [[ -n $disable_xorg ]]; then
         options+=(--disable-xorg)
         missing "$dest/etc/apparmor.d/disable"
@@ -231,15 +257,20 @@ change_profiles() {
     fi
     echo "Selected profiles: ${selected[*]:-none}"
     for name in "${skipped[@]}"; do echo "Skipped: $name"; done
-    DESTDIR=$dest scripts/profile-set.sh apply "${options[@]}" configs/apparmor/tungral-profiles \
+    DESTDIR=$dest record_yield scripts/profile-set.sh apply "${options[@]}" configs/apparmor/tungral-profiles \
         "${selected[@]/#/+}" "${remove[@]/#/-}"
     for name in "${selected[@]}"; do written+=("$dest/etc/apparmor.d/tungral.$name"); done
     if [[ -n $disable_xorg ]]; then written+=("$xorg_link" "$xorg_record"); fi
-    for name in "$store/changes" "$store"/saved/*; do
+    for name in "$store/changes" "$store"/saved/* "$store"/loaded/*; do
         if [[ -f $name ]]; then written+=("$name"); fi
     done
     write_manifest
 }
+# The unit that keeps each scrub record for the following boot. The link is listed in the
+# manifest, so that an uninstall removes it also where no service manager runs.
+install -d "$dest/etc/systemd/system/multi-user.target.wants"
+ln -sfn /usr/local/lib/systemd/system/tungral-scrub-record.service "$dest/etc/systemd/system/multi-user.target.wants/"
+written+=("$dest/etc/systemd/system/multi-user.target.wants/tungral-scrub-record.service")
 if [[ -n $dest ]]; then
     if [[ -f $dest/usr/local/lib/systemd/system/tungral-lsm.service ]]; then
         install -d "$dest/etc/systemd/system/sysinit.target.wants"
@@ -272,6 +303,11 @@ if [[ -x $bpf/tungral-monitor && -d /run/systemd/system ]]; then
     fi
 else
     echo 'LSM loader unavailable or systemd offline. Check tungral doctor before use.' >&2
+fi
+# A timer that an earlier version enabled lacks the unit that asks for a quote after a resume.
+if [[ -d /run/systemd/system ]] && systemctl is-enabled --quiet tungral-attest.timer 2>/dev/null; then
+    systemctl reenable tungral-attest.timer ||
+        echo 'Run sudo systemctl reenable tungral-attest.timer to get a TPM quote after each resume.' >&2
 fi
 if command -v apparmor_parser >/dev/null; then
     change_profiles --load
