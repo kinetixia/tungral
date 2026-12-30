@@ -76,6 +76,13 @@ base = {**window.report, "sample_boot_seconds": float(Path("/proc/uptime").read_
         "lsm": {"denied_bpf_load": 4, "denied_ptrace_attach": 0}}
 rows = shown(base)
 assert rows["BPF LSM"] == "enforce, sample 2 s old", rows
+# A state that is not enforced reads as such, with its reasons.
+degraded = shown({**base, "lsm": None, "lsm_mode": None, "lsm_sample_age_seconds": None,
+                  "lsm_state": "degraded", "lsm_issues": ["HIGH: bpf is not in the active LSM list"]})
+assert degraded["BPF LSM"] == "Degraded: not enforced\nHIGH: bpf is not in the active LSM list", degraded
+assert window.rows["BPF LSM"].has_css_class("warning")
+watched = shown({**base, "lsm_mode": "monitor", "lsm_state": "monitor"})
+assert watched["BPF LSM"] == "Monitor mode: nothing is denied\nmonitor, sample 2 s old", watched
 assert rows["LSM denials"] == "BPF load 4  ·  ptrace attach 0", rows
 assert not window.incomplete_row.get_visible()
 rows = shown({**base, "lsm": None, "lsm_sample_age_seconds": 90,

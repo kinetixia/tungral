@@ -107,6 +107,7 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-net/src/cached.rs`](../crates/tungral-net/src/cached.rs) | Kept answers of system services |
 | [`crates/tungral-net/src/cellular.rs`](../crates/tungral-net/src/cellular.rs) | Modem observation checks |
 | [`crates/tungral-net/src/lib.rs`](../crates/tungral-net/src/lib.rs) | Local status and radio operations |
+| [`crates/tungral-net/src/lsm.rs`](../crates/tungral-net/src/lsm.rs) | Judged state of the BPF LSM |
 | [`crates/tungral-net/src/monitor.rs`](../crates/tungral-net/src/monitor.rs) | Wireless monitor evidence and state |
 | [`crates/tungral-net/src/radios.rs`](../crates/tungral-net/src/radios.rs) | Radio switches and service state |
 | [`crates/tungral-net/src/offline.rs`](../crates/tungral-net/src/offline.rs) | Offline accounts: firewall set, bus policy and socket access |

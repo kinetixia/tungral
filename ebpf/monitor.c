@@ -523,6 +523,10 @@ int main(int argc, char **argv)
         fputs("Cannot remove an older pinned set\n", stderr);
     if (handover)
         return EXIT_SUCCESS;
+    // The unit's note of an earlier failure. The working directory is the runtime directory here,
+    // not in a handover.
+    if (unlink("failed") && errno != ENOENT)
+        fprintf(stderr, "Cannot remove the note of an earlier failure: %s\n", strerror(errno));
     int healthy = 1;
     report(fd, mode, &healthy);
     if (notify("READY=1")) {

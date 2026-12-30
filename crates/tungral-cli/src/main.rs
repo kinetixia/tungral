@@ -465,8 +465,12 @@ fn main() -> Result<()> {
         Action::Status { json } => {
             let (report, errors) = kernel::probe::report(|| {
                 let mut r = net::status()?;
-                r["lsm_service"] = diagnostics::lsm_service();
-                r["lsm_pins"] = serde_json::json!(diagnostics::lsm_pins());
+                let lsm = diagnostics::lsm_evidence(&r);
+                r["lsm_service"] = lsm["service"].clone();
+                r["lsm_pins"] = lsm["pins"].clone();
+                r["lsm_state"] = lsm["state"].clone();
+                r["lsm_issues"] = serde_json::json!(diagnostics::lsm_issues(&lsm));
+                r["lsm_scope"] = serde_json::json!(net::lsm::SCOPE);
                 anyhow::Ok(r)
             });
             let mut r = report?;
@@ -475,6 +479,18 @@ fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             } else {
                 println!("TUNGRAL   {}   {}/100", r["profile"]["name"], r["score"]);
+                let state = r["lsm_state"].as_str().unwrap_or("unknown");
+                let hint = match state {
+                    "enforced" => " (nonzero UIDs only, root is not restricted)",
+                    "unknown" if !rustix::process::geteuid().is_root() => {
+                        " (root is needed to read the pinned links)"
+                    }
+                    _ => "",
+                };
+                println!("{:<20} {state}{hint}", "lsm_state");
+                for issue in r["lsm_issues"].as_array().into_iter().flatten() {
+                    println!("  {}", issue.as_str().unwrap_or_default());
+                }
                 for e in r["errors"].as_array().into_iter().flatten() {
                     let text = |key: &str| e[key].as_str().unwrap_or("unknown");
                     println!("incomplete           {}: {}", text("check"), text("reason"));

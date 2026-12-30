@@ -105,12 +105,13 @@ For every item record the date, the build revision, the expected and the observe
 
   ```sh
   grep -o '"mode":"[a-z]*"' /run/tungral-lsm/status.json
+  sudo tungral status | grep '^lsm_state'
   cc -Wall -Wextra -Werror tests/integration/lsm.c -o /tmp/lsm-probe; /tmp/lsm-probe enforce
   tungral sandbox check --profile developer
   cat /proc/self/attr/current; sudo journalctl -k -b | grep -c 'apparmor="DENIED"'
   ```
 
-  Expected: `enforce`, both unprivileged operations denied with the counters rising in the next status sample, and `check` with platform `kvm` and result `ok`. With `runsc` moved aside it reports `not_tested` and `sandbox run --vm gvisor` refuses without a native fallback. Record the reports and the runsc version.
+  Expected: `enforce`, `lsm_state` `enforced`, both unprivileged operations denied with the counters rising in the next status sample, and `check` with platform `kvm` and result `ok`. With `runsc` moved aside it reports `not_tested` and `sandbox run --vm gvisor` refuses without a native fallback. Record the reports and the runsc version.
 
 ## 6. Disposable disk only
 

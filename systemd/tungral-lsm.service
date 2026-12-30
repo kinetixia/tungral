@@ -22,6 +22,9 @@ WorkingDirectory=/run/tungral-lsm
 Environment=TUNGRAL_LSM_MODE=enforce
 ExecStart=/usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o
 # The links are pinned in /sys/fs/bpf and stay attached without the loader, also after a stop.
+# A failure that leaves no enforcing set is named once per boot on every console, also with "quiet".
+# It runs after each failed attempt, also when the loader cannot be executed. The boot goes on.
+ExecStopPost=+/bin/sh -c 'test "$$SERVICE_RESULT" != success && test "$$(/usr/local/libexec/tungral/tungral-monitor --verify)" != enforce && test ! -e /run/tungral-lsm/failed && { : > /run/tungral-lsm/failed; echo "<2>tungral: the BPF LSM is not enforced on this boot. Run: tungral doctor" > /dev/kmsg; }; true'
 # Exit status 78 is a configuration error that a restart cannot clear. Other failures are retried
 # without a limit, after 1 second and then at growing intervals of up to one minute.
 Restart=always

@@ -5,6 +5,7 @@ pub mod bluetooth;
 mod cached;
 pub mod cellular;
 pub mod firewall;
+pub mod lsm;
 pub mod monitor;
 mod offline;
 mod radios;
@@ -92,6 +93,27 @@ pub fn refresh_lsm(report: &mut Value) {
     report["lsm"] = json!(recent(path, 15));
     report["lsm_sample_age_seconds"] = json!(age);
     report["lsm_mode"] = json!(mode);
+    // Without the unit and the pins: a current report cannot prove enforcement, so it stays unknown.
+    let listed = lsm::bpf_listed(read("/sys/kernel/security/lsm").as_deref());
+    let monitor = report["lsm"]["mode"] == "monitor";
+    let failed = report["lsm"].is_null() && Path::new(lsm::FAILED).exists();
+    let state = lsm::state(
+        listed,
+        monitor.then_some("monitor"),
+        failed,
+        lsm::installed(),
+    );
+    let mut issues = Vec::new();
+    if state == "degraded" {
+        if listed == Some(false) {
+            issues.push("HIGH: bpf is not in the active LSM list, so no BPF LSM hook runs");
+        }
+        if failed {
+            issues.push("HIGH: the LSM loader failed on this boot, run tungral doctor");
+        }
+    }
+    report["lsm_state"] = json!(state);
+    report["lsm_issues"] = json!(issues);
 }
 
 /// `stale` is a result of an earlier device instance, boot or suspend cycle, or an expired one.

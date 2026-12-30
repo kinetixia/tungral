@@ -83,7 +83,11 @@ def lsm_mode(report):
     else:
         text = f"{mode}, sample {age} s old" + (", stale" if age > STALE else "")
     pins = report.get("lsm_pins")
-    return f"{text}\npinned: {pins.splitlines()[0]}" if pins else text
+    text = f"{text}\npinned: {pins.splitlines()[0]}" if pins else text
+    state = report.get("lsm_state")
+    if state == "degraded":
+        return "\n".join(["Degraded: not enforced", *(report.get("lsm_issues") or [])])
+    return f"Monitor mode: nothing is denied\n{text}" if state == "monitor" else text
 
 
 def lsm_denials(report):
@@ -381,6 +385,10 @@ class Panel(Gtk.ApplicationWindow):
             button.set_tooltip_text(radio_text(radio) + suffix)
         for row, read in ROWS.items():
             self.rows[row].set_text(known(r, read) + suffix)
+        if r.get("lsm_state") in ("degraded", "monitor"):
+            self.rows["BPF LSM"].add_css_class("warning")
+        else:
+            self.rows["BPF LSM"].remove_css_class("warning")
         homes = r.get("temporary_homes")
         self.home_row.set_visible(homes != [])
         if homes:

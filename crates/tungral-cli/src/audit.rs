@@ -2,7 +2,7 @@
 mod files;
 mod ssh;
 
-use crate::diagnostics::{command, lsm_enforcing, lsm_evidence};
+use crate::diagnostics::{command, lsm_evidence};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -103,19 +103,10 @@ fn apparmor_verdict(profiles: &Value) -> Verdict {
 }
 
 fn lsm_verdict(evidence: &Value) -> Verdict {
-    let listed = evidence["active_lsms"]
-        .as_str()
-        .map(|list| list.split(',').any(|name| name.trim() == "bpf"));
-    let open = matches!(
-        evidence["pins"].as_str(),
-        Some("absent" | "partial" | "foreign" | "monitor")
-    );
-    if lsm_enforcing(evidence) {
-        Verdict::Pass
-    } else if open || listed == Some(false) {
-        Verdict::Fail
-    } else {
-        Verdict::Unknown
+    match evidence["state"].as_str() {
+        Some("enforced") => Verdict::Pass,
+        Some("monitor" | "degraded" | "not_installed") => Verdict::Fail,
+        _ => Verdict::Unknown,
     }
 }
 
@@ -419,12 +410,12 @@ mod tests {
         assert_eq!(profile("unknown", "enforce", json!(true)), Unknown);
         assert_eq!(profile("no_process", "unloaded", json!(true)), Fail);
         assert_eq!(profile("unconfined", "unavailable", json!(true)), Fail);
-        let lsm = |pins: Value, list: Value| lsm_verdict(&json!({"pins":pins,"active_lsms":list}));
-        assert_eq!(lsm(json!("enforce"), json!("lockdown,bpf")), Pass);
-        assert_eq!(lsm(json!(null), json!("lockdown,bpf")), Unknown);
-        assert_eq!(lsm(json!("enforce"), json!(null)), Unknown);
-        assert_eq!(lsm(json!("absent"), json!(null)), Fail);
-        assert_eq!(lsm(json!(null), json!("apparmor")), Fail);
+        let lsm = |state: &str| lsm_verdict(&json!({ "state": state }));
+        assert_eq!(lsm("enforced"), Pass);
+        for state in ["monitor", "degraded", "not_installed"] {
+            assert_eq!(lsm(state), Fail, "{state}");
+        }
+        assert_eq!(lsm("unknown"), Unknown);
         let info = "1 2 0:3 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw";
         assert_eq!(mount_verdict(&mount(None, "/tmp")), Unknown);
         assert_eq!(mount_verdict(&mount(Some(info), "/tmp")), Pass);

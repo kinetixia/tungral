@@ -9,6 +9,7 @@ window { background: linear-gradient(140deg, #16322f, #10171e 50%, #171a28); }
 .card { padding: 18px; border: 1px solid alpha(white, 0.1); border-radius: 18px; background: alpha(#c4dbed, 0.055); }
 .score { font-size: 44px; font-weight: 700; }
 .subtle, .notice { color: #b6c7d2; }
+.page .value.warning { color: #ffb4b8; font-weight: 700; }
 progressbar trough, progressbar progress { min-height: 7px; border-radius: 6px; border: 0; }
 progressbar trough { background: #394451; }
 progressbar progress { min-width: 4px; background: #67e9cb; }

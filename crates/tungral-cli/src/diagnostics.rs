@@ -10,6 +10,7 @@ use std::{
 };
 use tungral_kernel::deployment::{managed::PUBLISHED_SESSION, sessions};
 use tungral_kernel::{apparmor, host, probe, read};
+use tungral_net::lsm;
 
 /// Exit status of `doctor` and `status` when `errors` names a check that could not be made.
 pub const INCOMPLETE: i32 = 3;
@@ -77,7 +78,7 @@ pub fn lsm_service() -> Value {
 pub fn lsm_pins() -> Option<String> {
     let pins = command("/usr/local/libexec/tungral/tungral-monitor", &["--verify"]);
     // Without root the pins are unknown by design, which the warnings say.
-    if pins.is_none() && lsm_installed() && rustix::process::geteuid().is_root() {
+    if pins.is_none() && lsm::installed() && rustix::process::geteuid().is_root() {
         probe::failed("lsm_pins", "the pinned BPF LSM links cannot be verified");
     }
     pins
@@ -86,25 +87,58 @@ pub fn lsm_pins() -> Option<String> {
 /// What the kernel holds decides, the loader's report and unit only say whether it is current.
 pub fn lsm_evidence(state: &Value) -> Value {
     let service = lsm_service();
-    json!({"report":state["lsm"],"active_lsms":read("/sys/kernel/security/lsm"),
+    let mut evidence = json!({"report":state["lsm"],"active_lsms":read("/sys/kernel/security/lsm"),
         "unit_state":service["active_state"],"service":service,
         "sample_age_seconds":state["lsm_sample_age_seconds"],"mode":state["lsm_mode"],
-        "pins":lsm_pins()})
+        "pins":lsm_pins(),"installed":lsm::installed()});
+    evidence["state"] = json!(lsm_state(&evidence));
+    evidence
 }
 
-// Pinned links enforce without the loader. A loader that is gone is still named.
-fn service_warning(service: &Value) -> Option<&'static str> {
+fn loader_failing(service: &Value) -> bool {
     let restarted = service["restarts"].as_u64().is_some_and(|n| n > 0);
     let waiting = service["sub_state"]
         .as_str()
         .is_some_and(|sub| sub.starts_with("auto-restart"));
     match service["active_state"].as_str() {
-        Some("active" | "reloading" | "deactivating") => None,
-        Some("activating") if waiting || restarted => Some(
+        Some("activating") => waiting || restarted,
+        // The unit runs a command after a failed attempt, before it waits for the next one.
+        Some("deactivating") => service["result"].as_str().is_some_and(|r| r != "success"),
+        state => state == Some("failed"),
+    }
+}
+
+/// enforced, monitor, not_installed, degraded or unknown.
+pub fn lsm_state(evidence: &Value) -> &'static str {
+    // Without the pins a current report of monitor mode still shows that nothing is denied.
+    let sampled = (evidence["report"]["mode"] == "monitor").then_some("monitor");
+    lsm::state(
+        bpf_listed(evidence),
+        evidence["pins"].as_str().or(sampled),
+        loader_failing(&evidence["service"]),
+        evidence["installed"] == true,
+    )
+}
+
+/// The reasons of a degraded state, empty for every other one.
+pub fn lsm_issues(evidence: &Value) -> Vec<&'static str> {
+    if evidence["state"] == "degraded" {
+        lsm_warnings(evidence, true)
+    } else {
+        Vec::new()
+    }
+}
+
+// Pinned links enforce without the loader. A loader that is gone is still named.
+fn service_warning(service: &Value) -> Option<&'static str> {
+    match service["active_state"].as_str() {
+        Some("active" | "reloading") => None,
+        Some("activating" | "deactivating") if loader_failing(service) => Some(
             "HIGH: the LSM loader keeps failing and is started again, \
              see lsm_service and journalctl -u tungral-lsm.service",
         ),
         Some("activating") => Some("The LSM loader is still starting"),
+        Some("deactivating") => None,
         Some("failed") => Some(
             "HIGH: tungral-lsm.service failed and is not started again, \
              see journalctl -u tungral-lsm.service",
@@ -115,13 +149,7 @@ fn service_warning(service: &Value) -> Option<&'static str> {
 }
 
 fn bpf_listed(evidence: &Value) -> Option<bool> {
-    evidence["active_lsms"]
-        .as_str()
-        .map(|list| list.split(',').any(|name| name.trim() == "bpf"))
-}
-
-pub fn lsm_enforcing(evidence: &Value) -> bool {
-    evidence["pins"] == "enforce" && bpf_listed(evidence) == Some(true)
+    lsm::bpf_listed(evidence["active_lsms"].as_str())
 }
 
 fn lsm_warnings(evidence: &Value, installed: bool) -> Vec<&'static str> {
@@ -156,12 +184,6 @@ fn lsm_warnings(evidence: &Value, installed: bool) -> Vec<&'static str> {
     }
     warnings.extend(service_warning(&evidence["service"]));
     warnings
-}
-
-fn lsm_installed() -> bool {
-    ["/etc", "/usr/local/lib", "/usr/lib"].iter().any(|dir| {
-        fs::symlink_metadata(format!("{dir}/systemd/system/tungral-lsm.service")).is_ok()
-    })
 }
 
 fn apparmor_warning(status: &Value) -> Option<&'static str> {
@@ -422,7 +444,7 @@ fn collect(opts: &Doctor) -> Result<Value> {
     };
     warnings.extend(residue.iter().map(String::as_str));
     let lsm = lsm_evidence(&state);
-    warnings.extend(lsm_warnings(&lsm, lsm_installed()));
+    warnings.extend(lsm_warnings(&lsm, lsm["installed"] == true));
     let apparmor = apparmor::status(false).unwrap_or_else(|e| {
         probe::failed("apparmor", &format!("{e:#}"));
         Value::Null
@@ -454,12 +476,15 @@ fn collect(opts: &Doctor) -> Result<Value> {
     ));
     let runtimes = runtimes();
     let launchers = crate::launchers::report(&runtimes["launch"]);
-    let report = json!({"kernel":kernel,"exposure":exposure,"boot":boot,"warnings":warnings,"tpm":hardware(),"attestation":state["attestation_status"],
+    let mut report = json!({"kernel":kernel,"exposure":exposure,"boot":boot,"warnings":warnings,"tpm":hardware(),"attestation":state["attestation_status"],
         "logind":sessions(),"apparmor":apparmor,"lsm":lsm["report"],"lsm_unit":lsm["unit_state"],"lsm_pins":lsm["pins"],
         "lsm_service":lsm["service"],"lsm_sample_age_seconds":lsm["sample_age_seconds"],"lsm_mode":lsm["mode"],
         "active_lsms":lsm["active_lsms"],"runtimes":runtimes,"launchers":launchers,"storage":storage,
         "session_policy":policy,"core_dumps":core,"profile":state["profile"],
         "errors":state["errors"],"sample_boot_seconds":state["sample_boot_seconds"]});
+    report["lsm_state"] = lsm["state"].clone();
+    report["lsm_issues"] = json!(lsm_issues(&lsm));
+    report["lsm_scope"] = json!(lsm::SCOPE);
     Ok(report)
 }
 
@@ -555,7 +580,7 @@ mod tests {
         };
         let list = Some("lockdown,capability,apparmor,bpf");
         let good = evidence(Some("enforce"), Some("enforce"), list, "active");
-        assert!(super::lsm_enforcing(&good));
+        assert_eq!(super::lsm_state(&good), "enforced");
         assert!(super::lsm_warnings(&good, true).is_empty());
         // A report alone never counts, whatever it says.
         for pins in [
@@ -566,13 +591,13 @@ mod tests {
             Some("monitor"),
         ] {
             let bad = evidence(pins, Some("enforce"), list, "active");
-            assert!(!super::lsm_enforcing(&bad), "{bad}");
+            assert_ne!(super::lsm_state(&bad), "enforced", "{bad}");
             let warnings = super::lsm_warnings(&bad, true);
             assert!(warnings.iter().any(|w| w.starts_with("HIGH:")), "{bad}");
         }
         for list in [None, Some("apparmor,bpfilter")] {
             let bad = evidence(Some("enforce"), Some("enforce"), list, "active");
-            assert!(!super::lsm_enforcing(&bad), "{bad}");
+            assert_ne!(super::lsm_state(&bad), "enforced", "{bad}");
             assert!(!super::lsm_warnings(&bad, true).is_empty(), "{bad}");
         }
         // Pinned links enforce without the loader, and the stale report is named.
@@ -580,7 +605,7 @@ mod tests {
             evidence(Some("enforce"), None, list, "failed"),
             evidence(Some("enforce"), Some("enforce"), list, "inactive"),
         ] {
-            assert!(super::lsm_enforcing(&stale), "{stale}");
+            assert_eq!(super::lsm_state(&stale), "enforced", "{stale}");
             assert!(super::lsm_warnings(&stale, true)[0].contains("report is not current"));
         }
         let monitor = evidence(Some("monitor"), Some("monitor"), list, "active");
@@ -591,6 +616,56 @@ mod tests {
             super::lsm_warnings(&evidence(None, None, list, ""), false).len(),
             0
         );
+    }
+
+    #[test]
+    fn lsm_state_and_reasons_follow_the_evidence() {
+        let judged = |pins: Option<&str>, mode: &str, list: &str, unit: &str, sub: &str| {
+            let mut evidence = json!({"report":{"mode":mode},"active_lsms":list,"pins":pins,
+                "unit_state":unit,"installed":true,
+                "service":{"active_state":unit,"sub_state":sub,"restarts":0}});
+            evidence["state"] = json!(super::lsm_state(&evidence));
+            let issues = super::lsm_issues(&evidence);
+            assert_eq!(
+                !issues.is_empty(),
+                evidence["state"] == "degraded",
+                "{issues:?}"
+            );
+            (evidence["state"].as_str().unwrap().to_owned(), issues)
+        };
+        let (list, run) = ("lockdown,apparmor,bpf", "running");
+        let enforce = Some("enforce");
+        assert_eq!(
+            judged(enforce, "enforce", list, "active", run).0,
+            "enforced"
+        );
+        assert_eq!(judged(None, "enforce", list, "active", run).0, "unknown");
+        assert_eq!(judged(None, "monitor", list, "active", run).0, "monitor");
+        let (state, issues) = judged(None, "", list, "failed", "failed");
+        assert_eq!(state, "degraded");
+        assert!(
+            issues
+                .iter()
+                .any(|w| w.contains("failed and is not started"))
+        );
+        let (state, issues) = judged(None, "", list, "activating", "auto-restart");
+        assert_eq!(state, "degraded");
+        assert!(issues.iter().any(|w| w.contains("keeps failing")));
+        // Between a failed attempt and the wait for the next one the state stays the same.
+        for (result, state) in [("exit-code", "degraded"), ("success", "unknown")] {
+            let mut evidence = json!({"active_lsms":list,"pins":null,"installed":true,
+                "service":{"active_state":"deactivating","sub_state":"stop-post","result":result,"restarts":3}});
+            evidence["state"] = json!(super::lsm_state(&evidence));
+            assert_eq!(evidence["state"], state, "{result}");
+            let named = super::lsm_issues(&evidence)
+                .iter()
+                .any(|w| w.contains("keeps failing"));
+            assert_eq!(named, state == "degraded", "{result}");
+        }
+        let (state, issues) = judged(Some("absent"), "", "apparmor", "failed", "failed");
+        assert_eq!(state, "degraded");
+        assert!(issues[0].contains("bpf is not in the active LSM list"));
+        assert_eq!(judged(None, "", list, "activating", "start").0, "unknown");
     }
 
     #[test]

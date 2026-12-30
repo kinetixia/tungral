@@ -489,7 +489,7 @@ if os.geteuid() != 0:
     invoke("audit", "--cis", "--strict", ok=False)
 evidence = {row["control_id"]: row["evidence"] for row in controls}
 assert evidence["TG-LSM-01"].keys() == {"report", "active_lsms", "unit_state", "pins", "service",
-                                        "sample_age_seconds", "mode"}
+                                        "sample_age_seconds", "mode", "installed", "state"}
 entries = json.loads(invoke("apparmor", "status"))
 assert len(entries) == 8
 for entry in entries:
