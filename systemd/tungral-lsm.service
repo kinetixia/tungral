@@ -1,6 +1,5 @@
 [Unit]
 Description=Load the Tungral BPF LSM policy and publish access counters
-ConditionPathExists=/sys/kernel/btf/vmlinux
 StartLimitIntervalSec=0
 # Start before anything that lets an ordinary user log in or run a job.
 DefaultDependencies=no
@@ -17,14 +16,22 @@ LockPersonality=yes
 PrivateTmp=yes
 MemoryDenyWriteExecute=yes
 RuntimeDirectory=tungral-lsm
+# The age of the last report stays readable after a stop or a failure.
+RuntimeDirectoryPreserve=yes
 WorkingDirectory=/run/tungral-lsm
 Environment=TUNGRAL_LSM_MODE=enforce
 ExecStart=/usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o
 # The links are pinned in /sys/fs/bpf and stay attached without the loader, also after a stop.
-# Exit status 78 is a configuration error that a restart cannot clear.
+# Exit status 78 is a configuration error that a restart cannot clear. Other failures are retried
+# without a limit, after 1 second and then at growing intervals of up to one minute.
 Restart=always
 RestartSec=1s
+RestartSteps=6
+RestartMaxDelaySec=60s
 RestartPreventExitStatus=78
+# The loader reports every 5 seconds. One that stops doing so is killed and started again.
+WatchdogSec=30s
+TimeoutAbortSec=10s
 OOMScoreAdjust=-900
 CapabilityBoundingSet=CAP_BPF CAP_PERFMON CAP_SYS_RESOURCE
 NoNewPrivileges=yes

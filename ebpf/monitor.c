@@ -397,8 +397,9 @@ static int publish(int map, const char *mode)
     return rename("next", "status.json");
 }
 
-// Delay the systemd start barrier until all links exist and the self-test has passed.
-static int ready(void)
+// READY delays the systemd start barrier until all links exist and the self-test has passed.
+// WATCHDOG follows a completed pass of the loop, so a loader that hangs is restarted.
+static int notify(const char *message)
 {
     const char *path = getenv("NOTIFY_SOCKET");
     if (!path)
@@ -413,11 +414,11 @@ static int ready(void)
     int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
         return -1;
-    static const char message[] = "READY=1";
-    ssize_t sent = sendto(fd, message, sizeof(message) - 1, MSG_NOSIGNAL,
+    size_t length = strlen(message);
+    ssize_t sent = sendto(fd, message, length, MSG_NOSIGNAL,
                           (struct sockaddr *)&addr, offsetof(struct sockaddr_un, sun_path) + n);
     close(fd);
-    return sent == (ssize_t)sizeof(message) - 1 ? 0 : -1;
+    return sent == (ssize_t)length ? 0 : -1;
 }
 
 // A report that cannot be written must not release the links and end enforcement.
@@ -464,7 +465,8 @@ int main(int argc, char **argv)
         return errno == ENOENT ? EX_CONFIG : EXIT_FAILURE;
     struct btf *btf = btf__load_vmlinux_btf();
     if (!btf) {
-        fputs("Unsupported BTF: cannot load the kernel types\n", stderr);
+        fputs("Cannot load the kernel types (/sys/kernel/btf/vmlinux). The kernel needs "
+              "CONFIG_DEBUG_INFO_BTF. No hook is attached.\n", stderr);
         return EX_CONFIG;
     }
     int n = arguments(btf, "bpf_lsm_bpf");
@@ -499,12 +501,16 @@ int main(int argc, char **argv)
         size_t i = 0;
         while (i < HOOKS && strncmp(name, hooks[i].pin, strlen(hooks[i].pin)))
             i++;
-        if (i == HOOKS || !(links[i] = bpf_program__attach_lsm(prog)))
+        if (i == HOOKS || !(links[i] = bpf_program__attach_lsm(prog))) {
+            fprintf(stderr, "Cannot attach the program %s\n", name);
             return EXIT_FAILURE;
+        }
     }
     for (size_t i = 0; i < HOOKS; i++)
-        if (!links[i])
+        if (!links[i]) {
+            fprintf(stderr, "The object has no program for the hook %s\n", hooks[i].hook);
             return EXIT_FAILURE;
+        }
     int fd = bpf_object__find_map_fd_by_name(obj, "counts");
     if (fd < 0 || self_test(fd))
         return EXIT_FAILURE;
@@ -519,7 +525,7 @@ int main(int argc, char **argv)
         return EXIT_SUCCESS;
     int healthy = 1;
     report(fd, mode, &healthy);
-    if (ready()) {
+    if (notify("READY=1")) {
         fputs("Cannot signal LSM readiness\n", stderr);
         return EXIT_FAILURE;
     }
@@ -538,5 +544,7 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
         }
         report(fd, mode, &healthy);
+        // Without WatchdogSec= systemd ignores this. A failed send ends in a restart.
+        notify("WATCHDOG=1");
     }
 }
