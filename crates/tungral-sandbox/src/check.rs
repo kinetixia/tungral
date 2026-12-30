@@ -18,7 +18,7 @@ use std::{
     sync::mpsc,
     time::{Duration, Instant},
 };
-use tungral_kernel::{Profile, selected, visible};
+use tungral_kernel::{Profile, probe, selected, visible};
 
 const PROGRAM: &str = "/usr/bin/true";
 /// systemd ends the unit after this, whatever happens to the caller.
@@ -159,14 +159,14 @@ pub fn cause(failure: &Failure, systrap: bool, attach: Option<bool>) -> Cause {
     }
 }
 
+fn query_user_manager() -> std::io::Result<bool> {
+    let mut command = Command::new("/usr/bin/systemctl");
+    command.args(["--user", "show", "-p", "Version"]);
+    probe::bounded(&mut command, probe::HELPER).map(|out| out.status.success())
+}
+
 pub fn user_manager() -> bool {
-    Command::new("/usr/bin/timeout")
-        .args(["4", "/usr/bin/systemctl", "--user", "show", "-p", "Version"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    query_user_manager().unwrap_or(false)
 }
 
 struct Launch {
@@ -272,7 +272,12 @@ fn check_in(dirs: &[&str], profile: Option<&str>) -> Value {
         return untested(Some(Cause::RunscMissing), "No runsc is installed".into());
     };
     if let Some(problem) = found.problem {
-        return untested(Some(Cause::RunscUnsupported), problem);
+        let cause = if found.timed_out {
+            Cause::TimedOut
+        } else {
+            Cause::RunscUnsupported
+        };
+        return untested(Some(cause), problem);
     }
     if rustix::process::getuid().is_root() {
         return untested(
@@ -284,8 +289,16 @@ fn check_in(dirs: &[&str], profile: Option<&str>) -> Value {
         Ok(profile) => profile,
         Err(e) => return untested(None, format!("{e:#}")),
     };
-    if !user_manager() {
-        return untested(Some(Cause::NoUserManager), "No user manager".into());
+    match query_user_manager() {
+        Ok(true) => {}
+        Ok(false) => return untested(Some(Cause::NoUserManager), "No user manager".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
+            return untested(
+                Some(Cause::TimedOut),
+                "The user manager did not answer".into(),
+            );
+        }
+        Err(e) => return untested(Some(Cause::NoUserManager), format!("{e:#}")),
     }
     match launch(&profile, &found.path) {
         Ok(launch) => {
@@ -363,6 +376,29 @@ mod tests {
         let report = check_in(&dirs, None);
         assert_eq!(report["result"], "not_tested");
         assert_eq!(report["cause"], "runsc_unsupported");
+    }
+
+    #[test]
+    fn a_runsc_that_hangs_is_timed_out_and_not_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        // Written by another process, so that no open write descriptor fails the exec.
+        let written = Command::new("/bin/sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\nexec sleep 30\n' >"$1" && chmod 755 "$1""#,
+                "sh",
+            ])
+            .arg(dir.path().join("runsc"))
+            .status()
+            .unwrap();
+        assert!(written.success());
+        let dirs = [dir.path().to_str().unwrap()];
+        let begin = Instant::now();
+        let (report, errors) = probe::report(|| check_in(&dirs, None));
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        assert_eq!(report["result"], "not_tested");
+        assert_eq!(report["cause"], "timed_out", "{report}");
+        assert_eq!(errors[0]["reason"], "timed_out");
     }
 
     #[test]

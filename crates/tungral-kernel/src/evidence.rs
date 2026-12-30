@@ -45,6 +45,11 @@ fn milliseconds(clock: ClockId) -> u64 {
     time.tv_sec.unsigned_abs() * 1000 + time.tv_nsec.unsigned_abs() / 1_000_000
 }
 
+/// Seconds since boot, suspended time included, as the first field of /proc/uptime counts.
+pub fn boot_seconds() -> u64 {
+    milliseconds(ClockId::Boottime) / 1000
+}
+
 /// The device behind `/dev/tpmrmN` or `/dev/tpmN` as it is now. None when a part cannot be read.
 pub fn observe(device: &str) -> Option<Observation> {
     let name = Path::new(device).file_name()?;

@@ -10,6 +10,7 @@ pub mod cgroup;
 pub mod deployment;
 pub mod evidence;
 pub mod host;
+pub mod probe;
 pub mod visible;
 
 const ACTIVE: &str = "/etc/tungral/active";
@@ -367,8 +368,17 @@ pub fn audit() -> Result<Value> {
         "none",
         cpu_vulnerabilities(Path::new(VULNERABILITIES)),
     ));
+    // A measurement does not depend on the profile. Launches refuse an invalid one.
+    let profile = selected(None).map_or_else(
+        |e| {
+            let reason = format!("{e:#}");
+            probe::failed("profile", &reason);
+            json!({"name":"invalid","error":reason})
+        },
+        |p| json!(p),
+    );
     Ok(
-        json!({"schema":1,"profile": selected(None)?, "checks":checks,"score":score(&checks),
+        json!({"schema":1,"profile": profile, "checks":checks,"score":score(&checks),
     "tpm_device": tpm_device().is_some()}),
     )
 }

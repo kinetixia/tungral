@@ -36,7 +36,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
 };
-use tungral_kernel::{Backend, Profile, selected};
+use tungral_kernel::{Backend, Profile, probe, selected};
 
 #[derive(Clone, Copy, clap::ValueEnum, Debug)]
 enum Vm {
@@ -48,7 +48,8 @@ fn runtime(name: &str) -> Option<(PathBuf, String)> {
     // Never invoke a runtime from an untrusted working directory.
     runsc::DIRS.iter().find_map(|dir| {
         let path = Path::new(dir).join(name);
-        let out = Command::new(&path).arg("--version").output().ok()?;
+        let mut command = Command::new(&path);
+        let out = probe::bounded(command.arg("--version"), probe::HELPER).ok()?;
         let version = String::from_utf8_lossy(&out.stdout)
             .lines()
             .next()?

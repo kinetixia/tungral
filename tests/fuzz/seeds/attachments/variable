@@ -1,0 +1,7 @@
+/usr/bin/tool
+abi <abi/4.0>,
+include <tunables/global>
+@{bin}=/{,usr/}bin
+profile tool @{bin}/tool flags=(enforce) {
+  /etc/hosts r,
+}

@@ -275,14 +275,20 @@ fn units(shown: &str) -> Option<Units> {
 }
 
 fn query_units() -> Option<Units> {
-    let out = Command::new("/usr/bin/timeout")
-        .args(["4s", "/usr/bin/systemctl", "show", "--no-pager"])
-        .args(["-p", "Id", "-p", "LoadState", "-p", "ActiveState"])
-        .args([SCRUB, MARKER])
-        .env("LC_ALL", "C")
-        .output()
-        .ok()?;
-    units(std::str::from_utf8(&out.stdout).ok()?).filter(|_| out.status.success())
+    let out = crate::probe::bounded(
+        Command::new("/usr/bin/systemctl")
+            .args(["show", "--no-pager"])
+            .args(["-p", "Id", "-p", "LoadState", "-p", "ActiveState"])
+            .args([SCRUB, MARKER])
+            .env("LC_ALL", "C"),
+        crate::probe::HELPER,
+    )
+    .ok()?;
+    let found = units(std::str::from_utf8(&out.stdout).ok()?).filter(|_| out.status.success());
+    if found.is_none() {
+        crate::probe::failed("systemctl show", "the scrub units cannot be queried");
+    }
+    found
 }
 
 /// One mountinfo line.

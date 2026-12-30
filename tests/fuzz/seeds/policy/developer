@@ -1,0 +1,8 @@
+# Larger gVisor limits for development tools. The sandbox still requires runsc.
+name = "developer"
+backend = "gvisor"
+memory_mib = 4096
+tasks = 256
+tcp_connect = [443]
+bluetooth_idle_s = 60
+deauth_per_10s = 10

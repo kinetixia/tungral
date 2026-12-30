@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Read-only observations for `doctor`. They carry no points.
-use super::{SYSCTL, meets, read};
+use super::{SYSCTL, meets, probe, read};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, process::Command};
 
@@ -29,13 +29,22 @@ fn parse(listing: &str) -> Saved {
 }
 
 fn configured() -> Option<Saved> {
-    let out = Command::new("/usr/bin/systemd-analyze")
-        .args(["cat-config", "sysctl.d"])
-        .env("LC_ALL", "C")
-        .output()
-        .ok()?;
-    (out.status.success() && out.stderr.is_empty())
-        .then(|| parse(&String::from_utf8_lossy(&out.stdout)))
+    let out = probe::output(
+        Command::new("/usr/bin/systemd-analyze")
+            .args(["cat-config", "sysctl.d"])
+            .env("LC_ALL", "C"),
+    );
+    let saved = out
+        .ok()
+        .filter(|out| out.status.success() && out.stderr.is_empty())
+        .map(|out| parse(&String::from_utf8_lossy(&out.stdout)));
+    if saved.is_none() {
+        probe::failed(
+            "systemd-analyze cat-config",
+            "the saved sysctls cannot be listed",
+        );
+    }
+    saved
 }
 
 /// The value of one key that applies at boot, if a saved file names it.
@@ -93,14 +102,15 @@ pub fn module_overrides() -> Option<Vec<String>> {
         else {
             continue;
         };
-        let out = Command::new("/usr/sbin/modprobe")
-            .args(["--dry-run", "--show-depends", "--", name])
-            .env("LC_ALL", "C")
-            .output()
-            .ok()?;
-        if !out.status.success() {
+        let out = probe::output(
+            Command::new("/usr/sbin/modprobe")
+                .args(["--dry-run", "--show-depends", "--", name])
+                .env("LC_ALL", "C"),
+        );
+        let Some(out) = out.ok().filter(|out| out.status.success()) else {
+            probe::failed("modprobe", "what a module rule does cannot be asked");
             return None;
-        }
+        };
         if let Err(action) = blocked(&String::from_utf8_lossy(&out.stdout)) {
             found.push(format!("{name}: {action}"));
         }

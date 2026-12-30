@@ -1,0 +1,5 @@
+/usr/lib/browser/browser
+/usr/lib/browser/browser{,-bin} {
+  capability sys_admin,
+  profile child /usr/bin/helper { }
+}
