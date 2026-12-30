@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Select a workspace inventory or build CycloneDX 1.5 from locked Cargo metadata.
+"""Build CycloneDX 1.5 from locked Cargo metadata.
 
 The inventory covers the Rust dependency graph for the target platform.
 Collect system tools and installed binaries separately.
@@ -15,12 +15,11 @@ work, output = map(Path, sys.argv[1:])
 metadata = json.loads((work / "metadata.json").read_text())
 packages = {p["id"]: p for p in metadata["packages"]}
 members = metadata["workspace_members"]
-required = {(p["name"], p["version"]) for p in packages.values()}
 lock = tomllib.loads(Path("Cargo.lock").read_text())
 checksums = {(p["name"], p["version"]): p["checksum"] for p in lock["package"] if "checksum" in p}
 
 
-def fallback():
+def inventory():
     components = []
     refs = {}
     for key, package in sorted(packages.items()):
@@ -46,20 +45,7 @@ def fallback():
             "metadata": {"component": root}, "components": components, "dependencies": graph}
 
 
-for candidate in sorted(work.rglob("*.json")):
-    if candidate.name == "metadata.json":
-        continue
-    try:
-        doc = json.loads(candidate.read_text())
-        if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX" or doc.get("specVersion") != "1.5":
-            continue
-        present = {(p["name"], p["version"]) for p in doc["components"]}
-        if required.issubset(present) and doc.get("dependencies") and doc["metadata"]["component"].get("bom-ref"):
-            break
-    except (ValueError, KeyError, TypeError, AttributeError):
-        continue
-else:
-    doc = fallback()
+doc = inventory()
 
 with output.open("x") as stream:
     json.dump(doc, stream, indent=2, sort_keys=True)
