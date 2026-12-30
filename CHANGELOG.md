@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Report volatile storage as `off`, `pending_reboot`, `active`, `degraded` or `recovery` after checking mount flags, size limits, owners, persistent submounts and the shutdown unit. `amnesia status` exits nonzero when requested storage is degraded.
-- Keep `/tmp`, `/var/tmp` and `/run/user` volatile when the account saved for a temporary home no longer matches `/etc/passwd`. Report the persistent home through a failed unit and a console message.
+- Stop a boot before anyone can log in when the requested volatile home is missing, and print the reason and the way to repair it on the console. An account that no longer matches `/etc/passwd`, an unsafe or malformed request, a failed mount and a missing boot generator count. With `tungral.recovery=1` on the kernel command line the check is skipped.
 - Apply a saved storage request at the next boot only. A daemon reload no longer mounts volatile storage over a running session or discards the shutdown order after `amnesia off`.
 - Override fstab entries and mount units for volatile paths while the storage policy is active.
 - Unmount volatile storage before the shutdown scrub starts.
@@ -93,6 +93,11 @@
 - Accept a requested shutdown in `panic --full-wipe` when the shutdown itself ends the query for its confirmation.
 - Power off by default in `panic --full-wipe`, which rebooted before. `--reboot` requests a reboot, and `--power-off` still works and names the default.
 - Refuse options that the chosen action ignored, such as `panic --wipe --power-off`, `firewall --commit --minutes 5` and `wifi --commit --reconnect`.
+- Accept `tungral amnesia off --set-aside` for a request that Tungral did not write. The file is renamed and kept.
+- Let an administrator account that sudo allows sign in to the recovery image with its own password when root has none. The session can withdraw the volatile storage request, and the audit reason names the account.
+- Report `lsm_state`, `lsm_issues` and `lsm_scope` in `tungral status` and `tungral doctor`. The daemon and the panel show a degraded or monitor state. `TG-LSM-01` follows the state and fails when the loader is not installed.
+- Name a BPF LSM that is not enforced once per boot on the console, also with `quiet`. The boot goes on.
+- Read the results of helper programs also when the caller ignores SIGCHLD.
 - Build releases from an export of HEAD in a temporary directory, without paths of the build machine in the binaries, and record the tool versions in `BUILD-INFO`. Mark dry runs, test builds and unsigned releases with a file.
 - Add `verify-release.sh`, which checks the signing key, the exact file list, the version and the revision of a release directory.
 - Build the inventory from the locked Cargo graph with every dependency edge. cargo-cyclonedx is no longer used, because its output lacks development dependencies.
