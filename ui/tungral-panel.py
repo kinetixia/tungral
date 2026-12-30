@@ -7,6 +7,7 @@ import resource
 from pathlib import Path
 import subprocess
 import sys
+import threading
 
 import gi
 
@@ -45,6 +46,75 @@ def status():
     return report
 
 
+def described(report):
+    """One sentence per claim of the report. A missing confirmation never reads as one."""
+    text = ["Lock requested.",
+            "Accepted by logind." if report["lock_accepted"] is True else "Not accepted by logind."]
+    text.append({True: "Confirmed by the desktop.", False: "Not confirmed by the desktop.",
+                 None: "No graphical session to confirm it."}[report["lock_confirmed"]])
+    search = report["grid_search"]
+    if search == "no_prompt_found":
+        text.append("No Grid prompt found.")
+    else:
+        if search == "incomplete":
+            text.append("Not every place could be searched for Grid prompts.")
+        text.append(f"Grid prompts confirmed: {len(report['confirmed'])}, "
+                    f"unconfirmed: {len(report['unconfirmed'])}.")
+    errors = [report.get(key) for key in ("lock_error", "grid_error", "gpg_agent_error")]
+    return " ".join(text + [e for e in errors if e] + (report.get("unreached") or []))
+
+
+class Emergency:
+    """The emergency request has its own path: it waits for no other work and outlives the window.
+    Presses during a run are answered by one further run."""
+
+    def __init__(self, show):
+        self.show = show
+        self.guard = threading.Lock()
+        self.thread = None
+        self.again = False
+
+    def press(self):
+        with self.guard:
+            if self.thread:
+                self.again = True
+                return
+            started = self.start()
+            # Not a daemon: the interpreter waits for it after the window has closed.
+            self.thread = threading.Thread(target=self.follow, args=(started,))
+            self.thread.start()
+
+    def start(self):
+        try:
+            # A session of its own, so that ending the panel does not end the request.
+            return subprocess.Popen([CLI, "panic", "--wipe"], stdin=subprocess.DEVNULL, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    start_new_session=True)
+        except OSError as err:
+            return err
+
+    def follow(self, process):
+        while True:
+            if isinstance(process, OSError):
+                self.show(f"Lock request failed to start: {process}")
+            else:
+                try:
+                    out, errors = process.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    self.show("Lock requested. No report yet.")
+                    out, errors = process.communicate()
+                try:
+                    self.show(described(json.loads(out)))
+                except (KeyError, TypeError, ValueError):
+                    self.show(f"Lock requested. No readable report. {errors.strip()}")
+            with self.guard:
+                if not self.again:
+                    self.thread = None
+                    return
+                self.again = False
+                process = self.start()
+
+
 def label(text, style=""):
     widget = Gtk.Label(label=text, xalign=0)
     if style:
@@ -75,6 +145,7 @@ class Panel(Gtk.ApplicationWindow):
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.refreshing = False
         self.busy = False
+        self.emergency = Emergency(lambda text: GLib.idle_add(self.tell_emergency, text))
         self.radios = {}
         self.report = None
         root = box(True, 14, "page")
@@ -132,6 +203,12 @@ class Panel(Gtk.ApplicationWindow):
         self.notice.set_wrap(True)
         self.notice.set_max_width_chars(62)
         root.append(self.notice)
+        # Its own line, which refreshes and radio results do not overwrite.
+        self.lock_notice = label("", "notice")
+        self.lock_notice.set_wrap(True)
+        self.lock_notice.set_max_width_chars(62)
+        self.lock_notice.set_visible(False)
+        root.append(self.lock_notice)
         actions = box()
         for name, action in [("Refresh", self.refresh), ("Report", self.audit), ("Lock and clear Grid", self.lock)]:
             button = Gtk.Button(label=name, hexpand=True)
@@ -219,24 +296,23 @@ class Panel(Gtk.ApplicationWindow):
             self.run(["radio", kind, target])
 
     def lock(self, *_):
-        self.run(["panic", "--wipe"])
+        self.tell_emergency("Lock requested.")
+        self.emergency.press()
+
+    def tell_emergency(self, text):
+        self.lock_notice.set_text(text[:400])
+        self.lock_notice.set_visible(True)
+        return False
 
     def run(self, args):
         def done(f):
-            if args[0] == "radio":
-                self.busy = False
+            self.busy = False
             try:
                 result = f.result()
                 details = " ".join(line.strip() for line in (result.stdout, result.stderr) if line.strip())
-                if args[0] == "panic" and result.stdout:
-                    report = json.loads(result.stdout)
-                    details = (f"Lock accepted: {report['lock_accepted']}. "
-                               f"Confirmed: {report['confirmed']}. Unconfirmed: {report['unconfirmed']}. "
-                               f"{report.get('lock_error') or ''} {report.get('grid_error') or ''} "
-                               f"{'; '.join(report.get('unreached') or [])}")
                 outcome = "Request accepted" if result.returncode == 0 else "Request failed"
                 self.notice.set_text(f"{outcome}. {details[:300]}")
-            except (OSError, KeyError, ValueError, subprocess.SubprocessError) as err:
+            except (OSError, subprocess.SubprocessError) as err:
                 self.notice.set_text(str(err))
             self.refresh()
             return False

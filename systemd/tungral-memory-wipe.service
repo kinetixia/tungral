@@ -5,6 +5,8 @@ DefaultDependencies=no
 Before=local-fs.target sysinit.target shutdown.target umount.target
 Conflicts=shutdown.target
 RequiresMountsFor=/usr/local
+# Ordering only: the outcome record stays reachable until the scrub has ended.
+After=-.mount var.mount var-lib.mount var-lib-tungral.mount
 
 [Service]
 Type=oneshot
@@ -19,4 +21,5 @@ NoNewPrivileges=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX
 ProtectSystem=strict
+ReadWritePaths=-/var/lib/tungral
 ProtectHome=yes

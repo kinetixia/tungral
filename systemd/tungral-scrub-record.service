@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: MPL-2.0
+[Unit]
+Description=Keep the shutdown scrub record of the previous boot
+# /var/lib can be a separate file system.
+RequiresMountsFor=/usr/local /var/lib/tungral
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/tungral/ram-wipe.sh --keep-previous
+RuntimeDirectory=tungral-scrub
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=30
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/tungral
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

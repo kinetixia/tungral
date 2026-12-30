@@ -21,7 +21,10 @@ use signal_hook::{
 use std::{
     fs::File,
     io::{self, IsTerminal, Read, Write},
-    os::{fd::BorrowedFd, unix::net::UnixStream},
+    os::{
+        fd::{AsFd, BorrowedFd},
+        unix::net::UnixStream,
+    },
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
@@ -30,7 +33,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tungral_amnesia::panic::{Endpoint, flush_agent};
+use tungral_amnesia::panic::{Cancellation, Endpoint, flush_agent};
 use zeroize::{Zeroize, Zeroizing};
 
 const ENTRY_CAPACITY: usize = 256;
@@ -89,13 +92,18 @@ impl Signals {
         Ok(())
     }
 
-    /// Wait until `fd` is ready or `timeout` passes. Fails once a signal has arrived.
+    /// Wait until `fd` is ready or `timeout` passes. Fails once a signal or a request to stop
+    /// at `endpoint` has arrived.
     fn wait(
         &self,
+        endpoint: &Endpoint,
         fd: Option<(BorrowedFd<'_>, PollFlags)>,
         timeout: Option<Duration>,
     ) -> Result<()> {
-        let mut fds = vec![PollFd::new(&self.wake, PollFlags::IN)];
+        let mut fds = vec![
+            PollFd::new(&self.wake, PollFlags::IN),
+            PollFd::from_borrowed_fd(endpoint.as_fd(), PollFlags::IN),
+        ];
         if let Some((fd, events)) = fd {
             fds.push(PollFd::from_borrowed_fd(fd, events));
         }
@@ -108,10 +116,30 @@ impl Signals {
                 }
             }
             ensure!(fds[0].revents().is_empty(), "Grid interrupted by a signal");
+            if !fds[1].revents().is_empty() {
+                if let Some(requests) = endpoint.cancellation()? {
+                    return Err(Cancelled(requests).into());
+                }
+                // Another account's connection. The wait goes on.
+                if fds.iter().skip(2).all(|fd| fd.revents().is_empty()) {
+                    continue;
+                }
+            }
             return Ok(());
         }
     }
 }
+
+/// A request to stop that arrived while GPG was to get or already had the passphrase. It is
+/// answered only after GPG has ended and the agent cache is clear.
+#[derive(Debug)]
+struct Cancelled(Cancellation);
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Grid decryption cancelled. GPG was ended")
+    }
+}
+impl std::error::Error for Cancelled {}
 
 // Prompts use stderr. A terminal that has hung up must not turn cleanup into a panic.
 fn show(text: &str) {
@@ -358,20 +386,27 @@ fn clear_agent() -> Result<()> {
 }
 
 /// Ask for the passphrase and hand it to the waiting GPG process.
-fn hand_over(child: &mut Child, signals: &Signals, guard: &Guard) -> Result<()> {
+fn hand_over(
+    child: &mut Child,
+    endpoint: &Endpoint,
+    signals: &Signals,
+    guard: &Guard,
+) -> Result<()> {
     let mut pipe = child.stdin.take().context("Missing GPG input pipe")?;
     guard.tell(&format!("gpg {}", child.id()))?;
     let terminal = Terminal::open(guard)?;
-    let endpoint = Endpoint::register()?;
     let mut secret = Secrets::new()?;
     let n = read_grid(
-        &mut Entry::new(&terminal, &endpoint, signals, &mut secret),
+        &mut Entry::new(&terminal, endpoint, signals, &mut secret),
         0,
     )?;
     // GPG's messages belong on the normal screen.
     drop(terminal);
     // Another program may have unlocked the key while the entry was typed.
     clear_agent().context("Cannot clear the gpg-agent cache. Nothing was decrypted")?;
+    if let Some(requests) = endpoint.cancellation()? {
+        return Err(Cancelled(requests).into());
+    }
     pipe.write_all(&secret.0[..n])?;
     pipe.write_all(b"\n")?;
     Ok(())
@@ -397,13 +432,24 @@ fn run_gpg(input: &Path, signals: &Signals, guard: &Guard) -> Result<()> {
     }
     // Start the reader before obtaining a secret so a fork cannot inherit it.
     let mut child = command.spawn()?;
-    let result =
-        hand_over(&mut child, signals, guard).and_then(|()| output::relay(&mut child, signals));
+    // Listens until GPG has ended, which holds the passphrase after the entry is over.
+    let endpoint = Endpoint::register().inspect_err(|_| {
+        let _ = child.kill();
+        let _ = child.wait();
+    })?;
+    let result = hand_over(&mut child, &endpoint, signals, guard)
+        .and_then(|()| output::relay(&mut child, &endpoint, signals));
     if result.is_err() {
         let _ = child.kill();
     }
     let status = child.wait()?;
-    result?;
+    if let Err(e) = result {
+        let Cancelled(requests) = e.downcast()?;
+        // Unanswered if the cache stays, so that the request reports no confirmation.
+        clear_agent().context("Grid decryption cancelled. The gpg-agent cache was not cleared")?;
+        requests.acknowledge();
+        bail!("Grid decryption cancelled. GPG was ended");
+    }
     ensure!(status.success(), "GPG failed");
     Ok(())
 }

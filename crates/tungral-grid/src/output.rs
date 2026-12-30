@@ -10,13 +10,14 @@ use std::{
     process::Child,
     time::Duration,
 };
+use tungral_amnesia::panic::Endpoint;
 use tungral_kernel::visible::escape;
 use zeroize::{Zeroize, Zeroizing};
 
 const CHUNK: usize = 4096;
 
 /// Deliver the piped output, if there is a pipe, and wait until GPG exits.
-pub fn relay(child: &mut Child, signals: &Signals) -> Result<()> {
+pub fn relay(child: &mut Child, endpoint: &Endpoint, signals: &Signals) -> Result<()> {
     if let Some(mut source) = child.stdout.take() {
         // Unbuffered on both sides, so the plaintext stays in buffers that are cleared.
         let screen = io::stdout();
@@ -25,11 +26,11 @@ pub fn relay(child: &mut Child, signals: &Signals) -> Result<()> {
         let mut text = Zeroizing::new(Vec::with_capacity(4 * CHUNK));
         let mut held = 0;
         loop {
-            signals.wait(Some((source.as_fd(), PollFlags::IN)), None)?;
+            signals.wait(endpoint, Some((source.as_fd(), PollFlags::IN)), None)?;
             let read = source.read(&mut buffer[held..])?;
             let filled = held + read;
             held = escape(&buffer[..filled], read == 0, &mut text);
-            write(screen.as_fd(), &text, signals)?;
+            write(screen.as_fd(), &text, endpoint, signals)?;
             text.zeroize();
             if read == 0 {
                 break;
@@ -38,15 +39,20 @@ pub fn relay(child: &mut Child, signals: &Signals) -> Result<()> {
         }
     }
     while child.try_wait()?.is_none() {
-        signals.wait(None, Some(Duration::from_millis(20)))?;
+        signals.wait(endpoint, None, Some(Duration::from_millis(20)))?;
     }
     Ok(())
 }
 
 // A terminal that stops reading must not keep a signal from ending the program.
-fn write(screen: BorrowedFd<'_>, mut text: &[u8], signals: &Signals) -> Result<()> {
+fn write(
+    screen: BorrowedFd<'_>,
+    mut text: &[u8],
+    endpoint: &Endpoint,
+    signals: &Signals,
+) -> Result<()> {
     while !text.is_empty() {
-        signals.wait(Some((screen, PollFlags::OUT)), None)?;
+        signals.wait(endpoint, Some((screen, PollFlags::OUT)), None)?;
         match rustix::io::write(screen, &text[..text.len().min(256)]) {
             Ok(written) => text = &text[written..],
             Err(Errno::INTR | Errno::AGAIN) => {}

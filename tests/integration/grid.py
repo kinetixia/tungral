@@ -455,9 +455,59 @@ def check_killed(gpg):
         os.close(reader)
 
 
-CHECKS = [check_entry, check_cancel, check_screen, check_scrollback, check_input, check_signals]
+def ask_to_stop(directory, pid):
+    """Send the request that panic sends to one prompt and return its answer."""
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(10)
+        peer.connect(str(Path(directory) / "tungral" / f"grid-{pid}.sock"))
+        return peer.recv(1)
+
+
+def check_two_prompts(env):
+    other = Path(env["XDG_RUNTIME_DIR"]) / "other"
+    other.mkdir(mode=0o700)
+    # Two prompts share a runtime directory, the third one has its own.
+    runtimes = [env["XDG_RUNTIME_DIR"], env["XDG_RUNTIME_DIR"], str(other)]
+    prompts = []
+    for directory in runtimes:
+        process = spawn(BIN, ["grid", "setup"], dict(env, XDG_RUNTIME_DIR=directory))
+        enter(process, "x7")
+        prompts.append((directory, process))
+    for directory, process in prompts:
+        assert ask_to_stop(directory, process.pid) == b"\x01"
+        process.expect_exact("Grid entry cancelled and cleared")
+        assert finish(process) == (1, None)
+
+
+def check_cancel_during_gpg(gpg):
+    secret = gpg.encrypt("cancelled", b"synthetic\n" * 100000)
+    # GPG has the passphrase and blocks on an output that nobody reads.
+    fifo = gpg.root / "fifo"
+    os.mkfifo(fifo)
+    reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        process = spawn("sh", ["-c", 'exec "$0" grid decrypt "$1" >"$2"', BIN, secret, str(fifo)],
+                        gpg.env)
+        enter(process, PASSPHRASE)
+        process.sendline("")
+        wait_for(lambda: gpg.unlocked(secret))
+        children = Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split()
+        decrypting = [c for c in children if Path(f"/proc/{c}/comm").read_text() == "gpg\n"]
+        assert decrypting, children
+        assert ask_to_stop(gpg.env["XDG_RUNTIME_DIR"], process.pid) == b"\x01"
+        # The answer follows the end of GPG and the flush.
+        assert not Path(f"/proc/{decrypting[0]}").exists()
+        assert not gpg.unlocked(secret)
+        process.expect_exact("GPG was ended")
+        assert finish(process) == (1, None)
+    finally:
+        os.close(reader)
+
+
+CHECKS = [check_entry, check_cancel, check_screen, check_scrollback, check_input, check_signals,
+          check_two_prompts]
 GPG_CHECKS = [check_cache, check_terminal_output, check_interrupted_output, check_stuck_agent,
-              check_killed]
+              check_killed, check_cancel_during_gpg]
 
 # Optional check names after the binary select a subset.
 names = [check.__name__ for check in CHECKS + GPG_CHECKS]

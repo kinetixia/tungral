@@ -11,12 +11,17 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, ErrorKind, Read, Write},
+    os::fd::{AsFd, BorrowedFd},
     os::unix::{
         fs::{DirBuilderExt, FileTypeExt, MetadataExt},
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::{
+        Arc,
+        mpsc::{self, TryRecvError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -148,6 +153,24 @@ pub struct Endpoint {
     path: PathBuf,
 }
 
+/// The requests that asked a prompt to stop and wait for its answer.
+#[derive(Debug)]
+pub struct Cancellation(Vec<UnixStream>);
+impl Cancellation {
+    /// Call only after the prompt has cleared what it holds.
+    pub fn acknowledge(self) {
+        for mut peer in self.0 {
+            // A request without confirmation may have disconnected already.
+            let _ = peer.write_all(&[ACK]);
+        }
+    }
+}
+impl AsFd for Endpoint {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.listener.as_fd()
+    }
+}
+
 fn check_poll(events: PollFlags, source: &str) -> Result<()> {
     ensure!(
         !events.contains(PollFlags::NVAL),
@@ -191,6 +214,22 @@ impl Endpoint {
         }
     }
 
+    /// Every request that is queued now, without blocking. Another user's connection must not
+    /// cancel an active prompt. Root's may.
+    pub fn cancellation(&self) -> io::Result<Option<Cancellation>> {
+        let mut peers = Vec::new();
+        // Bounded, so that requests that keep arriving do not hold back the wipe.
+        for _ in 0..SOCKETS {
+            let Some(peer) = self.try_accept()? else {
+                break;
+            };
+            if socket_peercred(&peer).is_ok_and(|c| c.uid == geteuid() || c.uid.is_root()) {
+                peers.push(peer);
+            }
+        }
+        Ok((!peers.is_empty()).then_some(Cancellation(peers)))
+    }
+
     /// Handle cancellation before returning to the prompt. Acknowledge only after wiping.
     /// A readable `interrupt` also wipes and fails. Returns false if `timeout` passes first.
     pub fn wait_input(
@@ -220,18 +259,11 @@ impl Endpoint {
             }
             check_poll(fds[0].revents(), "Grid listener")?;
             if fds[0].revents().contains(PollFlags::IN) {
-                let Some(mut peer) = self.try_accept()? else {
+                let Some(requests) = self.cancellation()? else {
                     continue;
                 };
-                // Another user's connection must not cancel an active prompt. Root's may.
-                if !socket_peercred(&peer)
-                    .is_ok_and(|cred| cred.uid == geteuid() || cred.uid.is_root())
-                {
-                    continue;
-                }
                 wipe();
-                // A request without confirmation may have disconnected already.
-                let _ = peer.write_all(&[ACK]);
+                requests.acknowledge();
                 bail!("Grid entry cancelled and cleared");
             }
             check_poll(fds[1].revents(), "Terminal")?;
@@ -303,6 +335,16 @@ struct Pending {
 }
 
 impl Pending {
+    fn new(pid: u32, uid: u32, path: PathBuf) -> Self {
+        Self {
+            pid,
+            uid,
+            path,
+            socket: None,
+            dispatched: false,
+        }
+    }
+
     fn advance(&mut self, confirm: bool, report: &mut Report) -> io::Result<bool> {
         let peer = match self.socket {
             Some(ref mut stream) => stream,
@@ -348,11 +390,18 @@ impl Pending {
 // No more sockets are read from one directory or listed for one account, so that one account
 // cannot use up the descriptors.
 const SOCKETS: usize = 64;
+// No more entries are read from one directory, so that one account cannot use up the deadline.
+const ENTRIES: usize = 4096;
+// The pause between two searches and between two lock state queries. It doubles up to the second
+// value, so that concurrent requests do not starve each other with repeated work.
+const AGAIN: Duration = Duration::from_millis(100);
+const AGAIN_MOST: Duration = Duration::from_millis(800);
 
 fn prompts(dir: &Path, uid: u32, pending: &mut Vec<Pending>) -> Result<()> {
     owned(dir, uid)?;
     let mut found = 0;
-    for entry in fs::read_dir(dir)? {
+    for (read, entry) in fs::read_dir(dir)?.enumerate() {
+        ensure!(read < ENTRIES, "Too many entries in {}", dir.display());
         let entry = entry?;
         let name = entry.file_name();
         let Some(pid) = name.to_str().and_then(|n| {
@@ -370,20 +419,107 @@ fn prompts(dir: &Path, uid: u32, pending: &mut Vec<Pending>) -> Result<()> {
                 "Too many Grid sockets in {}",
                 dir.display()
             );
-            pending.push(Pending {
-                pid,
-                uid,
-                path: entry.path(),
-                socket: None,
-                dispatched: false,
-            });
+            pending.push(Pending::new(pid, uid, entry.path()));
         }
     }
     Ok(())
 }
 
-fn request(mut pending: Vec<Pending>, deadline: Instant, confirm: bool, report: &mut Report) {
-    while !pending.is_empty() {
+enum Found {
+    Prompt(Pending),
+    Unreached(String),
+    /// The caller's own runtime directory cannot be used.
+    Own(anyhow::Error),
+    Done,
+}
+
+type Search = Arc<dyn Fn(&dyn Fn(Found)) + Send + Sync>;
+
+#[derive(Default)]
+struct Discovery {
+    /// Every prompt that was found, with its account.
+    owners: BTreeSet<(u32, u32)>,
+    unreached: BTreeSet<String>,
+    own: Option<anyhow::Error>,
+    /// At least one pass ran to its end.
+    complete: bool,
+}
+
+struct Pass {
+    found: mpsc::Receiver<Found>,
+    /// The lock and the agent had ended when it started.
+    last: bool,
+    new: bool,
+}
+
+fn cannot_open(pid: u32) -> String {
+    format!("Cannot open the Grid socket of PID {pid}")
+}
+
+/// Ask every prompt that `search` reports to stop, and search again until a pass that started
+/// after `settled` finds nothing new, or the deadline ends. A search that hangs is left behind.
+fn request(
+    search: Search,
+    settled: impl Fn() -> bool,
+    deadline: Instant,
+    confirm: bool,
+    report: &mut Report,
+) -> Discovery {
+    let mut discovery = Discovery::default();
+    let mut pending = Vec::<Pending>::new();
+    let mut pass: Option<Pass> = None;
+    let mut next = Instant::now();
+    let mut pause = AGAIN;
+    // A pass has started since the lock and the agent ended.
+    let mut followed = false;
+    let mut done = false;
+    loop {
+        let due = Instant::now() >= next || (!followed && settled());
+        if pass.is_none() && !done && due && Instant::now() < deadline {
+            let (send, found) = mpsc::channel();
+            let search = Arc::clone(&search);
+            let last = settled();
+            followed |= last;
+            thread::spawn(move || {
+                search(&|item| drop(send.send(item)));
+                let _ = send.send(Found::Done);
+            });
+            pass = Some(Pass {
+                found,
+                last,
+                new: false,
+            });
+        }
+        while let Some(current) = &mut pass {
+            match current.found.try_recv() {
+                Ok(Found::Prompt(peer)) => {
+                    if discovery.owners.insert((peer.pid, peer.uid)) {
+                        current.new = true;
+                        pending.push(peer);
+                    }
+                }
+                Ok(Found::Unreached(why)) => drop(discovery.unreached.insert(why)),
+                Ok(Found::Own(e)) => discovery.own = Some(e),
+                Ok(Found::Done) => {
+                    discovery.complete = true;
+                    done = current.last && !current.new && pending.is_empty();
+                    if current.new {
+                        pause = AGAIN;
+                        next = Instant::now();
+                    } else {
+                        next = Instant::now() + pause;
+                        pause = (pause * 2).min(AGAIN_MOST);
+                    }
+                    pass = None;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    discovery.unreached.insert("Grid discovery failed".into());
+                    done = true;
+                    pass = None;
+                }
+            }
+        }
         pending.retain_mut(|peer| {
             match peer.advance(confirm, report) {
                 Ok(true) => return false,
@@ -407,12 +543,23 @@ fn request(mut pending: Vec<Pending>, deadline: Instant, confirm: bool, report: 
             }
             true
         });
-        if !pending.is_empty() {
-            std::thread::sleep(
-                Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
-            );
+        if pending.is_empty() && (done || Instant::now() >= deadline) {
+            break;
         }
+        thread::sleep(
+            Duration::from_millis(10).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
+    if !discovery.complete {
+        discovery
+            .unreached
+            .insert("Grid discovery did not finish before the deadline".into());
+    }
+    // A prompt that ends between two passes can leave its listing behind for a moment.
+    for (pid, _) in &discovery.owners {
+        discovery.unreached.remove(&cannot_open(*pid));
+    }
+    discovery
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -442,41 +589,48 @@ fn property<'a>(show: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
 }
 
-#[derive(Default)]
-struct Sessions {
-    lockable: Vec<String>,
-    graphical: Vec<String>,
-    unread: bool,
+/// Sessions with a lock screen, limited to one account if `user` is set. One client, so that
+/// little runs ahead of the lock request. Service manager, greeter and background sessions have
+/// no lock screen.
+fn sessions(login: Login, user: Option<u32>, deadline: Instant) -> Result<Vec<String>> {
+    let list = loginctl(login, &["list-sessions", "--json=short"], deadline)?;
+    let list: Vec<serde_json::Value> =
+        serde_json::from_str(&list).context("Unreadable session list")?;
+    Ok(list
+        .iter()
+        .filter(|s| user.is_none_or(|user| s["uid"] == user))
+        .filter(|s| matches!(s["class"].as_str(), Some("user" | "user-early")))
+        .filter_map(|s| s["session"].as_str().map(str::to_owned))
+        .collect())
 }
 
-/// Sessions that can be locked, limited to one account if `user` is set.
-fn sessions(login: Login, user: Option<u32>, deadline: Instant) -> Result<Sessions> {
-    let mut found = Sessions::default();
-    for line in loginctl(login, &["list-sessions", "--no-legend"], deadline)?.lines() {
-        let mut columns = line.split_whitespace();
-        let (Some(id), Some(uid)) = (columns.next(), columns.next()) else {
-            continue;
+/// None if no session is graphical. An unreadable state is not a confirmation. Every query is
+/// one client for all sessions, and their number is bounded by the growing pause.
+fn confirmation(login: Login, ids: &[String], accepted: bool, deadline: Instant) -> Option<bool> {
+    let mut query = vec!["show-session"];
+    query.extend(ids.iter().map(String::as_str));
+    query.extend(["-pType", "-pState", "-pLockedHint"]);
+    let until = deadline.min(Instant::now() + CONFIRM);
+    let mut pause = AGAIN;
+    loop {
+        let Ok(show) = loginctl(login, &query, deadline) else {
+            return Some(false);
         };
-        if user.is_some_and(|user| uid.parse() != Ok(user)) {
-            continue;
+        let mut graphical = show
+            .split("\n\n")
+            .filter(|s| matches!(property(s, "Type"), Some("x11" | "wayland" | "mir")))
+            .filter(|s| property(s, "State") != Some("closing"))
+            .peekable();
+        graphical.peek()?;
+        if graphical.all(|s| property(s, "LockedHint") == Some("yes")) {
+            return Some(true);
         }
-        let properties = ["show-session", id, "-pClass", "-pType", "-pState"];
-        let Ok(show) = loginctl(login, &properties, deadline) else {
-            found.unread = true;
-            continue;
-        };
-        // Service manager, greeter and background sessions have no lock screen.
-        if !matches!(property(&show, "Class"), Some("user" | "user-early"))
-            || property(&show, "State") == Some("closing")
-        {
-            continue;
+        if !accepted || Instant::now() >= until {
+            return Some(false);
         }
-        if matches!(property(&show, "Type"), Some("x11" | "wayland" | "mir")) {
-            found.graphical.push(id.into());
-        }
-        found.lockable.push(id.into());
+        thread::sleep(pause.min(until.saturating_duration_since(Instant::now())));
+        pause = (pause * 2).min(AGAIN_MOST);
     }
-    Ok(found)
 }
 
 struct Lock {
@@ -495,40 +649,16 @@ fn lock(login: Login, user: Option<u32>, deadline: Instant) -> Lock {
         let found = found
             .as_ref()
             .map_err(|e| anyhow!("Cannot list login sessions: {e:#}"))?;
-        ensure!(
-            !found.lockable.is_empty(),
-            if found.unread {
-                "Cannot read the login sessions"
-            } else {
-                "No session of this user can be locked"
-            }
-        );
+        ensure!(!found.is_empty(), "No session of this user can be locked");
         let mut args = vec!["lock-session"];
-        args.extend(found.lockable.iter().map(String::as_str));
+        args.extend(found.iter().map(String::as_str));
         loginctl(login, &args, deadline).map(drop)
     });
     let accepted = accepted.context("Lock not accepted by logind");
     let confirmed = match found {
         Err(_) => Some(false),
-        Ok(found) if found.graphical.is_empty() && !found.unread => None,
-        Ok(found) => {
-            let until = deadline.min(Instant::now() + CONFIRM);
-            let mut waiting = found.graphical;
-            loop {
-                waiting.retain(|id| {
-                    let hint = ["show-session", id, "-pLockedHint"];
-                    !loginctl(login, &hint, deadline)
-                        .is_ok_and(|show| property(&show, "LockedHint") == Some("yes"))
-                });
-                if waiting.is_empty() {
-                    break Some(!found.unread);
-                }
-                if accepted.is_err() || Instant::now() >= until {
-                    break Some(false);
-                }
-                thread::sleep(Duration::from_millis(100));
-            }
-        }
+        Ok(ids) if ids.is_empty() => None,
+        Ok(ids) => confirmation(login, &ids, accepted.is_ok(), deadline),
     };
     Lock {
         accepted,
@@ -727,10 +857,10 @@ fn others(
 }
 
 // Every account's runtime directory. One that cannot be read is reported, the others still count.
-fn runtimes(system: &System, pending: &mut Vec<Pending>) -> Result<()> {
+fn runtimes(run_user: &Path, send: &dyn Fn(Found)) -> Result<()> {
     let own = geteuid().as_raw();
     let mut failed = Vec::new();
-    for entry in fs::read_dir(&system.run_user).context("Cannot list user runtime directories")? {
+    for entry in fs::read_dir(run_user).context("Cannot list user runtime directories")? {
         let entry = entry?;
         let Some(uid) = entry
             .file_name()
@@ -741,11 +871,14 @@ fn runtimes(system: &System, pending: &mut Vec<Pending>) -> Result<()> {
         };
         let dir = entry.path().join("tungral");
         // The caller's own directory is already listed.
-        if uid != own
-            && !matches!(dir.try_exists(), Ok(false))
-            && let Err(e) = prompts(&dir, uid, pending)
-        {
-            failed.push(format!("UID {uid}: {e:#}"));
+        if uid != own && !matches!(dir.try_exists(), Ok(false)) {
+            let mut pending = Vec::new();
+            if let Err(e) = prompts(&dir, uid, &mut pending) {
+                failed.push(format!("UID {uid}: {e:#}"));
+            }
+            pending
+                .into_iter()
+                .for_each(|peer| send(Found::Prompt(peer)));
         }
     }
     ensure!(failed.is_empty(), "{}", failed.join("; "));
@@ -766,6 +899,7 @@ fn listeners(
     only: Option<u32>,
     pending: &mut Vec<Pending>,
     unreached: &mut Vec<String>,
+    send: &dyn Fn(Found),
 ) -> Result<()> {
     let mut table =
         fs::read_to_string(proc.join("net/unix")).context("Cannot list listening sockets")?;
@@ -855,16 +989,11 @@ fn listeners(
                 if socket.file_type().is_socket()
                     && path.parent().is_some_and(|dir| owned(dir, uid).is_ok())
                 {
-                    pending.push(Pending {
-                        pid,
-                        uid,
-                        path,
-                        socket: None,
-                        dispatched: false,
-                    });
+                    send(Found::Prompt(Pending::new(pid, uid, path.clone())));
+                    pending.push(Pending::new(pid, uid, path));
                 }
             }
-            None => unreached.push(format!("Cannot open the Grid socket of PID {pid}")),
+            None => unreached.push(cannot_open(pid)),
         }
     }
     Ok(())
@@ -891,45 +1020,83 @@ fn perform(
     let mut report = Report::default();
     let mut accounts = BTreeMap::<u32, Account>::new();
     let mut unreached = Vec::new();
+    // Evaluated once. The search repeats and can outlive this function.
+    let own = (mode != Mode::LockOnly).then(directory);
+    let (own, mut own_error) = match own {
+        Some(Ok(path)) => (Some(path), None),
+        // Without that directory no prompt is registered in it.
+        Some(Err(e)) if missing(&e) && (host.system.is_some() || host.listed.is_some()) => {
+            (None, None)
+        }
+        Some(Err(e)) => (None, Some(e)),
+        None => (None, None),
+    };
+    let run_user = host.system.as_ref().map(|system| system.run_user.clone());
+    let (listed, user) = (host.listed.clone(), host.user);
+    let search: Search = Arc::new(move |send: &dyn Fn(Found)| {
+        let mut pending = Vec::new();
+        if let Some(dir) = &own {
+            let read = prompts(dir, geteuid().as_raw(), &mut pending);
+            // What was listed before a failure is still asked.
+            for peer in &pending {
+                send(Found::Prompt(Pending::new(
+                    peer.pid,
+                    peer.uid,
+                    peer.path.clone(),
+                )));
+            }
+            if let Err(e) = read
+                && !(missing(&e) && (run_user.is_some() || listed.is_some()))
+            {
+                send(Found::Own(e));
+            }
+        }
+        if let Some(run_user) = &run_user
+            && let Err(e) = runtimes(run_user, send)
+        {
+            send(Found::Unreached(format!("{e:#}")));
+        }
+        if let Some(proc) = &listed {
+            let mut unreached = Vec::new();
+            if let Err(e) = listeners(proc, user, &mut pending, &mut unreached, send) {
+                unreached.push(format!("{e:#}"));
+            }
+            unreached
+                .into_iter()
+                .for_each(|why| send(Found::Unreached(why)));
+        }
+    });
+    let mut searched = None;
     // The lock, the agent and the Grid prompts share one deadline and do not wait for each other.
-    let (locked, agent, grid) = thread::scope(|scope| {
+    let (locked, agent) = thread::scope(|scope| {
         let locked = scope.spawn(|| lock(host.login, host.user, deadline));
         let agent = (mode != Mode::LockOnly).then(|| scope.spawn(|| (host.flush)(deadline)));
-        let grid = if mode == Mode::LockOnly {
-            Ok(())
-        } else {
-            let mut pending = Vec::new();
-            let own = match directory() {
-                Ok(path) => prompts(&path, geteuid().as_raw(), &mut pending),
-                // Without that directory no prompt is registered in it.
-                Err(e) if missing(&e) && (host.system.is_some() || host.listed.is_some()) => Ok(()),
-                Err(e) => Err(e),
-            };
-            if let Some(system) = &host.system
-                && let Err(e) = runtimes(system, &mut pending)
-            {
-                unreached.push(format!("{e:#}"));
-            }
-            if let Some(proc) = &host.listed
-                && let Err(e) = listeners(proc, host.user, &mut pending, &mut unreached)
-            {
-                unreached.push(format!("{e:#}"));
-            }
-            let owners: BTreeMap<u32, u32> = pending.iter().map(|p| (p.pid, p.uid)).collect();
-            request(pending, deadline, mode == Mode::Wipe, &mut report);
+        if mode != Mode::LockOnly {
+            let settled = || locked.is_finished() && agent.as_ref().is_none_or(|a| a.is_finished());
+            let wipe = mode == Mode::Wipe;
+            let discovery = request(search, settled, deadline, wipe, &mut report);
+            let found = !discovery.owners.is_empty();
+            let complete =
+                discovery.complete && discovery.own.is_none() && discovery.unreached.is_empty();
+            searched = Some(match (complete && own_error.is_none(), found) {
+                (false, _) => "incomplete",
+                (true, true) => "prompts_found",
+                (true, false) => "no_prompt_found",
+            });
+            unreached.extend(discovery.unreached);
+            own_error = own_error.take().or(discovery.own);
             if let Some(system) = &host.system {
-                for (pid, uid) in &owners {
+                for (pid, uid) in &discovery.owners {
                     let account = accounts.entry(*uid).or_default();
                     account.requested += u32::from(report.requested.contains(pid));
                     account.confirmed += u32::from(report.acknowledged.contains(pid));
                     account.unconfirmed += u32::from(report.failed.contains(pid));
                 }
-                if let Err(e) = others(system, mode == Mode::Wipe, &mut report, &mut accounts) {
+                if let Err(e) = others(system, wipe, &mut report, &mut accounts) {
                     unreached.push(format!("Cannot list processes: {e:#}"));
                 }
             }
-            own
-        };
+        }
         let locked = locked.join().unwrap_or_else(|_| Lock {
             accepted: Err(anyhow!("The lock request failed")),
             confirmed: Some(false),
@@ -938,7 +1105,7 @@ fn perform(
             task.join()
                 .unwrap_or_else(|_| Err(anyhow!("The gpg-agent reload failed")))
         });
-        (locked, agent, grid)
+        (locked, agent)
     });
     report.requested.sort_unstable();
     report.acknowledged.sort_unstable();
@@ -963,14 +1130,15 @@ fn perform(
         Err(_) => "failed",
     });
     serde_json::json!({
-        "ok":locked.accepted.is_ok() && grid.is_ok() && report.failed.is_empty()
+        "ok":locked.accepted.is_ok() && own_error.is_none() && report.failed.is_empty()
             && !matches!(agent, Some(Err(_))) && !agents_left && unreached.is_empty(),
         "lock_accepted":locked.accepted.is_ok(),
         "lock_confirmed":locked.confirmed,
         "lock_error":locked.accepted.err().map(|e|format!("{e:#}")),
         "gpg_agent":agent_state,
         "gpg_agent_error":agent.and_then(Result::err).map(|e|format!("{e:#}")),
-        "grid_error":grid.err().map(|e|format!("{e:#}")),
+        "grid_error":own_error.map(|e|format!("{e:#}")),
+        "grid_search":searched,
         "mode":match mode {Mode::LockOnly=>"lock-only",Mode::Request=>"request",Mode::Wipe=>"wipe"},
         "requested":report.requested, "confirmed":report.acknowledged, "unconfirmed":report.failed, "stale":report.stale,
         "ended":report.ended, "users":users, "unreached":unreached
@@ -1007,6 +1175,7 @@ pub fn run(mode: Mode) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
     fn private_dir() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
@@ -1077,6 +1246,65 @@ mod tests {
         assert_eq!(r["confirmed"], serde_json::json!([std::process::id()]));
         thread.join().unwrap();
     }
+    // Serves one prompt the way Grid does, until it is cancelled or the limit passes.
+    fn prompt(endpoint: Endpoint, limit: Duration) -> thread::JoinHandle<bool> {
+        use std::os::fd::OwnedFd;
+        thread::spawn(move || {
+            let (reader, _writer) = UnixStream::pair().unwrap();
+            let tty = fs::File::from(OwnedFd::from(reader));
+            let (quiet, _keep) = UnixStream::pair().unwrap();
+            endpoint
+                .wait_input(&tty, &quiet, Some(limit), || ())
+                .is_err()
+        })
+    }
+
+    #[test]
+    fn a_prompt_opened_while_panic_runs_is_reached() {
+        let dir = private_dir();
+        let late = Mutex::new(None);
+        let r = perform(
+            Mode::Wipe,
+            Host {
+                login: &client(""),
+                user: None,
+                flush: &|_| {
+                    thread::sleep(Duration::from_millis(300));
+                    let endpoint = Endpoint::bind(dir.path())?;
+                    *late.lock().unwrap() = Some(prompt(endpoint, TIMEOUT));
+                    Ok(Agent::NotRunning)
+                },
+                system: None,
+                listed: None,
+            },
+            || Ok(dir.path().into()),
+            TIMEOUT,
+        );
+        let cancelled = late.into_inner().unwrap().unwrap().join().unwrap();
+        assert!(cancelled, "{r}");
+        assert_eq!(
+            r["confirmed"],
+            serde_json::json!([std::process::id()]),
+            "{r}"
+        );
+    }
+
+    #[test]
+    fn every_queued_request_is_acknowledged() {
+        let dir = private_dir();
+        let endpoint = Endpoint::bind(dir.path()).unwrap();
+        let mut waiting: Vec<_> = (0..10)
+            .map(|_| UnixStream::connect(&endpoint.path).unwrap())
+            .collect();
+        assert!(prompt(endpoint, TIMEOUT).join().unwrap());
+        for (number, peer) in waiting.iter_mut().enumerate() {
+            let mut byte = [0];
+            peer.read_exact(&mut byte)
+                .unwrap_or_else(|e| panic!("request {number}: {e}"));
+            assert_eq!(byte, [ACK]);
+        }
+    }
+
     #[test]
     fn reject_public_directory() {
         use std::os::unix::fs::PermissionsExt;
@@ -1089,7 +1317,10 @@ mod tests {
     fn lock_only_never_opens_grid() {
         let dir = private_dir();
         let log = dir.path().join("calls");
-        let script = format!(r#"echo "$*" >>'{}'"#, log.display());
+        let script = format!(
+            r#"echo "$*" >>'{}'; [ "$1" != list-sessions ] || echo '[]'"#,
+            log.display()
+        );
         let r = perform(
             Mode::LockOnly,
             Host {
@@ -1117,14 +1348,10 @@ mod tests {
     fn desk(log: &Path, locked: &str) -> String {
         format!(
             r#"case "$1" in
-list-sessions) printf '%s\n' '4 1000 alice seat0' 'c2 1000 alice -' '7 1001 bob -' '9 1000 alice -' ;;
-show-session) case "$2" in
-    4) printf 'Class=user\nType=wayland\nState=active\nLockedHint={locked}\n' ;;
-    9) printf 'Class=user\nType=tty\nState=online\nLockedHint=no\n' ;;
-    c2) printf 'Class=manager\nType=unspecified\nState=active\n' ;;
-    *) exit 1 ;;
-    esac ;;
-*) echo "$*" >>'{}' ;;
+list-sessions) echo '[{{"session":"4","uid":1000,"class":"user"}},{{"session":"c2","uid":1000,"class":"manager"}},{{"session":"7","uid":1001,"class":"user"}},{{"session":"9","uid":1000,"class":"user"}}]' ;;
+show-session) echo "show $2 $3" >>'{0}.queries'
+    printf 'Type=wayland\nState=active\nLockedHint={locked}\n\nType=tty\nState=online\nLockedHint=no\n' ;;
+*) echo "$*" >>'{0}' ;;
 esac"#,
             log.display()
         )
@@ -1158,6 +1385,17 @@ esac"#,
         assert_eq!(r["ok"], true, "{r}");
         assert_eq!(r["lock_accepted"], true);
         assert_eq!(r["lock_confirmed"], false);
+    }
+
+    #[test]
+    fn a_failed_state_query_does_not_withdraw_an_accepted_lock() {
+        let dir = private_dir();
+        let log = dir.path().join("calls");
+        let script = desk(&log, "yes").replace("show-session)", "show-session) exit 1 ;;\nunused)");
+        let r = lock_as(1000, &script);
+        assert_eq!(r["lock_accepted"], true, "{r}");
+        assert_eq!(r["lock_confirmed"], false);
+        assert_eq!(fs::read_to_string(log).unwrap(), "lock-session 4 9\n");
     }
 
     #[test]
@@ -1419,7 +1657,7 @@ esac"#,
         fs::write(proc.path().join("net/unix"), table).unwrap();
         let listed = |pending: &mut Vec<Pending>| {
             let mut unreached = Vec::new();
-            listeners(proc.path(), None, pending, &mut unreached).unwrap();
+            listeners(proc.path(), None, pending, &mut unreached, &|_| ()).unwrap();
             unreached
         };
         let mut pending = Vec::new();
