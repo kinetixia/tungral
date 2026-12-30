@@ -9,6 +9,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use tungral_kernel::deployment::history;
 
 const BLUEZ: &str = "/usr/bin/bluetoothctl";
 
@@ -27,7 +28,7 @@ pub fn power(on: bool) -> Result<()> {
         // The block also switches the radio off when BlueZ did not answer.
         rfkill("block")?;
     }
-    let blocked = switches(Path::new("/sys/class/rfkill"))?;
+    let blocked = switches(Path::new("/sys/class/rfkill"), "bluetooth")?;
     ensure!(
         blocked.iter().all(|soft| *soft != on),
         "The rfkill state of Bluetooth is not {state}"
@@ -52,11 +53,11 @@ pub fn power(on: bool) -> Result<()> {
 }
 
 /// Whether each Bluetooth rfkill switch is soft blocked.
-fn switches(class: &Path) -> Result<Vec<bool>> {
+pub(crate) fn switches(class: &Path, kind: &str) -> Result<Vec<bool>> {
     let mut blocked = Vec::new();
     for entry in fs::read_dir(class).context("Cannot read rfkill")? {
         let base = entry?.path();
-        if fs::read_to_string(base.join("type"))?.trim() == "bluetooth" {
+        if fs::read_to_string(base.join("type"))?.trim() == kind {
             blocked.push(fs::read_to_string(base.join("soft"))?.trim() == "1");
         }
     }
@@ -138,7 +139,15 @@ pub fn watch(allowed: &str) -> Result<()> {
             last = Instant::now();
         }
         if last.elapsed() >= Duration::from_secs(idle.into()) {
-            return power(false);
+            return history::recorded_closing(
+                "radio",
+                &["bluetooth=off".to_owned()],
+                || power(false),
+                || {
+                    let blocked = switches(Path::new("/sys/class/rfkill"), "bluetooth").ok()?;
+                    (!blocked.is_empty()).then(|| blocked.iter().all(|blocked| *blocked))
+                },
+            );
         }
         thread::sleep(Duration::from_secs(5));
     }
@@ -151,15 +160,15 @@ mod tests {
     #[test]
     fn only_bluetooth_switches_count() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(switches(dir.path()).unwrap().is_empty());
+        assert!(switches(dir.path(), "bluetooth").unwrap().is_empty());
         for (name, kind, soft) in [("rfkill0", "wlan", "0"), ("rfkill1", "bluetooth", "1")] {
             let base = dir.path().join(name);
             fs::create_dir(&base).unwrap();
             fs::write(base.join("type"), format!("{kind}\n")).unwrap();
             fs::write(base.join("soft"), format!("{soft}\n")).unwrap();
         }
-        assert_eq!(switches(dir.path()).unwrap(), [true]);
-        assert!(switches(&dir.path().join("missing")).is_err());
+        assert_eq!(switches(dir.path(), "bluetooth").unwrap(), [true]);
+        assert!(switches(&dir.path().join("missing"), "bluetooth").is_err());
     }
 
     #[test]

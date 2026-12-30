@@ -69,6 +69,10 @@ if collect >/dev/null 2>&1; then echo 'Second step accepted without a reboot' >&
 reboot
 collect | grep -q 'Baseline ready'
 grep -qx 'sha256:0,2,4,7,11,12,13,15' new/pcr.list
+# The attestation service reads the baseline under its own account.
+for name in ak.pem pcr.bin pcr.list manifest; do
+    [[ $(stat -c %a "new/$name") == 644 ]] || { echo "new/$name is not readable by the service" >&2; exit 1; }
+done
 cp trusted.gpg new/
 gpg --batch --detach-sign new/manifest
 attest_new() { "$bin" attest --swtpm "$work/test.sock" --trust "$work/new" >/dev/null 2>&1; }

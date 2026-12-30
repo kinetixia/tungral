@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs, io::ErrorKind, path::Path};
 pub mod apparmor;
+pub mod cgroup;
 pub mod deployment;
+pub mod evidence;
 pub mod host;
 pub mod visible;
 
@@ -228,16 +230,26 @@ fn cpu_vulnerabilities(dir: &Path) -> Option<String> {
 }
 
 fn root_verity() -> Option<bool> {
-    let mounts = read("/proc/self/mountinfo")?;
+    root_verity_in(&read("/proc/self/mountinfo")?, Path::new("/sys/dev/block"))
+}
+
+fn root_verity_in(mounts: &str, blocks: &Path) -> Option<bool> {
     let fields: Vec<_> = mounts
         .lines()
         .find(|line| line.split_ascii_whitespace().nth(4) == Some("/"))?
         .split_ascii_whitespace()
         .collect();
-    let dev = fields.get(2)?;
     let ro = fields.get(5)?.split(',').any(|opt| opt == "ro");
-    let uuid = read(format!("/sys/dev/block/{dev}/dm/uuid"))?;
-    Some(verity_mapping(ro, &uuid))
+    if !ro {
+        return Some(false);
+    }
+    let block = blocks.join(fields.get(2)?);
+    match fs::read_to_string(block.join("dm/uuid")) {
+        Ok(uuid) => Some(verity_mapping(ro, uuid.trim())),
+        // A block device without a dm directory is no device-mapper mapping.
+        Err(e) if e.kind() == ErrorKind::NotFound && block.is_dir() => Some(false),
+        Err(_) => None,
+    }
 }
 
 fn verity_mapping(read_only: bool, uuid: &str) -> bool {
@@ -278,11 +290,27 @@ pub fn score(checks: &[Check]) -> usize {
         .unwrap_or_default()
 }
 
-pub fn tpm_device() -> Option<&'static str> {
+/// The number of a path of the form `/dev/tpmrmN` or `/dev/tpmN`.
+pub fn tpm_index(path: &str) -> Option<u8> {
+    let name = path.strip_prefix("/dev/tpm")?;
+    let number = name.strip_prefix("rm").unwrap_or(name);
+    number
+        .bytes()
+        .all(|c| c.is_ascii_digit())
+        .then(|| number.parse().ok())?
+}
+
+/// The kernel gives a TPM that was added again the next free number, because a holder of the
+/// removed one such as IMA keeps the old number. The lowest number with a node is used.
+fn first_tpm(present: impl Fn(&str) -> bool) -> Option<String> {
+    (0..16)
+        .flat_map(|n| [format!("/dev/tpmrm{n}"), format!("/dev/tpm{n}")])
+        .find(|path| present(path))
+}
+
+pub fn tpm_device() -> Option<String> {
     use std::os::unix::fs::FileTypeExt;
-    ["/dev/tpmrm0", "/dev/tpm0"]
-        .into_iter()
-        .find(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_char_device()))
+    first_tpm(|p| fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_char_device()))
 }
 
 pub fn audit() -> Result<Value> {
@@ -361,6 +389,20 @@ pub fn disable_core_dumps() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_plain_root_is_a_reading_and_not_a_gap() {
+        let dir = tempfile::tempdir().unwrap();
+        let mounts = |options| format!("1 0 254:1 / / {options} - ext4 /dev/vda1 rw\n");
+        let read = |options| root_verity_in(&mounts(options), dir.path());
+        assert_eq!(read("rw"), Some(false));
+        assert_eq!(read("ro"), None);
+        fs::create_dir(dir.path().join("254:1")).unwrap();
+        assert_eq!(read("ro"), Some(false));
+        fs::create_dir(dir.path().join("254:1/dm")).unwrap();
+        fs::write(dir.path().join("254:1/dm/uuid"), "CRYPT-VERITY-ab\n").unwrap();
+        assert_eq!(read("ro"), Some(true));
+    }
+
     #[test]
     fn verity_requires_read_only_mapping() {
         assert!(verity_mapping(true, "CRYPT-VERITY-123456-root"));
@@ -482,6 +524,23 @@ mod tests {
             cpu_vulnerabilities(path).as_deref(),
             Some("vulnerable: spectre_v1; unknown: srbds")
         );
+    }
+
+    #[test]
+    fn a_tpm_that_returned_under_another_number_is_found() {
+        let only = |nodes: &'static [&str]| first_tpm(|path| nodes.contains(&path));
+        let found = only(&["/dev/tpm1", "/dev/tpmrm1"]);
+        assert_eq!(found.as_deref(), Some("/dev/tpmrm1"));
+        assert_eq!(
+            only(&["/dev/tpm0", "/dev/tpmrm1"]).as_deref(),
+            Some("/dev/tpm0")
+        );
+        assert_eq!(only(&[]), None);
+        assert_eq!(tpm_index("/dev/tpmrm1"), Some(1));
+        assert_eq!(tpm_index("/dev/tpm12"), Some(12));
+        for other in ["/dev/tpm", "/dev/tpm+1", "/dev/tpmx", "/dev/null", "swtpm"] {
+            assert_eq!(tpm_index(other), None, "{other}");
+        }
     }
 
     #[test]

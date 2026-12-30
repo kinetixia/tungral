@@ -5,6 +5,8 @@ pub use attach::{attachments, matches};
 
 pub use activate::activate;
 
+use crate::deployment::history;
+
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -26,6 +28,47 @@ pub const PROGRAMS: [(&str, &str); 8] = [
     ("weston", "/usr/bin/weston"),
 ];
 pub const PROFILES: &str = "/sys/kernel/security/apparmor/profiles";
+/// Saves, loads and compares the binary policy that the kernel holds.
+const PROFILE_SET: &str = "/usr/local/libexec/tungral/profile-set.sh";
+const SAVED_POLICY: &str = "/var/lib/tungral/loaded-policy";
+
+/// A new directory for the loaded policy of one operation.
+fn saved_policy() -> Result<String> {
+    let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    prune_policies(Path::new(SAVED_POLICY), &boot);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+    Ok(format!("{SAVED_POLICY}/{}", now.as_nanos()))
+}
+
+/// A saved policy can only be loaded in the boot that wrote it. Only directories with the
+/// names and the boot file that this program creates are removed.
+fn prune_policies(saved: &Path, boot: &str) {
+    let Ok(entries) = fs::read_dir(saved) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let ours = entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| !name.is_empty() && name.bytes().all(|c| c.is_ascii_digit()));
+        let earlier =
+            ours && fs::read_to_string(entry.path().join("boot")).is_ok_and(|text| text != boot);
+        if earlier && let Err(e) = fs::remove_dir_all(entry.path()) {
+            eprintln!("Warning: cannot remove {}: {e}", entry.path().display());
+        }
+    }
+}
+
+fn profile_set(action: &str, dir: &str, labels: &[String]) -> Result<String> {
+    let out = Command::new(PROFILE_SET)
+        .args([action, dir])
+        .args(labels)
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    ensure!(out.status.success(), "profile-set.sh {action} failed");
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
 
 fn label(name: &str) -> String {
     if name.starts_with("tungral") {
@@ -466,29 +509,74 @@ pub fn passed(status: &Value) -> bool {
 /// Reload only installed profiles and require confirmation of enforcement.
 pub fn status(reload: bool) -> Result<Value> {
     if reload {
-        let mut installed = Vec::new();
-        for (name, _) in PROGRAMS {
+        let files: Vec<String> = PROGRAMS
+            .iter()
+            .map(|(name, _)| format!("/etc/apparmor.d/tungral.{name}"))
+            .filter(|path| Path::new(path).is_file())
+            .collect();
+        history::recorded("apparmor-reload", &files, reload_installed, || {
+            let list = fs::read_to_string(PROFILES).ok()?;
+            Some(files.iter().all(|path| {
+                let name = path.rsplit_once('.').map_or("", |(_, name)| name);
+                let disabled = format!("/etc/apparmor.d/disable/tungral.{name}");
+                Path::new(&disabled).exists() || mode(&list, name) == Some("enforce")
+            }))
+        })?;
+    }
+    Ok(Value::Array(inspect(Path::new("/"))))
+}
+
+fn reload_installed() -> Result<()> {
+    let installed: Vec<&str> = PROGRAMS
+        .iter()
+        .map(|(name, _)| *name)
+        // A profile that `activate` withdrew stays out until its link is removed.
+        .filter(|name| {
+            Path::new(&format!("/etc/apparmor.d/tungral.{name}")).is_file()
+                && !Path::new(&format!("/etc/apparmor.d/disable/tungral.{name}")).exists()
+        })
+        .collect();
+    let labels: Vec<String> = installed.iter().map(|name| label(name)).collect();
+    // A reload replaces what was loaded, which can differ from the files.
+    let dir = saved_policy()?;
+    profile_set("keep", &dir, &labels)?;
+    let loaded = (|| -> Result<()> {
+        for name in &installed {
             let path = format!("/etc/apparmor.d/tungral.{name}");
-            // A profile that `activate` withdrew stays out until its link is removed.
-            let disabled = format!("/etc/apparmor.d/disable/tungral.{name}");
-            if Path::new(&path).is_file() && !Path::new(&disabled).exists() {
-                installed.push(name);
-                ensure!(
-                    Command::new("/usr/sbin/apparmor_parser")
-                        .args(["-r", "-T", &path])
-                        .status()?
-                        .success(),
-                    "Cannot reload {path}"
-                );
-            }
+            ensure!(
+                Command::new("/usr/sbin/apparmor_parser")
+                    .args(["-r", "-T", &path])
+                    .status()?
+                    .success(),
+                "Cannot reload {path}"
+            );
         }
         let list = fs::read_to_string(PROFILES).unwrap_or_default();
         ensure!(
             !installed.is_empty() && installed.iter().all(|n| mode(&list, n) == Some("enforce")),
             "Could not verify enforcement of installed profiles"
         );
+        Ok(())
+    })();
+    let changed = profile_set("differs", &dir, &labels)?;
+    if let Err(e) = loaded {
+        let changed: Vec<String> = changed.lines().map(str::to_owned).collect();
+        if !changed.is_empty() {
+            profile_set("putback", &dir, &changed)
+                .with_context(|| format!("{e:#}. The earlier policy is saved in {dir}"))?;
+        }
+        return Err(e.context("The policy loaded before is in place"));
     }
-    Ok(Value::Array(inspect(Path::new("/"))))
+    if changed.is_empty() {
+        fs::remove_dir_all(&dir).with_context(|| format!("Cannot remove {dir}"))?;
+    } else {
+        eprintln!(
+            "The loaded policy of {} differed from its file. The earlier one is saved in {dir}. \
+             To load it again: {PROFILE_SET} putback {dir} NAME",
+            changed.lines().collect::<Vec<_>>().join(", ")
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -527,6 +615,35 @@ mod tests {
             missing_rules(tree.0.path()).unwrap(),
             ["/opt/own-service Ux,"]
         );
+    }
+
+    #[test]
+    fn only_saved_policies_of_earlier_boots_are_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let saved = d.path().join("saved");
+        let put = |name: &str, boot: Option<&str>| {
+            let dir = saved.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            if let Some(boot) = boot {
+                fs::write(dir.join("boot"), boot).unwrap();
+            }
+            dir
+        };
+        let old = put("1", Some("before\n"));
+        let kept = [
+            put("2", Some("now\n")),
+            put("3", None),
+            put("notes", Some("before\n")),
+            put("../outside", Some("before\n")),
+        ];
+        symlink(&kept[3], saved.join("4")).unwrap();
+        prune_policies(&saved, "now\n");
+        assert!(!old.exists());
+        assert!(
+            kept.iter()
+                .all(|dir| dir.join("boot").exists() || dir.ends_with("3"))
+        );
+        assert!(kept[1].exists() && saved.join("4").is_symlink());
     }
 
     #[test]

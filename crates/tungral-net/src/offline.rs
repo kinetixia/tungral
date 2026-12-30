@@ -399,6 +399,30 @@ fn restart(unit: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether the loaded set and the record agree with the requested state. None when unknown.
+pub(crate) fn holds(name: &str, offline: bool) -> Option<bool> {
+    let uid = match entry(name).ok()? {
+        Some((_, uid)) => uid,
+        None => name.parse().ok()?,
+    };
+    let listed = listing(&["list", "set", "inet", "tungral", "offline_uids"]).ok()?;
+    holds_state(&listed, &recorded().ok()?, uid, offline)
+}
+
+/// Both the loaded set and the record have to agree with the requested state.
+fn holds_state(
+    listed: &serde_json::Value,
+    accounts: &[Account],
+    uid: u32,
+    offline: bool,
+) -> Option<bool> {
+    let live = firewall::elements("offline_uids", listed)
+        .ok()?
+        .contains(&uid.to_string());
+    let kept = accounts.iter().any(|a| a.uid == uid);
+    Some(live == offline && kept == offline)
+}
+
 pub(crate) fn switch(name: &str, offline: bool) -> Result<()> {
     let before = recorded()?;
     // A deleted account has no entry any more, and its UID is what the record holds.
@@ -530,7 +554,12 @@ pub(crate) fn switch(name: &str, offline: bool) -> Result<()> {
         }
         Ok(())
     };
-    managed::transaction("firewall-offline", &files, &[MARK, FIREWALL_MARK], apply)?;
+    managed::transaction(
+        "firewall-offline-files",
+        &files,
+        &[MARK, FIREWALL_MARK],
+        apply,
+    )?;
     if offline {
         end_connections(&account.members().collect::<Vec<_>>())?;
         println!(
@@ -545,6 +574,19 @@ pub(crate) fn switch(name: &str, offline: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_offline_account_is_read_back_from_the_set_and_the_record() {
+        let set = |elem| serde_json::json!({"nftables":[{"set":{"elem":elem}}]});
+        let (with, without) = (set(vec![1001]), set(vec![1002]));
+        let kept = parse("1001\n").unwrap();
+        assert_eq!(holds_state(&with, &kept, 1001, true), Some(true));
+        assert_eq!(holds_state(&with, &[], 1001, true), Some(false));
+        assert_eq!(holds_state(&without, &kept, 1001, true), Some(false));
+        assert_eq!(holds_state(&without, &[], 1001, false), Some(true));
+        assert_eq!(holds_state(&with, &[], 1001, false), Some(false));
+        assert_eq!(holds_state(&serde_json::json!({}), &kept, 1001, true), None);
+    }
 
     #[test]
     fn generated_rules_name_each_account() {

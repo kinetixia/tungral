@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Only the embedded sysctl baseline supplies writable keys and target values.
 //! Apply reversible settings first and record changes for recovery during the same boot.
+pub mod history;
 pub mod kernel_args;
 pub mod managed;
 pub mod sessions;
@@ -16,7 +17,7 @@ use serde_json::json;
 use std::{
     fs::{self, File, OpenOptions},
     io::{ErrorKind, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -66,6 +67,27 @@ struct Snapshot {
     boot: String,
     deployment: String,
     changes: Vec<Change>,
+    /// Restores that failed. They survive later deployments until a recovery succeeds.
+    #[serde(default)]
+    unresolved: Vec<Change>,
+}
+
+/// What a restore left behind.
+#[derive(Default)]
+struct Restore {
+    /// Values that stay as they are: changed since the deployment, or fixed until a reboot.
+    conflicts: Vec<String>,
+    failed: Vec<(Change, String)>,
+}
+
+impl Restore {
+    fn issues(&self) -> Vec<String> {
+        let failed = self
+            .failed
+            .iter()
+            .map(|(c, e)| format!("{}: {e} (kept for the next recovery)", c.key));
+        self.conflicts.iter().cloned().chain(failed).collect()
+    }
 }
 
 struct Store {
@@ -152,6 +174,12 @@ impl Store {
         Ok(changes)
     }
     fn open_log(&self) -> Result<File> {
+        self.lock_log(None)
+    }
+    fn open_log_within(&self, wait: std::time::Duration) -> Result<File> {
+        self.lock_log(Some(wait))
+    }
+    fn lock_log(&self, wait: Option<std::time::Duration>) -> Result<File> {
         fs::DirBuilder::new()
             .mode(0o700)
             .recursive(true)
@@ -161,22 +189,48 @@ impl Store {
             dir.is_dir() && dir.uid() == geteuid().as_raw() && dir.mode() & 0o022 == 0,
             "Unsafe administrative state directory"
         );
-        let log = OpenOptions::new()
+        let path = self.state.join("audit.jsonl");
+        if let Some(log) = history::held(&path) {
+            return Ok(log?);
+        }
+        let mut log = OpenOptions::new()
+            .read(true)
             .append(true)
             .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
             .create(true)
             .mode(0o600)
-            .open(self.state.join("audit.jsonl"))?;
+            .open(path)?;
         let meta = log.metadata()?;
         ensure!(
             meta.is_file() && meta.nlink() == 1 && meta.uid() == geteuid().as_raw(),
             "Unsafe audit log"
         );
-        flock(&log, FlockOperation::LockExclusive)?;
+        match wait {
+            None => flock(&log, FlockOperation::LockExclusive)?,
+            Some(wait) => {
+                let end = std::time::Instant::now() + wait;
+                while let Err(e) = flock(&log, FlockOperation::NonBlockingLockExclusive) {
+                    ensure!(
+                        e == rustix::io::Errno::WOULDBLOCK && std::time::Instant::now() < end,
+                        "Cannot lock the audit log: {e}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
         if geteuid().is_root() && meta.gid() != 0 {
             fchown(&log, None, Some(Gid::ROOT))?;
         }
         log.set_permissions(fs::Permissions::from_mode(0o600))?;
+        // End a line that a power loss cut off, so that the next record stays readable.
+        let length = log.metadata()?.len();
+        let mut last = *b"\n";
+        if length > 0 {
+            log.read_exact_at(&mut last, length - 1)?;
+        }
+        if last != *b"\n" {
+            log.write_all(b"\n")?;
+        }
         Ok(log)
     }
     fn save(&self, s: &Snapshot) -> Result<()> {
@@ -197,7 +251,7 @@ impl Store {
             return Ok(Snapshot::default());
         }
         let targets = settings(SYSCTL)?;
-        for c in &snapshot.changes {
+        for c in snapshot.changes.iter().chain(&snapshot.unresolved) {
             ensure!(
                 targets.contains(&(c.key.as_str(), c.after)),
                 "Unknown snapshot key or target"
@@ -205,25 +259,30 @@ impl Store {
         }
         Ok(snapshot)
     }
-    fn restore(&self, changes: &[Change]) -> Vec<String> {
-        let mut issues = Vec::new();
+    fn restore(&self, changes: &[Change]) -> Restore {
+        let mut left = Restore::default();
         for c in changes.iter().rev() {
-            let result = (|| -> Result<()> {
+            let result = (|| -> Result<Option<&str>> {
                 let current = self.value(&c.key)?;
                 if current == c.before {
-                    return Ok(());
+                    return Ok(None);
                 }
                 if irreversible(&c.key) {
-                    bail!("requires reboot");
+                    return Ok(Some("requires reboot"));
                 }
-                ensure!(current == c.after, "changed since deployment, preserved");
-                self.write(&c.key, c.before)
+                if current != c.after {
+                    return Ok(Some("changed since deployment, preserved"));
+                }
+                self.write(&c.key, c.before)?;
+                Ok(None)
             })();
-            if let Err(e) = result {
-                issues.push(format!("{}: {e}", c.key));
+            match result {
+                Ok(None) => {}
+                Ok(Some(why)) => left.conflicts.push(format!("{}: {why}", c.key)),
+                Err(e) => left.failed.push((c.clone(), format!("{e:#}"))),
             }
         }
-        issues
+        left
     }
     fn execute(&self, action: Action<'_>, reason: &str) -> Result<Vec<String>> {
         ensure!(
@@ -238,11 +297,7 @@ impl Store {
             Err(e) if e.kind() == ErrorKind::NotFound => "balanced".into(),
             Err(e) => return Err(e.into()),
         };
-        let id = format!(
-            "{}-{}",
-            SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
-            std::process::id()
-        );
+        let id = history::id()?;
         let (op, target, mut snapshot) = match action {
             Action::Apply(name, sysctl) => {
                 profile(name)?;
@@ -257,29 +312,58 @@ impl Store {
                         boot: self.boot.clone(),
                         deployment: id.clone(),
                         changes,
+                        unresolved: vec![],
                     },
                 )
             }
-            Action::Recovery => ("recovery", "balanced", Snapshot::default()),
+            // Loaded again below, where a broken snapshot is an audited failure.
+            Action::Recovery => ("recovery", "balanced", self.load().unwrap_or_default()),
             Action::Reset => ("bypass", "balanced", Snapshot::default()),
         };
-        let mut event = json!({"id":id,"boot_id":self.boot,"source_deployment":snapshot.deployment,
-            "uid":geteuid().as_raw(),"sudo_uid":std::env::var("SUDO_UID").ok().and_then(|v|v.parse::<u32>().ok()),
-            "login_uid":super::read("/proc/self/loginuid"),"operation":op,"reason":reason,
-            "profile_before":prior,"target_profile":target,"sysctl":snapshot.changes});
+        let mut event = history::event(self, op)?;
+        event["id"] = json!(id);
+        event["reason"] = json!(reason);
+        event["profile_before"] = json!(prior);
+        event["target_profile"] = json!(target);
         let mut record = |phase: &str, details: &[String], state: &Snapshot| -> Result<()> {
             event["result"] = json!(phase);
             event["sysctl"] = json!(state.changes);
             event["source_deployment"] = json!(state.deployment);
             event["unix_time"] = json!(timestamp()?);
             event["phase"] = json!(phase);
+            let keys: Vec<_> = state.changes.iter().chain(&state.unresolved).collect();
+            event["keys"] = json!(keys.iter().map(|c| &c.key).collect::<Vec<_>>());
             if phase != "begin" {
-                event["profile_after"] = json!(super::read(&self.active));
+                let profile = super::read(&self.active);
+                let observed: Vec<_> = keys
+                    .iter()
+                    .map(|c| (c.key.as_str(), self.value(&c.key).ok(), c))
+                    .collect();
+                // Apply leaves every key at its target and the reset ones at the old value.
+                let found = observed
+                    .iter()
+                    .map(|(_, live, c)| {
+                        let wanted = if op == "apply" && phase == "complete" {
+                            c.after
+                        } else {
+                            c.before
+                        };
+                        live.map(|v| v == wanted)
+                    })
+                    .chain([profile
+                        .as_deref()
+                        .map(|p| p == target || phase == "failed" && p == prior)])
+                    .try_fold(true, |all, one| one.map(|one| all && one));
+                event["profile_after"] = json!(profile);
+                event["observed"] = observed
+                    .iter()
+                    .map(|(key, live, _)| (key.to_string(), json!(live)))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+                event["readback"] = json!(history::readback(found));
             }
             event["details"] = json!(details);
-            writeln!(log, "{event}")?;
-            log.sync_all()?;
-            Ok(())
+            history::append(&mut log, &event)
         };
         record("begin", &[], &snapshot)?;
         let mut issues = Vec::new();
@@ -290,6 +374,11 @@ impl Store {
                 Action::Apply(_, _) => {
                     if !snapshot.changes.is_empty() {
                         let last = self.load()?;
+                        // A key that is planned again no longer holds what that restore left.
+                        snapshot.unresolved = last.unresolved.clone();
+                        snapshot
+                            .unresolved
+                            .retain(|u| snapshot.changes.iter().all(|c| c.key != u.key));
                         self.save(&snapshot)?;
                         previous = Some(last);
                     }
@@ -310,9 +399,24 @@ impl Store {
                     }
                     atomic(&self.active, b"balanced\n", 0o644)?;
                     if matches!(action, Action::Recovery) {
-                        issues = self.restore(&snapshot.changes);
-                        // Never revisit a conflict after a later manual change.
-                        self.save(&Snapshot::default())?;
+                        let all = [&snapshot.unresolved[..], &snapshot.changes].concat();
+                        let left = self.restore(&all);
+                        issues = left.issues();
+                        // A conflict is final, so that a later manual change is never revisited.
+                        // A failed write stays for the next recovery.
+                        let unresolved: Vec<_> =
+                            left.failed.into_iter().map(|(change, _)| change).collect();
+                        let kept = if unresolved.is_empty() {
+                            Snapshot::default()
+                        } else {
+                            Snapshot {
+                                boot: self.boot.clone(),
+                                deployment: snapshot.deployment.clone(),
+                                changes: vec![],
+                                unresolved,
+                            }
+                        };
+                        self.save(&kept)?;
                     }
                 }
             }
@@ -321,7 +425,8 @@ impl Store {
         if let Err(e) = result {
             if let Some(last) = previous {
                 snapshot.changes.truncate(written);
-                issues.extend(self.restore(&snapshot.changes));
+                let left = self.restore(&snapshot.changes);
+                issues.extend(left.issues());
                 if let Err(save_error) =
                     self.save(if issues.is_empty() { &last } else { &snapshot })
                 {
@@ -377,9 +482,7 @@ fn record_recovery_boot(store: &Store) -> Result<()> {
     let event = json!({"operation":"recovery-boot","uid":0,"boot_id":store.boot,
         "unix_time":timestamp()?,"reason":"Local recovery image selected",
         "profile_before":profile,"profile_after":profile,"result":"authentication-required"});
-    writeln!(log, "{event}")?;
-    log.sync_all()?;
-    Ok(())
+    history::append(&mut log, &event)
 }
 
 pub fn absent() -> Result<Vec<String>> {
@@ -534,6 +637,61 @@ mod tests {
         assert_eq!(s.value("kernel.yama.ptrace_scope").unwrap(), 3);
         assert_eq!(s.value("kernel.unprivileged_bpf_disabled").unwrap(), 1);
     }
+    #[test]
+    fn a_failed_restore_is_kept_and_a_conflict_is_final() {
+        let d = tempfile::tempdir().unwrap();
+        let s = fixture(d.path());
+        s.execute(Action::Apply("developer", Some(false)), "apply")
+            .unwrap();
+        s.write("kernel.dmesg_restrict", 0).unwrap();
+        s.write("kernel.dmesg_restrict", 1).unwrap();
+        let blocked = s.path("kernel.kptr_restrict");
+        fs::remove_file(&blocked).unwrap();
+        s.write("fs.protected_fifos", 1).unwrap();
+        let issues = s.execute(Action::Recovery, "repair").unwrap();
+        assert_eq!(issues.len(), 2, "{issues:?}");
+        assert!(issues[0].starts_with("fs.protected_fifos: changed since"));
+        assert!(issues[1].contains("kept for the next recovery"));
+        // A later deployment does not forget it, and a conflict is never revisited.
+        fs::write(&blocked, "2").unwrap();
+        s.write("fs.protected_fifos", 2).unwrap();
+        s.write("kernel.sysrq", 1).unwrap();
+        s.execute(Action::Apply("developer", Some(false)), "again")
+            .unwrap();
+        assert!(s.execute(Action::Recovery, "retry").unwrap().is_empty());
+        assert_eq!(s.value("kernel.kptr_restrict").unwrap(), 0);
+        assert_eq!(s.value("fs.protected_fifos").unwrap(), 2);
+        let log = fs::read_to_string(s.state.join("audit.jsonl")).unwrap();
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["readback"], "confirmed");
+    }
+
+    #[test]
+    fn concurrent_and_cut_records_and_broken_snapshots() {
+        let d = tempfile::tempdir().unwrap();
+        let s = fixture(d.path());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| s.execute(Action::Apply("developer", Some(false)), "parallel"));
+            }
+        });
+        let path = s.state.join("audit.jsonl");
+        let log = fs::read_to_string(&path).unwrap();
+        assert_eq!(log.lines().count(), 8);
+        for line in log.lines() {
+            serde_json::from_str::<serde_json::Value>(line).unwrap();
+        }
+        fs::write(&path, format!("{log}{{\"cut")).unwrap();
+        let snapshot = s.state.join("last-sysctl.json");
+        let text = fs::read(&snapshot).unwrap();
+        fs::write(&snapshot, &text[..text.len() / 2]).unwrap();
+        assert!(s.execute(Action::Recovery, "repair").is_err());
+        assert_eq!(s.value("kernel.kptr_restrict").unwrap(), 2);
+        let log = fs::read_to_string(&path).unwrap();
+        assert!(log.lines().any(|l| l == "{\"cut"));
+        assert!(log.lines().last().unwrap().contains(r#""result":"failed""#));
+    }
+
     #[test]
     fn rollback_on_profile_write_error() {
         let d = tempfile::tempdir().unwrap();

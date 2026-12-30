@@ -1,16 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Only change files owned by these operations. Never restart a live user manager.
-use super::{SYSCTL, Store, atomic, irreversible, settings, timestamp};
+use super::{SYSCTL, Store, atomic, history, irreversible, settings, timestamp};
 use crate::meets;
 use anyhow::{Context, Result, bail, ensure};
 use rustix::process::geteuid;
 use serde_json::json;
-use std::{
-    fs,
-    io::{ErrorKind, Write},
-    path::Path,
-    process::Command,
-};
+use std::{fs, io::ErrorKind, path::Path, process::Command};
 
 const SESSION: &str = "/etc/systemd/system/user@.service.d/60-tungral.conf";
 const LIMITS: &str = "/etc/security/limits.d/60-tungral.conf";
@@ -76,23 +71,65 @@ fn change_all(
     needed: impl Fn(&Path, Option<&str>) -> Result<bool>,
     reload: impl Fn() -> Result<()>,
 ) -> Result<()> {
-    let mut log = store.open_log()?;
+    // Inside an operation that only closes something, a log that fails is only warned about.
+    let mut log = if history::unrecorded() {
+        None
+    } else {
+        match store.open_log() {
+            Ok(log) => Some(log),
+            Err(e) if history::closing() => {
+                history::warn(&e);
+                None
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let present: Vec<bool> = files
         .iter()
         .map(|(path, _)| path.symlink_metadata().is_ok())
         .collect();
+    let found: Vec<_> = files.iter().map(|(path, _)| current(path).ok()).collect();
+    let event = history::event(store, operation)?;
     let mut record = |result: &str, error: Option<&str>| -> Result<()> {
-        for ((path, target), present) in files.iter().zip(&present) {
-            writeln!(
-                log,
-                "{}",
-                json!({"unix_time":timestamp()?,"boot_id":store.boot,
-                "uid":geteuid().as_raw(),"sudo_uid":std::env::var("SUDO_UID").ok(),
-                "operation":operation,"reason":if target.is_some() {"explicit activation"} else {"explicit rollback"},
-                "path":path,"before":present,"after":path.exists(),"result":result,"error":error})
-            )?;
+        for (((path, target), present), found) in files.iter().zip(&present).zip(&found) {
+            let mut event = event.clone();
+            event["unix_time"] = json!(timestamp()?);
+            event["reason"] = json!(if target.is_some() {
+                "explicit activation"
+            } else {
+                "explicit rollback"
+            });
+            event["path"] = json!(path);
+            event["before"] = json!(present);
+            event["after"] = json!(path.exists());
+            event["phase"] = json!(if result == "begin" {
+                "begin"
+            } else {
+                "outcome"
+            });
+            event["result"] = json!(result);
+            event["error"] = json!(error);
+            if result != "begin" {
+                // Success leaves the target, or a file that was not ours to change. A failure
+                // leaves what was there before.
+                let now = current(path).ok();
+                let matches = now.as_ref().zip(found.as_ref()).map(|(now, before)| {
+                    now == before || result == "complete" && now.as_deref() == *target
+                });
+                event["readback"] = json!(history::readback(matches));
+            }
+            let Some(open) = &mut log else {
+                break;
+            };
+            if let Err(e) = history::append(open, &event) {
+                if !history::closing() {
+                    return Err(e);
+                }
+                history::warn(&e);
+                log = None;
+            }
         }
-        Ok(log.sync_all()?)
+        Ok(())
     };
     record("begin", None)?;
     let result = (|| -> Result<()> {
@@ -466,6 +503,21 @@ mod tests {
     use std::{cell::Cell, path::PathBuf};
 
     #[test]
+    fn a_closing_transaction_does_not_need_the_log() {
+        let f = fixture();
+        let path = f.drop_in.with_file_name("closing");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // A file in place of the directory cannot be written, also not by root.
+        fs::write(&f.store.state, "").unwrap();
+        let files = [(path.clone(), Some("mark".to_owned()))];
+        let apply = || owned_transaction(&f.store, "test", &files, &["mark"], || Ok(()));
+        assert!(apply().is_err());
+        assert!(!path.exists());
+        history::record(&f.store, "test", &[], true, apply, || Some(true)).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "mark");
+    }
+
+    #[test]
     fn a_transaction_is_applied_again_after_rollback() {
         let f = fixture();
         let first = f.drop_in.with_file_name("first");
@@ -665,6 +717,20 @@ mod tests {
         assert_eq!(log.lines().count(), 18);
         assert!(log.contains("\"result\":\"failed\""));
         assert!(log.contains("limits.d/control.conf"));
+        let rows: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for row in &rows {
+            assert!(
+                row["id"].is_string() && row["login_uid"].is_string(),
+                "{row}"
+            );
+            let outcome = row["phase"] == "outcome";
+            assert_eq!(row["readback"] == "confirmed", outcome, "{row}");
+        }
+        assert_eq!(rows[0]["id"], rows[3]["id"]);
+        assert_ne!(rows[0]["id"], rows[6]["id"]);
     }
 
     #[test]

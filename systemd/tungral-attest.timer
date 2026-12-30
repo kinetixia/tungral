@@ -8,3 +8,5 @@ AccuracySec=30s
 
 [Install]
 WantedBy=timers.target
+# A suspend voids the last result, and timers alone leave that for up to an hour.
+Also=tungral-attest-resume.service

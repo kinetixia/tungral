@@ -2,14 +2,18 @@
 //! Load the nftables policy, keep it across reboots on request and open timed portal exceptions.
 use crate::apt;
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::{ErrorKind, Write},
     path::Path,
     process::{Command, Stdio},
 };
-use tungral_kernel::deployment::managed::{self, FIREWALL, FIREWALL_MARK};
+use tungral_kernel::deployment::{
+    history,
+    managed::{self, FIREWALL, FIREWALL_MARK},
+};
 
 const NFT: &str = "/usr/sbin/nft";
 const TIME_ACCOUNTS: [&str; 3] = ["systemd-timesync", "_chrony", "ntpsec"];
@@ -239,6 +243,29 @@ fn commit(tunnel: bool, persist: bool, allow_blocked_sources: bool) -> Result<()
     Ok(())
 }
 
+/// Whether the loaded table is the committed policy. None when nft cannot tell.
+fn committed(tunnel: bool) -> Option<bool> {
+    committed_state(table_loaded(), tunnel, || {
+        let chain = Command::new(NFT)
+            .args(["list", "chain", "inet", "tungral", "output"])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&chain.stdout).into_owned())
+    })
+}
+
+fn committed_state(
+    loaded: Result<bool, &str>,
+    tunnel: bool,
+    chain: impl FnOnce() -> Option<String>,
+) -> Option<bool> {
+    if !loaded.ok()? {
+        return Some(false);
+    }
+    Some(is_tunnel(&chain()?) == tunnel)
+}
+
 fn portal(interface: &str, minutes: u8) -> Result<()> {
     ensure!(
         valid_interface(interface) && Path::new("/sys/class/net").join(interface).exists(),
@@ -389,8 +416,26 @@ pub fn run(request: Request) -> Result<()> {
             tunnel,
             persist,
             allow_blocked_sources,
-        } => commit(tunnel, persist, allow_blocked_sources),
-        Request::Offline { account, offline } => crate::offline::switch(account, offline),
+        } => {
+            let mut keys = vec!["inet tungral".to_owned()];
+            keys.extend(persist.then(|| FIREWALL.to_owned()));
+            history::recorded(
+                "firewall-commit",
+                &keys,
+                || commit(tunnel, persist, allow_blocked_sources),
+                || committed(tunnel),
+            )
+        }
+        Request::Offline { account, offline } => {
+            let keys = [format!("account {}", account.escape_default())];
+            let run = || crate::offline::switch(account, offline);
+            let verify = || crate::offline::holds(account, offline);
+            if offline {
+                history::recorded_closing("firewall-offline", &keys, run, verify)
+            } else {
+                history::recorded("firewall-online", &keys, run, verify)
+            }
+        }
         Request::NoPersist => {
             ensure!(
                 crate::offline::recorded()?.is_empty(),
@@ -400,8 +445,147 @@ pub fn run(request: Request) -> Result<()> {
             println!("The saved policy is removed. Loaded rules stay until reload or reboot.");
             Ok(())
         }
-        Request::Portal { interface, minutes } => portal(interface, minutes),
+        Request::Portal { interface, minutes } => {
+            ensure!(valid_interface(interface), "No such interface: {interface}");
+            let keys = [
+                format!("portal_ifs {interface}"),
+                format!("resolver settings of {interface}"),
+            ];
+            history::recorded(
+                "firewall-portal",
+                &keys,
+                || portal(interface, minutes),
+                || {
+                    let listed = listing(&["list", "set", "inet", "tungral", "portal_ifs"]).ok()?;
+                    Some(listed.to_string().contains(&format!("\"{interface}\"")))
+                },
+            )
+        }
     }
+}
+
+/// The objects of one table listing by kind and name, without handles and set members.
+/// The rules of a chain keep their order.
+fn canonical(listing: &Value) -> Option<BTreeMap<String, Vec<Value>>> {
+    let mut objects = BTreeMap::<String, Vec<Value>>::new();
+    for item in listing["nftables"].as_array()? {
+        let (kind, object) = item.as_object()?.iter().next()?;
+        if kind == "metainfo" {
+            continue;
+        }
+        let mut object = object.as_object()?.clone();
+        object.remove("handle");
+        if kind == "set" || kind == "map" {
+            object.remove("elem");
+        }
+        let name = object.get(if kind == "rule" { "chain" } else { "name" });
+        let key = format!(
+            "{kind} {}",
+            name.and_then(Value::as_str).unwrap_or_default()
+        );
+        objects.entry(key).or_default().push(Value::Object(object));
+    }
+    Some(objects)
+}
+
+/// What the loaded table has beyond a shipped policy and what it lacks.
+fn differences(live: &Value, expected: &Value) -> Option<Vec<String>> {
+    let (live, expected) = (canonical(live)?, canonical(expected)?);
+    let mut found = Vec::new();
+    let names: BTreeSet<_> = live.keys().chain(expected.keys()).collect();
+    for name in names {
+        if live.get(name) != expected.get(name) {
+            let count = |side: &BTreeMap<String, Vec<Value>>| side.get(name).map_or(0, Vec::len);
+            found.push(format!(
+                "{name}: {} loaded, {} in the shipped policy",
+                count(&live),
+                count(&expected)
+            ));
+        }
+    }
+    Some(found)
+}
+
+/// The listing that a policy file gives in an empty network namespace of its own.
+fn expected(path: &str) -> Option<Value> {
+    let script = r#""$0" -f "$1" && exec "$0" -j -n list table inet tungral"#;
+    let output = Command::new("/usr/bin/timeout")
+        .args([
+            "10",
+            "/usr/bin/unshare",
+            "--net",
+            "/bin/sh",
+            "-c",
+            script,
+            NFT,
+            path,
+        ])
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+fn compare(live: &Value, shipped: &[(&str, Option<Value>)]) -> Value {
+    let policy = |hook: &str| {
+        live["nftables"]
+            .as_array()?
+            .iter()
+            .filter_map(|v| v.get("chain"))
+            .find(|c| c["hook"] == hook && c["type"] == "filter")?
+            .get("policy")
+            .cloned()
+    };
+    let mut report = json!({"input":policy("input"),"forward":policy("forward"),
+        "output":policy("output"),"state":"unknown","policy":null,"differences":[]});
+    let mut closest: Option<Vec<String>> = None;
+    let mut complete = true;
+    for (name, listing) in shipped {
+        match listing.as_ref().and_then(|l| differences(live, l)) {
+            Some(found) if found.is_empty() => {
+                report["state"] = json!("match");
+                report["policy"] = json!(name);
+                return report;
+            }
+            Some(found) if closest.as_ref().is_none_or(|c| found.len() < c.len()) => {
+                closest = Some(found);
+            }
+            Some(_) => {}
+            None => complete = false,
+        }
+    }
+    match closest {
+        Some(found) if complete => {
+            report["state"] = json!("differs");
+            report["differences"] = json!(found);
+            report["action"] = json!(
+                "The loaded table inet tungral is not a shipped policy. Compare `sudo nft list table inet tungral` with the policy. To remove your changes run `sudo nft delete table inet tungral`, then `sudo tungral firewall --commit` with the options you used before"
+            );
+        }
+        _ => report["reason"] = json!("A shipped policy cannot be read or loaded for comparison"),
+    }
+    report
+}
+
+/// The chain policies of the loaded table and whether its rules are exactly those of a shipped
+/// policy. `state` is `match`, `differs`, `absent` or `unknown`. Needs root.
+pub fn evidence() -> Value {
+    let unread = |reason: &str| json!({"input":null,"forward":null,"output":null,"state":"unknown","reason":reason});
+    match table_loaded() {
+        Ok(true) => {}
+        Ok(false) => {
+            return json!({"input":null,"forward":null,"output":null,"state":"absent"});
+        }
+        Err(reason) => return unread(reason),
+    }
+    let Ok(live) = listing(&["list", "table", "inet", "tungral"]) else {
+        return unread("The loaded table cannot be listed");
+    };
+    let shipped = ["tungral", "tunnel"].map(|name| {
+        let path = format!("/usr/local/share/tungral/configs/nftables/{name}.nft");
+        (name, expected(&path))
+    });
+    compare(&live, &shipped)
 }
 
 /// None for a part means that it could not be read.
@@ -516,7 +700,68 @@ pub fn warnings() -> Vec<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+
+    #[test]
+    fn a_commit_is_read_back_from_the_loaded_chain() {
+        let chain = |rules: &str| Some(rules.to_owned());
+        let tunnel = r#"oifname != "wg0" drop"#;
+        assert_eq!(
+            committed_state(Ok(true), true, || chain(tunnel)),
+            Some(true)
+        );
+        assert_eq!(
+            committed_state(Ok(true), false, || chain(tunnel)),
+            Some(false)
+        );
+        assert_eq!(
+            committed_state(Ok(true), false, || chain("accept")),
+            Some(true)
+        );
+        assert_eq!(committed_state(Ok(false), false, || None), Some(false));
+        assert_eq!(committed_state(Ok(true), false, || None), None);
+        assert_eq!(committed_state(Err("unknown"), false, || None), None);
+    }
+
+    #[test]
+    fn only_the_shipped_rules_match() {
+        let table = |rules: &[Value], handle: u32, elem: Value| {
+            let mut items = vec![
+                json!({"metainfo":{}}),
+                json!({"table":{"family":"inet","name":"tungral","handle":handle}}),
+                json!({"chain":{"name":"input","type":"filter","hook":"input","policy":"drop"}}),
+                json!({"set":{"name":"offline_uids","type":"uid","elem":elem}}),
+            ];
+            items.extend(rules.iter().enumerate().map(
+                |(i, expr)| json!({"rule":{"chain":"input","handle":handle + i as u32,"expr":expr}}),
+            ));
+            json!({ "nftables": items })
+        };
+        let lo = json!([{"match":"lo"},{"accept":null}]);
+        let drop = json!([{"match":"invalid"},{"drop":null}]);
+        let shipped = [(
+            "tungral",
+            Some(table(&[lo.clone(), drop.clone()], 1, json!([]))),
+        )];
+        let judge = |live: &Value| compare(live, &shipped)["state"].clone();
+        // Handles and set members are not part of the policy.
+        let live = table(&[lo.clone(), drop.clone()], 40, json!([1000]));
+        assert_eq!(judge(&live), "match");
+        assert_eq!(compare(&live, &shipped)["input"], "drop");
+        let accept = json!([{"accept":null}]);
+        for rules in [
+            vec![accept.clone(), lo.clone(), drop.clone()],
+            vec![lo.clone(), drop.clone(), accept],
+            vec![drop.clone(), lo.clone()],
+            vec![lo.clone()],
+        ] {
+            assert_eq!(judge(&table(&rules, 1, json!([]))), "differs", "{rules:?}");
+        }
+        let unread = [("tungral", None)];
+        assert_eq!(compare(&live, &unread)["state"], "unknown");
+        let half = [shipped[0].clone(), ("tunnel", None)];
+        let other = table(&[lo], 1, json!([]));
+        assert_eq!(compare(&other, &half)["state"], "unknown");
+    }
 
     #[test]
     fn set_listings_become_nft_input() {

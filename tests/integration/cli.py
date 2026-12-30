@@ -5,6 +5,7 @@ import configparser
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
@@ -298,6 +299,73 @@ def check_attestation_unit():
     assert any(row[:2] == ["u", "tungral-attest"] for row in accounts)
 
 
+def check_markdown():
+    """Both formats list the same controls with the same mappings and statuses."""
+    rows = json.loads(invoke("audit", "--cis", "--stig"))["controls"]
+    table = [line.split(" | ") for line in invoke("audit", "--cis", "--stig", "--markdown").splitlines()
+             if line.startswith("| TG-")]
+    assert [cells[0][2:] for cells in table] == [row["control_id"] for row in rows]
+    for cells, row in zip(table, rows):
+        assert json.loads(cells[1].replace("&#124;", "|").replace("&lt;", "<")) == row["mapping"], cells
+        assert (cells[2], cells[3]) == (row["severity"], row["status"]), (cells, row)
+
+
+def audit_rows(setup, namespace):
+    """Audit rows after a setup script, in a private namespace."""
+    script = f'{setup}\nexec "$0" audit --cis'
+    process = subprocess.run([*namespace, script, BIN], text=True, capture_output=True, timeout=60)
+    assert process.returncode == 0, process.stderr
+    return {row["control_id"]: row for row in json.loads(process.stdout)["controls"]}
+
+
+def check_firewall_row():
+    policy = ROOT / "configs/nftables"
+    share = "/usr/local/share/tungral/configs/nftables"
+    namespace = ["unshare", "--user", "--map-root-user", "--mount", "--net", "--propagation", "private", "sh", "-c"]
+    setup = f"""mount -t tmpfs tmpfs /usr/local/share && mkdir -p {share} && cp {policy}/*.nft {share}/ || exit 125
+/usr/sbin/nft -f {share}/{{}}.nft || exit 125"""
+
+    def row(name, *extra):
+        return audit_rows("\n".join([setup.format(name), *extra]), namespace)["TG-FW-01"]
+
+    for name in ("tungral", "tunnel"):
+        found = row(name, "/usr/sbin/nft 'add element inet tungral offline_uids { 0 }' || exit 125")
+        assert (found["status"], found["evidence"]["policy"]) == ("pass", name), found
+    for extra in ("add rule inet tungral input accept", "insert rule inet tungral output accept",
+                  "add chain inet tungral late { type filter hook input priority 10; policy accept; }",
+                  "add table inet tungral { flags dormant; }"):
+        found = row("tungral", f"/usr/sbin/nft '{extra}' || exit 125")
+        assert found["status"] in {"fail", "unknown"}, (extra, found)
+        assert "flags" in extra or found["status"] == "fail", (extra, found)
+    assert row("closed")["status"] == "fail"
+    absent = audit_rows("/usr/sbin/nft flush ruleset || exit 125", namespace)["TG-FW-01"]
+    assert (absent["status"], absent["evidence"]["state"]) == ("fail", "absent"), absent
+    unread = audit_rows(setup.format("tungral") + f"\nrm {share}/*.nft", namespace)["TG-FW-01"]
+    assert unread["status"] == "unknown", unread
+
+
+def check_account_acl():
+    """A read ACL on the password file leaves its mode safe."""
+    namespace = ["unshare", "--mount", "--propagation", "private", "sh", "-c"]
+    setup = """mount -t tmpfs tmpfs /etc && chmod 755 /etc || exit 125
+for f in passwd group; do echo root:x:0:0:r:/root:/bin/sh > /etc/$f && chmod 644 /etc/$f || exit 125; done
+: > /etc/shadow && : > /etc/gshadow && chmod 640 /etc/shadow /etc/gshadow || exit 125"""
+
+    def statuses(extra):
+        rows = audit_rows(f"{setup}\n{extra}", namespace)
+        return {key: rows[key]["status"] for key in rows if key == "TG-/etc" or key.startswith("TG-/etc/")}
+
+    clean = statuses(":")
+    assert len(clean) == 5 and set(clean.values()) == {"pass"}, clean
+    for extra, control in (("setfacl -m u:65534:r /etc/shadow", "TG-/etc/shadow"),
+                           ("setfacl -m g:65534:r /etc/gshadow", "TG-/etc/gshadow"),
+                           ("setfacl -m u:65534:rw /etc/passwd", "TG-/etc/passwd"),
+                           ("setfacl -d -m u:65534:r /etc", "TG-/etc"),
+                           ("chmod 660 /etc/gshadow", "TG-/etc/gshadow")):
+        found = statuses(f"{extra} || exit 125")
+        assert found[control] == "fail", (extra, found)
+
+
 manifest = tomllib.loads((ROOT / "crates/tungral-cli/Cargo.toml").read_text())
 assert manifest["package"]["description"] in invoke("--help")
 assert "WireGuard" in invoke("firewall", "--help")
@@ -318,7 +386,7 @@ invoke("wifi", "--uuid", "not-a-uuid", "--commit", ok=False)
 invoke("radio", "other", "on", ok=False)
 invoke("sandbox", "run", "--profile", "invalid", "--", "/usr/bin/true", ok=False)
 invoke("attest", "--trust", "/nonexistent", ok=False)
-assert state["attestation_status"] in {"valid", "failed", "unavailable"}
+assert state["attestation_status"] in {"valid", "failed", "stale", "unavailable"}
 assert (state["attestation"] is True) == (state["attestation_status"] == "valid")
 assert state["wids_status"] in {"unconfigured", "inactive", "no_recent_frames", "monitoring"}
 assert state["temporary_homes"] is None or all(h.startswith("/home/") for h in state["temporary_homes"])
@@ -350,8 +418,15 @@ controls = baseline["controls"]
 assert len(controls) >= 20
 for row in controls:
     assert {"control_id", "severity", "status", "evidence"} <= row.keys()
-    assert len(row["mapping"]) == 2 and row["status"] in {"pass", "fail", "not_applicable"}
-assert "TG-AA-01" in invoke("audit", "--cis", "--markdown")
+    assert row["status"] in {"pass", "fail", "unknown", "not_applicable"}
+    cis, stig = row["mapping"]
+    assert cis.startswith("CIS topic: ") and "not an item of" in cis, cis
+    assert stig.startswith("STIG topic: ") and "not a DISA STIG item" in stig and "NIST SP 800-53 " in stig, stig
+check_markdown()
+if os.geteuid() != 0:
+    statuses = {row["control_id"]: row["status"] for row in controls}
+    assert statuses["TG-FW-01"] in {"unknown", "not_applicable"}, statuses["TG-FW-01"]
+    invoke("audit", "--cis", "--strict", ok=False)
 evidence = {row["control_id"]: row["evidence"] for row in controls}
 assert evidence["TG-LSM-01"].keys() == {"report", "active_lsms", "unit_state", "pins", "service",
                                         "sample_age_seconds", "mode"}
@@ -376,12 +451,20 @@ else:
     check_session_policy()
     check_boot_evidence()
     check_storage_residue()
+    if Path("/usr/sbin/nft").exists():
+        check_firewall_row()
+    else:
+        print("SKIP: nft is not installed, firewall row not checked", file=sys.stderr)
+if os.geteuid() == 0 and shutil.which("setfacl"):
+    check_account_acl()
+else:
+    print("SKIP: account ACLs need root and setfacl, not checked", file=sys.stderr)
 check_saved_requests()
 status = subprocess.run([BIN, "amnesia", "status"], text=True, capture_output=True, timeout=30)
 storage = json.loads(status.stdout)
 assert set(storage) == {"state", "requested", "configured", "home", "recovery_boot", "issues",
                         "mounts", "user_runtime", "swap_active", "scrub_unit", "swap", "init_on_free",
-                        "hibernation_possible"}, storage
+                        "hibernation_possible", "previous_scrub"}, storage
 assert storage["state"] in {"off", "active", "degraded", "pending_reboot", "recovery"}
 assert (status.returncode == 0) == (storage["state"] != "degraded"), status.stderr
 assert {"/tmp", "/var/tmp", "/run/user"} <= storage["mounts"].keys()
@@ -396,7 +479,9 @@ assert {"boot", "logind", "tpm", "apparmor", "lsm", "lsm_unit", "active_lsms", "
 if doctor["active_lsms"] is not None and "bpf" not in doctor["active_lsms"].split(","):
     assert any("bpf is not in the active LSM list" in s for s in doctor["warnings"])
 assert len(doctor["tpm"]["devices"]) == 2
-if not doctor["boot"]["dm_verity_root"]:
+assert doctor["boot"]["uki_file"]["booted_image"] in {"yes", "no", "unknown"}
+assert doctor["boot"]["verity_tree"]["state"] == "not_requested"
+if not doctor["boot"]["running"]["dm_verity_root"]:
     assert any("HIGH:" in s for s in doctor["warnings"])
 if not doctor["runtimes"]["gvisor"]:
     invoke("sandbox", "run", "--profile", "balanced", "--vm", "auto", "--", "/usr/bin/true", ok=False)

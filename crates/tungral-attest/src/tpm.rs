@@ -8,6 +8,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
 };
+use tungral_kernel::evidence::{self, Observation};
 
 /// The selection of a baseline without `pcr.list`.
 const BASE: [u8; 6] = [0, 2, 4, 7, 11, 12];
@@ -150,6 +151,11 @@ pub fn collect(tcti: &str, dir: &Path) -> Result<bool> {
     fs::write(dir.join("pcr.bin"), values)?;
     fs::write(dir.join("pcr.list"), selection(&set) + "\n")?;
     fs::write(dir.join("manifest"), manifest(dir)?.1)?;
+    // tpm2_readpublic creates its output with mode 0660 and a strict umask narrows the others.
+    // The attestation service has to read these files, and none of them is secret.
+    for name in ["ak.pem", "pcr.bin", "pcr.list", "manifest"] {
+        fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o644))?;
+    }
     for name in ["current.bin", "first-boot.bin", "first-boot.count"] {
         fs::remove_file(dir.join(name))?;
     }
@@ -186,11 +192,11 @@ enum Source<'a> {
 }
 
 impl Source<'_> {
-    fn report(&self, verified: bool) -> serde_json::Value {
+    fn report(&self, verified: bool, seen: Option<&Observation>) -> serde_json::Value {
         match self {
-            Self::Hardware(device) => {
-                serde_json::json!({"state":if verified {"valid"} else {"failed"},"device":device})
-            }
+            Self::Hardware(device) => serde_json::json!({
+                "state":if verified {"valid"} else {"failed"},"device":device,"observed":seen
+            }),
             Self::Simulator(socket) => {
                 serde_json::json!({"state":"simulated","verified":verified,"socket":socket})
             }
@@ -201,7 +207,7 @@ impl Source<'_> {
 /// Verify a device quote. Only the installed trust directory may update the shared result.
 pub fn hardware(device: &str, trust: &Path, cache: bool) -> Result<()> {
     ensure!(
-        matches!(device, "/dev/tpmrm0" | "/dev/tpm0")
+        tungral_kernel::tpm_index(device).is_some()
             && fs::symlink_metadata(device)?.file_type().is_char_device(),
         "Invalid hardware device"
     );
@@ -209,9 +215,12 @@ pub fn hardware(device: &str, trust: &Path, cache: bool) -> Result<()> {
         !cache || trust == Path::new(TRUST),
         "Only the installed baseline may update hardware status"
     );
+    // Taken before the quote, so that a device replaced or a suspend during it voids the result.
+    let seen = evidence::observe(device);
     let result = verify(trust, &format!("device:{device}")).map(|_| ());
     if cache {
-        record(Source::Hardware(device), result.is_ok())?;
+        let seen = seen.context("Cannot identify the TPM device, no result was recorded")?;
+        record(Source::Hardware(device), result.is_ok(), Some(&seen))?;
     }
     result
 }
@@ -231,15 +240,20 @@ pub fn simulated(socket: &Path, trust: &Path) -> Result<()> {
         "Use a separate test baseline"
     );
     let result = verify(&trust, &format!("swtpm:path={path}")).map(|_| ());
-    record(Source::Simulator(socket), result.is_ok())?;
+    record(Source::Simulator(socket), result.is_ok(), None)?;
     result
 }
 
-fn record(source: Source<'_>, verified: bool) -> Result<()> {
-    record_in(source, verified, Path::new("/run/tungral-attest"))
+fn record(source: Source<'_>, verified: bool, seen: Option<&Observation>) -> Result<()> {
+    record_in(source, verified, seen, Path::new("/run/tungral-attest"))
 }
 
-fn record_in(source: Source<'_>, verified: bool, hardware_dir: &Path) -> Result<()> {
+fn record_in(
+    source: Source<'_>,
+    verified: bool,
+    seen: Option<&Observation>,
+    hardware_dir: &Path,
+) -> Result<()> {
     let (path, mode) = match source {
         Source::Hardware(_) => {
             fs::create_dir_all(hardware_dir).context("Cannot create hardware status directory")?;
@@ -253,7 +267,7 @@ fn record_in(source: Source<'_>, verified: bool, hardware_dir: &Path) -> Result<
     };
     let mut tmp =
         tempfile::NamedTempFile::new_in(path.parent().context("Missing status directory")?)?;
-    serde_json::to_writer(&mut tmp, &source.report(verified))?;
+    serde_json::to_writer(&mut tmp, &source.report(verified, seen))?;
     tmp.as_file()
         .set_permissions(fs::Permissions::from_mode(mode))?;
     tmp.persist(path)?;
@@ -262,7 +276,7 @@ fn record_in(source: Source<'_>, verified: bool, hardware_dir: &Path) -> Result<
 
 pub fn quote(device: &str) -> Result<serde_json::Value> {
     ensure!(
-        matches!(device, "/dev/tpmrm0" | "/dev/tpm0")
+        tungral_kernel::tpm_index(device).is_some()
             && fs::symlink_metadata(device)?.file_type().is_char_device(),
         "Invalid TPM"
     );
@@ -386,16 +400,25 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("run/tungral-attest");
         let socket = root.path().join("test.sock");
-        record_in(Source::Simulator(&socket), true, &dir).unwrap();
+        record_in(Source::Simulator(&socket), true, None, &dir).unwrap();
         assert!(!dir.exists());
+        let seen = Observation {
+            boot_id: "a".into(),
+            device_number: 1,
+            node_inode: 2,
+            sysfs_inode: 3,
+            boot_ms: 4,
+            suspended_ms: 0,
+            suspends: None,
+        };
         for (verified, expected) in [(true, "valid"), (false, "failed")] {
-            record_in(Source::Hardware("/dev/tpmrm0"), verified, &dir).unwrap();
+            record_in(Source::Hardware("/dev/tpmrm0"), verified, Some(&seen), &dir).unwrap();
             let status = dir.join("status.json");
             let value: serde_json::Value =
                 serde_json::from_slice(&fs::read(&status).unwrap()).unwrap();
             assert_eq!(
                 value,
-                serde_json::json!({"state":expected,"device":"/dev/tpmrm0"})
+                serde_json::json!({"state":expected,"device":"/dev/tpmrm0","observed":seen})
             );
             assert_eq!(
                 fs::metadata(status).unwrap().permissions().mode() & 0o777,
@@ -409,7 +432,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("tungral-attest");
         fs::write(&path, "occupied").unwrap();
-        let err = record_in(Source::Hardware("/dev/tpm0"), true, &path).unwrap_err();
+        let err = record_in(Source::Hardware("/dev/tpm0"), true, None, &path).unwrap_err();
         assert!(err.to_string().contains("hardware status directory"));
         assert_eq!(fs::read_to_string(path).unwrap(), "occupied");
     }
@@ -419,7 +442,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let socket = d.path().join("test.sock");
         for verified in [true, false] {
-            record(Source::Simulator(&socket), verified).unwrap();
+            record(Source::Simulator(&socket), verified, None).unwrap();
             let report: serde_json::Value =
                 serde_json::from_slice(&fs::read(d.path().join("test.sock.tungral.json")).unwrap())
                     .unwrap();

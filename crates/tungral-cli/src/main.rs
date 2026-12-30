@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 #![forbid(unsafe_code)]
 mod audit;
+mod boot;
 mod diagnostics;
 mod emergency;
+mod launchers;
+mod measured;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use std::{
@@ -118,6 +121,12 @@ enum Action {
         /// With --prepare-uki, also sign this boot argument. Review it first. Repeat per argument.
         #[arg(long, requires = "prepare_uki", value_name = "ARG")]
         unlisted_argument: Vec<String>,
+    },
+    /// Show recorded administrative operations as JSON, newest first (admin).
+    History {
+        /// Settle an interrupted operation after checking its result.
+        #[arg(long, value_name = "ID")]
+        acknowledge: Option<String>,
     },
     #[command(hide = true)]
     RecoveryBoot,
@@ -395,7 +404,8 @@ fn main() -> Result<()> {
                 eprintln!("Storage policy saved for the next boot. Save work before rebooting.");
             }
             match deployment::storage::status() {
-                Ok(report) => {
+                Ok(mut report) => {
+                    report["previous_scrub"] = tungral_amnesia::scrub::previous();
                     if action == "on" {
                         for warning in deployment::storage::residue_warnings(&report) {
                             eprintln!("Warning: {warning}");
@@ -496,6 +506,13 @@ fn main() -> Result<()> {
                 eprintln!("Preview only. Use --commit to apply the selected changes.");
             }
         }
+        Action::History { acknowledge } => match acknowledge {
+            Some(id) => deployment::history::acknowledge(&id)?,
+            None => println!(
+                "{}",
+                serde_json::to_string_pretty(&deployment::history::history()?)?
+            ),
+        },
         Action::RecoveryBoot => deployment::log_recovery_boot()?,
         Action::Recovery { reason } => recover(Operation::Recovery, &reason)?,
         Action::Bypass { reason } => recover(Operation::Reset, &reason)?,
@@ -591,7 +608,7 @@ fn main() -> Result<()> {
             baseline,
         } => {
             if let Some(dir) = baseline {
-                let tcti = tpm::tcti(kernel::tpm_device(), swtpm.as_deref())?;
+                let tcti = tpm::tcti(kernel::tpm_device().as_deref(), swtpm.as_deref())?;
                 if tpm::collect(&tcti, &dir)? {
                     println!(
                         "Baseline ready. Check it, sign {}/manifest and add trusted.gpg.",
@@ -606,7 +623,7 @@ fn main() -> Result<()> {
                 println!("simulated: test quote verified. No hardware status was recorded.");
             } else {
                 let device = kernel::tpm_device().context("unavailable: no hardware TPM device")?;
-                tpm::hardware(device, &trust.unwrap_or_else(|| tpm::TRUST.into()), record)
+                tpm::hardware(&device, &trust.unwrap_or_else(|| tpm::TRUST.into()), record)
                     .context("failed: hardware quote verification failed")?;
                 println!("valid: hardware quote, nonce and PCR baseline verified.");
             }
@@ -679,6 +696,8 @@ mod tests {
             "audit --strict",
             "audit --cis --stig --markdown",
             "doctor",
+            "history",
+            "history --acknowledge 1-2",
         ] {
             Cli::try_parse_from(std::iter::once("tungral").chain(command.split_whitespace()))
                 .unwrap();

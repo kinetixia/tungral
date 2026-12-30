@@ -17,6 +17,8 @@ profile tungrald /usr/local/bin/tungrald flags=(attach_disconnected) {
 
     /etc/tungral/{active,wids.json} r,
     /run/tungral-{attest,wids,lsm}/status.json r,
+    /proc/sys/kernel/random/boot_id r,
+    /sys/power/suspend_stats/success r,
     /proc/cmdline r,
     owner /proc/@{pid}/{mountinfo,cgroup} r,
     /sys/fs/cgroup/{,**/}cpu.max r,

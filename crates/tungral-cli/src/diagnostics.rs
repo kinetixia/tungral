@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
+use crate::boot;
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::FileTypeExt, path::PathBuf, process::Command};
+use std::{
+    fs,
+    os::unix::fs::FileTypeExt,
+    path::{Path, PathBuf},
+    process::Command,
+};
 use tungral_kernel::deployment::{managed::PUBLISHED_SESSION, sessions};
 use tungral_kernel::{apparmor, host, read};
 
@@ -23,7 +29,7 @@ pub fn command(tool: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-fn passed(state: &Value, name: &str) -> bool {
+pub(crate) fn passed(state: &Value, name: &str) -> bool {
     state["checks"].as_array().is_some_and(|checks| {
         checks
             .iter()
@@ -174,23 +180,25 @@ fn helper_warning(status: &Value) -> Option<&'static str> {
     }
 }
 
+/// What the kernel reports about the TPM, as information. It does not tell what backs it.
 fn hardware() -> Value {
-    let devices = ["/dev/tpmrm0", "/dev/tpm0"].map(|p| {
+    let index = tungral_kernel::tpm_device()
+        .and_then(|path| tungral_kernel::tpm_index(&path))
+        .unwrap_or_default();
+    let devices = [format!("/dev/tpmrm{index}"), format!("/dev/tpm{index}")].map(|p| {
         json!({
-        "path":p,"present":fs::symlink_metadata(p).is_ok_and(|m|m.file_type().is_char_device())})
+        "present":fs::symlink_metadata(&p).is_ok_and(|m|m.file_type().is_char_device()),"path":p})
     });
-    let simulator = fs::read_dir("/proc").ok().map(|dirs| {
-        dirs.flatten().any(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .bytes()
-                .all(|c| c.is_ascii_digit())
-                && read(entry.path().join("comm")).as_deref() == Some("swtpm")
-        })
-    });
-    json!({"devices":devices,"major_version":read("/sys/class/tpm/tpm0/tpm_version_major"),
-        "swtpm_process_visible":simulator})
+    let class = format!("/sys/class/tpm/tpm{index}");
+    let device = Path::new(&class).join("device");
+    let first = |names: &[&str]| names.iter().find_map(|name| read(device.join(name)));
+    let driver = fs::read_link(device.join("driver"))
+        .ok()
+        .and_then(|link| Some(link.file_name()?.to_string_lossy().into_owned()));
+    json!({"devices":devices,"major_version":read(format!("{class}/tpm_version_major")),
+        "driver":driver,
+        "firmware_id":first(&["firmware_node/hid","hid","modalias"]),
+        "firmware_description":first(&["firmware_node/description","description"])})
 }
 
 fn sessions() -> Value {
@@ -236,57 +244,6 @@ pub struct Doctor {
     image: Option<PathBuf>,
 }
 
-fn signature_present(list: &str) -> bool {
-    list.lines().any(|line| {
-        line.trim()
-            .strip_prefix("signature ")
-            .is_some_and(|n| n.parse::<u32>().is_ok_and(|n| n > 0))
-    })
-}
-
-fn boot(state: &Value, opts: &Doctor) -> Value {
-    let file = opts.uki.to_str().unwrap_or_default();
-    let sections = command("/usr/bin/objdump", &["-h", "--", file]);
-    let uki = sections.as_ref().map(|text| {
-        [".linux", ".osrel", ".cmdline"].iter().all(|s| {
-            text.lines()
-                .any(|line| line.split_whitespace().nth(1) == Some(s))
-        })
-    });
-    let signed = command("/usr/bin/sbverify", &["--list", file]).map(|s| signature_present(&s));
-    let trusted = opts.cert.as_ref().map(|cert| {
-        uki == Some(true)
-            && signed == Some(true)
-            && cert
-                .to_str()
-                .is_some_and(|c| command("/usr/bin/sbverify", &["--cert", c, file]).is_some())
-    });
-    let verified = opts.image.as_ref().and_then(|image| {
-        let line = read("/proc/cmdline")?;
-        let mut hashes = line
-            .split_whitespace()
-            .filter_map(|s| s.strip_prefix("roothash="));
-        let hash = hashes.next()?;
-        if hashes.next().is_some()
-            || hash.len() != 64
-            || !hash.bytes().all(|c| c.is_ascii_hexdigit())
-        {
-            return None;
-        }
-        Some(
-            command(
-                "/usr/sbin/veritysetup",
-                &["verify", "--", image.to_str()?, opts.verity.to_str()?, hash],
-            )
-            .is_some(),
-        )
-    });
-    json!({"dm_verity_root":passed(state,"dm-verity-ro"),"verity_path":opts.verity,"verity_file_present":opts.verity.is_file(),
-        "tree_verified_against_cmdline":verified,"uki_path":opts.uki,"uki_sections":uki,"signature_present":signed,
-        "certificate_verified":trusted,"secure_boot":passed(state,"secure-boot"),
-        "lockdown_cmdline":passed(state,"lockdown=confidentiality"),"lockdown_active":passed(state,"lockdown")})
-}
-
 fn session_warning(drop_in: Option<&str>) -> Option<&'static str> {
     (drop_in == Some(PUBLISHED_SESSION)).then_some(
         "The installed session-harden policy stops bubblewrap and with it the sandbox. `sudo tungral session-harden --commit` replaces it, then start a fresh user manager",
@@ -326,6 +283,19 @@ fn storage_warning(state: &str) -> Option<&'static str> {
     }
 }
 
+fn scrub_warning(storage: &Value) -> Option<&'static str> {
+    match storage["previous_scrub"]["state"].as_str()? {
+        "completed" => None,
+        "skipped" => Some("The shutdown scrub of the previous boot was skipped for lack of memory"),
+        "failed" => Some("The shutdown scrub of the previous boot failed"),
+        "interrupted" => Some("The shutdown scrub of the previous boot did not finish"),
+        // Without volatile storage no scrub runs.
+        "no_record" if storage["configured"] != true => None,
+        "no_record" => Some("No record shows that a shutdown scrub ran in the previous boot"),
+        _ => Some("The outcome of the previous shutdown scrub cannot be read"),
+    }
+}
+
 /// A UKI is not rebuilt by a kernel package update.
 fn kernels() -> Value {
     let tool = "/usr/bin/linux-version";
@@ -362,24 +332,23 @@ fn runtimes() -> Value {
 
 pub fn doctor(opts: Doctor) -> Result<()> {
     let state = tungral_net::status()?;
-    let boot = boot(&state, &opts);
+    let boot = boot::report(
+        &state,
+        &boot::Inputs {
+            uki: &opts.uki,
+            cert: opts.cert.as_deref(),
+            verity: &opts.verity,
+            image: opts.image.as_deref(),
+        },
+    );
     let cmdline = std::fs::read_to_string("/proc/cmdline").ok();
     let baseline = tungral_kernel::deployment::kernel_args::baseline_warning(cmdline.as_deref());
-    let mut warnings = Vec::new();
-    if boot["dm_verity_root"] != true {
-        warnings.push("HIGH: read-only dm-verity root not confirmed");
-    }
-    if boot["secure_boot"] != true {
-        warnings.push("Secure Boot not confirmed");
-    }
-    if boot["uki_sections"] != true
-        || boot["signature_present"] != true
-        || boot["certificate_verified"] == false
-    {
-        warnings.push("Signed UKI not confirmed");
-    }
-    let storage = tungral_kernel::deployment::storage::status()?;
+    let boot_warnings = boot::warnings(&boot);
+    let mut warnings: Vec<&str> = boot_warnings.iter().map(String::as_str).collect();
+    let mut storage = tungral_kernel::deployment::storage::status()?;
+    storage["previous_scrub"] = tungral_amnesia::scrub::previous();
     warnings.extend(storage["state"].as_str().and_then(storage_warning));
+    warnings.extend(scrub_warning(&storage));
     let residue: Vec<String> = if storage["configured"] == true {
         let found = tungral_kernel::deployment::storage::residue_warnings(&storage);
         found.iter().map(|text| format!("HIGH: {text}")).collect()
@@ -396,6 +365,8 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     let offline = tungral_net::offline_warnings();
     warnings.extend(offline.iter().map(String::as_str));
     warnings.extend(tungral_net::bluetooth::warnings());
+    let history = tungral_kernel::deployment::history::warnings();
+    warnings.extend(history.iter().map(String::as_str));
     let kernel = kernels();
     warnings.extend(baseline.as_deref());
     let [(session, _), ..] = tungral_kernel::deployment::managed::session_files();
@@ -413,10 +384,12 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     warnings.extend(tungral_attest::tpm::baseline_notice(
         tungral_attest::tpm::TRUST.as_ref(),
     ));
+    let runtimes = runtimes();
+    let launchers = crate::launchers::report(&runtimes["launch"]);
     let report = json!({"kernel":kernel,"exposure":exposure,"boot":boot,"warnings":warnings,"tpm":hardware(),"attestation":state["attestation_status"],
         "logind":sessions(),"apparmor":apparmor,"lsm":lsm["report"],"lsm_unit":lsm["unit_state"],"lsm_pins":lsm["pins"],
         "lsm_service":lsm["service"],"lsm_sample_age_seconds":lsm["sample_age_seconds"],"lsm_mode":lsm["mode"],
-        "active_lsms":lsm["active_lsms"],"runtimes":runtimes(),"storage":storage,
+        "active_lsms":lsm["active_lsms"],"runtimes":runtimes,"launchers":launchers,"storage":storage,
         "session_policy":policy,"core_dumps":core});
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
@@ -444,6 +417,18 @@ mod tests {
         assert!(core("discarded").is_none());
         assert!(core("program").is_some_and(|w| w.starts_with("HIGH:")));
         assert!(core("file").is_some() && core("unknown").is_some());
+    }
+
+    #[test]
+    fn only_a_completed_scrub_is_quiet() {
+        let warned = |state: &str, configured| {
+            let storage = json!({"configured":configured,"previous_scrub":{"state":state}});
+            super::scrub_warning(&storage).is_some()
+        };
+        assert!(!warned("completed", true) && !warned("no_record", false));
+        for state in ["skipped", "failed", "interrupted", "unknown", "no_record"] {
+            assert!(warned(state, true), "{state}");
+        }
     }
 
     #[test]
@@ -559,13 +544,5 @@ mod tests {
         assert_eq!(warn(Some("6.12.1-amd64"), Some("6.12.1-amd64")), None);
         assert!(warn(Some("6.12.1-amd64"), Some("6.12.2-amd64")).is_some());
         assert!(warn(Some("6.12.1-amd64"), None).is_some_and(|w| w.contains("cannot")));
-    }
-
-    #[test]
-    fn signatures_need_a_record() {
-        assert!(!super::signature_present("No signature table present"));
-        assert!(super::signature_present(
-            "signature 1\nimage signature issuers:"
-        ));
     }
 }

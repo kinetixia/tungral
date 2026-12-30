@@ -1000,6 +1000,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tungral-kernel",
 ]
 
 [[package]]
@@ -1008,8 +1009,11 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
+ "rustix",
  "serde_json",
+ "sha2",
  "signal-hook",
+ "tempfile",
  "toml",
  "tungral-amnesia",
  "tungral-attest",

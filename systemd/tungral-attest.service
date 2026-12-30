@@ -1,7 +1,6 @@
 [Unit]
 Description=Verify TPM measurements against signed baseline
-ConditionPathExists=|/dev/tpmrm0
-ConditionPathExists=|/dev/tpm0
+ConditionPathExistsGlob=|/dev/tpm*
 
 [Service]
 LimitCORE=0

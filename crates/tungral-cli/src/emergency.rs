@@ -29,7 +29,7 @@ pub fn full_wipe(power_off: bool) -> Result<()> {
     result["mode"] = json!("full-wipe");
     result["action"] = json!(action);
     result["tpm_quote"] = match tungral_kernel::tpm_device() {
-        Some(device) => quote_within(QUOTE, move || tungral_attest::tpm::quote(device)),
+        Some(device) => quote_within(QUOTE, move || tungral_attest::tpm::quote(&device)),
         None => json!({"state":"unavailable"}),
     };
     let armed = arm(&mut systemctl);
@@ -48,13 +48,32 @@ pub fn full_wipe(power_off: bool) -> Result<()> {
         (Ok(()), Ok(false)) => Err(format!("No start job for {target} is queued")),
         (Ok(()), Ok(true)) => Ok(()),
     };
+    let signalled = outcome.is_err().then(|| signal(power_off));
     emit(json!({
         "action":action, "scrub_armed":armed.is_ok(), "shutdown_requested":requested.is_ok(),
-        "shutdown_queued":queued.ok(), "shutdown_error":outcome.as_ref().err()
+        "shutdown_queued":queued.ok(), "shutdown_error":outcome.as_ref().err(),
+        "shutdown_signalled":signalled.as_ref().map(Result::is_ok),
+        "shutdown_signal_error":signalled.and_then(Result::err).map(|e| format!("{e:#}"))
     }));
     outcome
         .map_err(anyhow::Error::msg)
         .context("Shutdown not confirmed. The machine may stay up")
+}
+
+/// PID 1 starts the target on this signal without systemctl or D-Bus. Nothing reports whether a
+/// job followed, so the signal does not turn an unconfirmed shutdown into a confirmed one.
+fn signal(power_off: bool) -> Result<()> {
+    // systemd(1): SIGRTMIN+4 starts poweroff.target, SIGRTMIN+5 reboot.target.
+    let number = if power_off { 4 } else { 5 };
+    let mut command = Command::new("/usr/bin/bash");
+    command.args(["-c", &format!("kill -s RTMIN+{number} 1")]);
+    let output = bounded(command, Instant::now() + MANAGER).context("Cannot signal PID 1")?;
+    ensure!(
+        output.status.success(),
+        "Cannot signal PID 1: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 // systemctl was killed before it could answer, so the answer is unknown rather than no.
@@ -90,7 +109,9 @@ fn arm(run: &mut impl FnMut(&[&str]) -> Result<String>) -> Result<()> {
     let started = run(&["start", SCRUB]);
     match run(&["is-active", "--quiet", SCRUB]) {
         Ok(_) => Ok(()),
-        Err(inactive) => Err(started.err().unwrap_or(inactive)).context("Shutdown scrub not armed"),
+        Err(inactive) => {
+            Err(started.err().unwrap_or(inactive)).context("Shutdown scrub not confirmed as armed")
+        }
     }
 }
 

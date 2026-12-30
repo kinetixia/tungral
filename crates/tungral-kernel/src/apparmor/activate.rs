@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Attach loaded profiles to programs that already run. A service that does not come back confined
 //! and working loses its profile again, also for later boots.
-use super::{PROGRAMS, inspect, label};
+use super::{PROFILE_SET, PROGRAMS, inspect, label, saved_policy};
+use crate::deployment::history;
 use anyhow::{Context, Result, anyhow, ensure};
 use serde_json::{Value, json};
-use std::{path::Path, process::Command, thread, time::Duration};
+use std::{cell::RefCell, path::Path, process::Command, thread, time::Duration};
 
 const SERVICES: [(&str, &str); 2] = [
     ("NetworkManager", "NetworkManager.service"),
@@ -81,13 +82,23 @@ fn check(
     Ok(())
 }
 
-fn withdraw(name: &str, unit: &str, run: &mut Run) -> Result<()> {
+/// Returns where the policy that was loaded is kept.
+fn withdraw(name: &str, unit: &str, run: &mut Run) -> Result<String> {
     let file = format!("/etc/apparmor.d/tungral.{name}");
     let link = format!("/etc/apparmor.d/disable/tungral.{name}");
+    let dir = saved_policy()?;
+    let policy = format!("{dir}/{}.policy", label(name));
+    let load = format!("{PROFILE_SET} putback {dir} {}", label(name));
+    let saved = run(&[PROFILE_SET, "keep", &dir, &label(name)])
+        .and_then(|_| run(&["/usr/bin/test", "-s", &policy]));
+    let saved = match saved {
+        Ok(_) => format!("The policy that was loaded is saved and can be loaded with `{load}`"),
+        Err(e) => format!("The policy that was loaded could not be saved: {e:#}"),
+    };
     let unloaded = run(&["/usr/sbin/apparmor_parser", "-R", &file]);
     let disabled = run(&["/usr/bin/ln", "-sfn", &file, &link]);
     let restarted = run(&["/usr/bin/systemctl", "restart", unit]);
-    unloaded.and(disabled).and(restarted).map(drop)
+    unloaded.and(disabled).and(restarted).map(|_| saved)
 }
 
 fn activate_with(probe: &mut dyn FnMut(&str) -> Value, run: &mut Run, pause: &dyn Fn()) -> Value {
@@ -127,9 +138,9 @@ fn activate_with(probe: &mut dyn FnMut(&str) -> Value, run: &mut Run, pause: &dy
                                 Err(e) => {
                                     ok = false;
                                     let undone = match withdraw(name, unit, run) {
-                                        Ok(()) => format!(
-                                            "The profile was unloaded and disabled. To try again: \
-                                             rm /etc/apparmor.d/disable/tungral.{name} && \
+                                        Ok(saved) => format!(
+                                            "The profile was unloaded and disabled. {saved}. To try \
+                                             again: rm /etc/apparmor.d/disable/tungral.{name} && \
                                              apparmor_parser -r /etc/apparmor.d/tungral.{name}"
                                         ),
                                         Err(e) => format!("Withdrawing the profile failed: {e:#}"),
@@ -189,9 +200,32 @@ pub fn activate() -> Result<Value> {
         at.and_then(|at| inspect(Path::new("/")).get(at).cloned())
             .unwrap_or_default()
     };
-    Ok(activate_with(&mut probe, &mut command, &|| {
-        thread::sleep(Duration::from_secs(1))
-    }))
+    let keys: Vec<String> = SERVICES
+        .iter()
+        .map(|(name, unit)| format!("{} {unit}", label(name)))
+        .collect();
+    let report = RefCell::new(Value::Null);
+    let recorded = history::recorded(
+        "apparmor-activate",
+        &keys,
+        || {
+            *report.borrow_mut() = activate_with(&mut probe, &mut command, &|| {
+                thread::sleep(Duration::from_secs(1))
+            });
+            ensure!(
+                report.borrow()["ok"] == true,
+                "Not every service is confined"
+            );
+            Ok(())
+        },
+        || report.borrow()["ok"].as_bool(),
+    );
+    let report = report.into_inner();
+    // A service that stays unconfined is in the report, which the caller shows.
+    if report.is_null() || report["ok"] == true {
+        recorded?;
+    }
+    Ok(report)
 }
 
 #[cfg(test)]
