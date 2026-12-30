@@ -153,6 +153,16 @@ enum Action {
         /// Commit although an enabled apt source cannot be reached.
         #[arg(long, requires = "commit")]
         allow_blocked_sources: bool,
+        /// Commit although this login came over the network and the rules cut it off.
+        #[arg(long, requires = "commit")]
+        allow_remote: bool,
+        /// Load the rules for this long, then put the previous ones back unless the printed code
+        /// is typed.
+        #[arg(long, value_name = "MINUTES", requires = "commit", conflicts_with = "persist",
+            value_parser = clap::value_parser!(u8).range(1..=60))]
+        trial: Option<u8>,
+        #[arg(long, hide = true, conflicts_with_all = ["commit", "tunnel", "portal", "no_persist", "offline", "online"])]
+        trial_restore: bool,
         /// Remove the saved policy and disable its unit.
         #[arg(long, conflicts_with_all = ["commit", "tunnel", "portal"])]
         no_persist: bool,
@@ -168,12 +178,22 @@ enum Action {
         #[arg(long, value_name = "USER", conflicts_with_all = ["commit", "tunnel", "portal", "no_persist"])]
         online: Option<String>,
     },
-    /// Require SAE and PMF on one saved NetworkManager profile. Reconnect separately.
+    /// Require PMF on one saved NetworkManager profile, and SAE on a personal one. Without
+    /// --commit or --undo, show what would change. Reconnect separately.
     Wifi {
         #[arg(long)]
         uuid: String,
-        #[arg(long, required = true)]
+        #[arg(long)]
         commit: bool,
+        /// Put back the values from before the last commits, except for settings changed since.
+        #[arg(long, conflicts_with = "commit")]
+        undo: bool,
+        /// Check what the live connection of this profile negotiated.
+        #[arg(long, conflicts_with_all = ["commit", "undo"])]
+        verify: bool,
+        /// With --verify, activate the profile again first. This interrupts the network.
+        #[arg(long, requires = "verify")]
+        reconnect: bool,
     },
     /// Evaluate one JSON modem observation from stdin.
     CellCheck,
@@ -432,13 +452,22 @@ fn main() -> Result<()> {
             }
         }
         Action::Status { json } => {
-            let mut r = net::status()?;
-            r["lsm_service"] = diagnostics::lsm_service();
-            r["lsm_pins"] = serde_json::json!(diagnostics::lsm_pins());
+            let (report, errors) = kernel::probe::report(|| {
+                let mut r = net::status()?;
+                r["lsm_service"] = diagnostics::lsm_service();
+                r["lsm_pins"] = serde_json::json!(diagnostics::lsm_pins());
+                anyhow::Ok(r)
+            });
+            let mut r = report?;
+            let complete = diagnostics::add_errors(&mut r, errors);
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             } else {
                 println!("TUNGRAL   {}   {}/100", r["profile"]["name"], r["score"]);
+                for e in r["errors"].as_array().into_iter().flatten() {
+                    let text = |key: &str| e[key].as_str().unwrap_or("unknown");
+                    println!("incomplete           {}: {}", text("check"), text("reason"));
+                }
                 for k in [
                     "radios",
                     "wg0",
@@ -454,6 +483,9 @@ fn main() -> Result<()> {
                 ] {
                     println!("{k:<20} {}", r[k]);
                 }
+            }
+            if !complete {
+                std::process::exit(diagnostics::INCOMPLETE);
             }
         }
         Action::Audit(opts) => audit::audit(opts)?,
@@ -521,6 +553,9 @@ fn main() -> Result<()> {
             tunnel,
             persist,
             allow_blocked_sources,
+            allow_remote,
+            trial,
+            trial_restore,
             no_persist,
             portal,
             minutes,
@@ -536,16 +571,32 @@ fn main() -> Result<()> {
                 offline: offline.is_some(),
             },
             None if no_persist => net::firewall::Request::NoPersist,
+            None if trial_restore => net::firewall::Request::TrialRestore,
             None if commit => net::firewall::Request::Commit {
                 tunnel,
                 persist,
                 allow_blocked_sources,
+                allow_remote,
+                trial,
             },
             None => net::firewall::Request::Check { tunnel },
         })?,
-        Action::Wifi { uuid, commit } => {
-            ensure!(commit, "--commit is required");
-            net::wifi::harden(&uuid)?;
+        Action::Wifi {
+            uuid,
+            commit,
+            undo,
+            verify,
+            reconnect,
+        } => {
+            if verify {
+                net::wifi::verify(&uuid, reconnect)?;
+            } else if undo {
+                net::wifi::undo(&uuid)?;
+            } else if commit {
+                net::wifi::harden(&uuid)?;
+            } else {
+                net::wifi::preview(&uuid)?;
+            }
         }
         Action::CellCheck => {
             let mut input = String::new();
@@ -698,6 +749,12 @@ mod tests {
             "doctor",
             "history",
             "history --acknowledge 1-2",
+            "firewall --commit --allow-remote",
+            "firewall --commit --tunnel --trial 5",
+            "wifi --uuid 0",
+            "wifi --uuid 0 --commit",
+            "wifi --uuid 0 --undo",
+            "wifi --uuid 0 --verify --reconnect",
         ] {
             Cli::try_parse_from(std::iter::once("tungral").chain(command.split_whitespace()))
                 .unwrap();
@@ -719,6 +776,11 @@ mod tests {
             ],
             vec!["apply", "--profile", "balanced", "--sysctl-irreversible"],
             vec!["bypass"],
+            vec!["firewall", "--commit", "--persist", "--trial", "5"],
+            vec!["firewall", "--trial", "5"],
+            vec!["firewall", "--commit", "--trial", "0"],
+            vec!["wifi", "--uuid", "0", "--commit", "--undo"],
+            vec!["wifi", "--uuid", "0", "--reconnect"],
             vec!["recovery"],
             vec!["attest", "--baseline", "/tmp/b", "--trust", "/tmp/t"],
             vec!["attest", "--record", "--trust", "/tmp/test"],

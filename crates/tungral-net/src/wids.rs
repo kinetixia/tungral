@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    time::Duration,
+};
 
 /// Normalize a baseline name or TShark suite number to the one-byte RSN type.
 /// For example, SAE is 8 and FT-SAE is 9. They are distinct authentication methods.
@@ -24,19 +27,38 @@ pub fn akm_type(raw: &str) -> Option<u8> {
     }
 }
 
-fn deserialize_akm<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+/// The suites of the network: one, or the list an access point in transition mode announces.
+fn deserialize_akm<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<u8>, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum Input {
+    enum Suite {
         Number(u8),
         Text(String),
     }
-    match Input::deserialize(deserializer)? {
-        Input::Number(number) => Ok(number),
-        Input::Text(text) => {
-            akm_type(&text).ok_or_else(|| serde::de::Error::custom("Invalid RSN AKM suite"))
-        }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Input {
+        One(Suite),
+        Many(Vec<Suite>),
     }
+    let suites = match Input::deserialize(deserializer)? {
+        Input::One(suite) => vec![suite],
+        Input::Many(suites) => suites,
+    };
+    if suites.is_empty() {
+        return Err(serde::de::Error::custom("Empty RSN AKM list"));
+    }
+    suites
+        .into_iter()
+        .map(|suite| match suite {
+            Suite::Number(number) => Ok(number),
+            Suite::Text(text) => {
+                akm_type(&text).ok_or_else(|| serde::de::Error::custom("Invalid RSN AKM suite"))
+            }
+        })
+        .collect()
 }
 
 /// One frequency or, for dual band and mesh networks, a list of them.
@@ -63,7 +85,7 @@ pub struct Baseline {
     #[serde(deserialize_with = "deserialize_frequencies")]
     pub frequency_mhz: Vec<u16>,
     #[serde(deserialize_with = "deserialize_akm")]
-    pub akm: u8,
+    pub akm: BTreeSet<u8>,
     pub gateway_ip: String,
     pub gateway_mac: String,
     pub dhcp: String,
@@ -111,32 +133,60 @@ pub struct Detector {
     pub alerts: u64,
     pub last: Option<&'static str>,
     pub frames: u64,
+    pub invalid_lines: u64,
 }
 
 impl Detector {
     // TSV fields come from tshark. Discard identifiers and raw frames.
-    pub fn observe(&mut self, base: &Baseline, line: &str, now: Duration, threshold: usize) {
+    pub fn observe(
+        &mut self,
+        base: &Baseline,
+        line: &str,
+        now: Duration,
+        threshold: impl Into<Option<usize>>,
+    ) {
         let cols: Vec<_> = line.trim_end_matches(['\n', '\r']).split('\t').collect();
-        let [kind, ssid, bssid, akm, freq, ip, mac, dhcp] = cols.as_slice() else {
+        let [kind, ssid, bssid, akm, freq, ip, mac, dhcp, sa, da] = cols.as_slice() else {
+            self.invalid_lines = self.invalid_lines.saturating_add(1);
             return;
         };
         self.frames = self.frames.saturating_add(1);
-        let known = base.bssids.iter().any(|b| b.eq_ignore_ascii_case(bssid));
+        // TShark joins repeated fields with commas. A second value must not hide behind the first.
+        let [bssid, freq, sa, da] =
+            [bssid, freq, sa, da].map(|field| field.split(',').next().unwrap_or_default());
+        let listed = |address: &str| base.bssids.iter().any(|b| b.eq_ignore_ascii_case(address));
+        let known = listed(bssid);
+        // TShark 4.4 prints <MISSING> for an empty name. Hidden networks may also send zeros.
+        let empty = |name: &str| {
+            name == "<MISSING>" || (!name.is_empty() && name.bytes().all(|byte| byte == b'0'))
+        };
+        let hidden = !ssid.is_empty() && ssid.split(',').all(empty);
+        let ours = ssid
+            .split(',')
+            .any(|name| name.eq_ignore_ascii_case(&base.ssid_hex));
         let event = match *kind {
-            "0x000c" | "0x000a" | "12" | "10" if known => {
+            "0x000c" | "0x000a" | "12" | "10" if known || listed(sa) || listed(da) => {
                 self.recent
                     .retain(|t| now.saturating_sub(*t) <= Duration::from_secs(10));
                 self.recent.push_back(now);
-                if self.recent.len() < threshold.clamp(2, 100) {
+                if threshold
+                    .into()
+                    .is_none_or(|t| self.recent.len() < t.clamp(2, 100))
+                {
                     return;
                 }
                 self.recent.clear();
                 "deauth-storm"
             }
-            "0x0008" | "0x0005" | "8" | "5" if ssid.eq_ignore_ascii_case(&base.ssid_hex) => {
+            "0x0008" | "0x0005" | "8" | "5" if ours || (known && hidden) => {
+                let suites: BTreeSet<_> = akm
+                    .split(',')
+                    .filter(|suite| !suite.is_empty())
+                    .map(akm_type)
+                    .collect();
                 if !known {
                     "unknown-bssid"
-                } else if akm_type(akm) != Some(base.akm) {
+                } else if !suites.into_iter().eq(base.akm.iter().copied().map(Some)) {
                     "security-change"
                 } else if !freq.is_empty()
                     && !freq.parse().is_ok_and(|f| base.frequency_mhz.contains(&f))
@@ -147,13 +197,16 @@ impl Detector {
                 }
             }
             "0x0005" | "5" if known && !ssid.is_empty() => "unexpected-probe-response",
-            _ if !ip.is_empty()
-                && *ip == base.gateway_ip
-                && !mac.eq_ignore_ascii_case(&base.gateway_mac) =>
+            _ if ip.split(',').any(|ip| ip == base.gateway_ip)
+                && mac
+                    .split(',')
+                    .any(|mac| !mac.eq_ignore_ascii_case(&base.gateway_mac)) =>
             {
                 "gateway-mac-change"
             }
-            _ if !dhcp.is_empty() && *dhcp != base.dhcp => "unknown-dhcp",
+            _ if !dhcp.is_empty() && dhcp.split(',').any(|server| server != base.dhcp) => {
+                "unknown-dhcp"
+            }
             _ => return,
         };
         self.alerts = self.alerts.saturating_add(1);
@@ -167,7 +220,7 @@ mod tests {
     #[test]
     fn named_and_numeric_akm_match_the_same_frames() {
         let template = include_str!("../../../configs/wids.json");
-        assert_eq!(Baseline::parse(template).unwrap().akm, 8);
+        assert_eq!(Baseline::parse(template).unwrap().akm, [8].into());
         let with_akm = |input: &str| {
             let mut config: serde_json::Value = serde_json::from_str(template).unwrap();
             config["akm"] = serde_json::from_str(input).unwrap();
@@ -187,14 +240,14 @@ mod tests {
                 number.to_string(),
             ] {
                 let baseline = with_akm(&input).unwrap();
-                assert_eq!(baseline.akm, number);
+                assert_eq!(baseline.akm, [number].into());
             }
         }
         for input in [r#""sae""#, r#""SAE""#, r#""8""#, "8"] {
             let baseline = with_akm(input).unwrap();
             let mut d = Detector::default();
             for observed in ["8", "sae", "SaE", "ft-sae", "2", "unknown", ""] {
-                let line = format!("8\t74657374\t02:00:00:00:00:01\t{observed}\t5180\t\t\t");
+                let line = format!("8\t74657374\t02:00:00:00:00:01\t{observed}\t5180\t\t\t\t\t");
                 let before = d.alerts;
                 d.observe(&baseline, &line, Duration::ZERO, 10);
                 if matches!(observed, "8" | "sae" | "SaE") {
@@ -211,6 +264,54 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_field_does_not_hide_the_second_value() {
+        let base = Baseline::parse(include_str!("../../../configs/wids.json")).unwrap();
+        for (line, event) in [
+            (
+                "8\t6f74686572,74657374\t02:00:00:00:00:09\t8\t5180\t\t\t\ta\tb",
+                "unknown-bssid",
+            ),
+            (
+                "\t\t\t\t\t192.0.2.9,192.0.2.1\t02:00:00:00:00:02,02:00:00:00:00:09\t\ta\tb",
+                "gateway-mac-change",
+            ),
+            ("\t\t\t\t\t\t\t192.0.2.1,192.0.2.66\ta\tb", "unknown-dhcp"),
+        ] {
+            let mut d = Detector::default();
+            d.observe(&base, line, Duration::ZERO, 10);
+            assert_eq!(d.last, Some(event), "{line}");
+        }
+    }
+
+    #[test]
+    fn suites_are_compared_as_a_set() {
+        let template = include_str!("../../../configs/wids.json");
+        let with = |input: &str| {
+            let mut config: serde_json::Value = serde_json::from_str(template).unwrap();
+            config["akm"] = serde_json::from_str(input).unwrap();
+            Baseline::parse(&config.to_string())
+        };
+        let base = with(r#"["psk", 8]"#).unwrap();
+        let mut d = Detector::default();
+        for (observed, alerts) in [
+            ("2,8", 0),
+            ("8,2,8", 0),
+            ("2", 1),
+            ("8", 2),
+            ("2,6", 3),
+            ("2,8,9", 4),
+            ("2,8,x", 5),
+        ] {
+            let line = format!("8\t74657374\t02:00:00:00:00:01\t{observed}\t5180\t\t\t\t\t");
+            d.observe(&base, &line, Duration::ZERO, 10);
+            assert_eq!(d.alerts, alerts, "{observed}");
+        }
+        for bad in ["[]", r#"["psk", "bogus"]"#, "[256]", "[[8]]"] {
+            assert!(with(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn several_frequencies_for_one_network() {
         let template = include_str!("../../../configs/wids.json");
         let with = |input: &str| {
@@ -221,7 +322,7 @@ mod tests {
         let base = with("[2412, 5180]").unwrap();
         let mut d = Detector::default();
         for (freq, alerts) in [("2412", 0), ("5180", 0), ("", 0), ("5200", 1), ("x", 2)] {
-            let line = format!("8\t74657374\t02:00:00:00:00:01\t8\t{freq}\t\t\t");
+            let line = format!("8\t74657374\t02:00:00:00:00:01\t8\t{freq}\t\t\t\t\t");
             d.observe(&base, &line, Duration::ZERO, 10);
             assert_eq!(d.alerts, alerts, "{freq}");
         }
@@ -238,7 +339,7 @@ mod tests {
         for t in [1, 12, 13] {
             d.observe(
                 &base,
-                "0x000c\t\t02:00:00:00:00:01\t\t\t\t\t",
+                "0x000c\t\t02:00:00:00:00:01\t\t\t\t\t\t\t",
                 Duration::from_secs(t),
                 2,
             );
@@ -246,19 +347,19 @@ mod tests {
         }
         for (line, event) in [
             (
-                "8\t74657374\t00:00:00:00:00:00\t8\t5180\t\t\t",
+                "8\t74657374\t00:00:00:00:00:00\t8\t5180\t\t\t\t\t",
                 "unknown-bssid",
             ),
             (
-                "8\t74657374\t02:00:00:00:00:01\t\t5180\t\t\t",
+                "8\t74657374\t02:00:00:00:00:01\t\t5180\t\t\t\t\t",
                 "security-change",
             ),
             (
-                "8\t74657374\t02:00:00:00:00:01\t8\t5200\t\t\t",
+                "8\t74657374\t02:00:00:00:00:01\t8\t5200\t\t\t\t\t",
                 "channel-change",
             ),
-            ("\t\t\t\t\t192.0.2.1\tbad\t", "gateway-mac-change"),
-            ("\t\t\t\t\t\t\t192.0.2.2", "unknown-dhcp"),
+            ("\t\t\t\t\t192.0.2.1\tbad\t\t\t", "gateway-mac-change"),
+            ("\t\t\t\t\t\t\t192.0.2.2\t\t", "unknown-dhcp"),
         ] {
             d.observe(&base, line, Duration::ZERO, 2);
             assert_eq!(d.last, Some(event));

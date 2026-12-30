@@ -9,26 +9,32 @@ use std::{
     process::Command,
 };
 use tungral_kernel::deployment::{managed::PUBLISHED_SESSION, sessions};
-use tungral_kernel::{apparmor, host, read};
+use tungral_kernel::{apparmor, host, probe, read};
 
+/// Exit status of `doctor` and `status` when `errors` names a check that could not be made.
+pub const INCOMPLETE: i32 = 3;
+
+/// The output of a helper that ended well within its limit.
 pub fn command(tool: &str, args: &[&str]) -> Option<String> {
-    let timeout = if tool == "/usr/sbin/veritysetup" {
-        "30m"
-    } else {
-        "4s"
-    };
-    let out = Command::new("/usr/bin/timeout")
-        .arg(timeout)
-        .arg(tool)
-        .args(args)
-        .env("LC_ALL", "C")
-        .output()
-        .ok()?;
+    let mut command = Command::new(tool);
+    let out = probe::bounded(command.args(args).env("LC_ALL", "C"), probe::HELPER).ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
+/// Append the failed checks of the enclosing report to those the report already lists.
+pub fn add_errors(report: &mut Value, errors: Vec<Value>) -> bool {
+    let mut all = report["errors"].as_array().cloned().unwrap_or_default();
+    all.extend(
+        errors
+            .into_iter()
+            .filter(|e| !report["errors"].as_array().is_some_and(|a| a.contains(e))),
+    );
+    let complete = all.is_empty();
+    report["errors"] = Value::Array(all);
+    complete
+}
 pub(crate) fn passed(state: &Value, name: &str) -> bool {
     state["checks"].as_array().is_some_and(|checks| {
         checks
@@ -48,7 +54,7 @@ fn unit_properties(text: &str) -> Value {
 
 /// The state of the loader's unit, null when systemd cannot be asked.
 pub fn lsm_service() -> Value {
-    command(
+    let shown = command(
         "/usr/bin/systemctl",
         &[
             "show",
@@ -57,13 +63,24 @@ pub fn lsm_service() -> Value {
             "--",
             "tungral-lsm.service",
         ],
-    )
-    .map_or(Value::Null, |text| unit_properties(&text))
+    );
+    if shown.is_none() {
+        probe::failed(
+            "lsm_service",
+            "systemd cannot be asked about tungral-lsm.service",
+        );
+    }
+    shown.map_or(Value::Null, |text| unit_properties(&text))
 }
 
 /// What the kernel holds. Needs root and is None when it cannot be read.
 pub fn lsm_pins() -> Option<String> {
-    command("/usr/local/libexec/tungral/tungral-monitor", &["--verify"])
+    let pins = command("/usr/local/libexec/tungral/tungral-monitor", &["--verify"]);
+    // Without root the pins are unknown by design, which the warnings say.
+    if pins.is_none() && lsm_installed() && rustix::process::geteuid().is_root() {
+        probe::failed("lsm_pins", "the pinned BPF LSM links cannot be verified");
+    }
+    pins
 }
 
 /// What the kernel holds decides, the loader's report and unit only say whether it is current.
@@ -201,31 +218,57 @@ fn hardware() -> Value {
         "firmware_description":first(&["firmware_node/description","description"])})
 }
 
+/// Whether one of `ids` sessions is graphical. None when not every type was read.
+fn graphical(shown: &str, ids: usize, succeeded: bool) -> Option<bool> {
+    let types: Vec<_> = shown
+        .lines()
+        .filter_map(|line| line.strip_prefix("Type="))
+        .collect();
+    if types
+        .iter()
+        .any(|t| matches!(*t, "x11" | "wayland" | "mir"))
+    {
+        Some(true)
+    } else {
+        (succeeded && types.len() == ids).then_some(false)
+    }
+}
+
+/// One call lists the sessions and one reads the types of all of them.
 fn sessions() -> Value {
-    let list = command(
-        "/usr/bin/loginctl",
-        &["list-sessions", "--no-legend", "--no-pager"],
-    );
-    let graphical = list.as_ref().and_then(|rows| {
-        let mut complete = true;
-        for row in rows.lines().take(32) {
-            let Some(id) = row.split_whitespace().next() else {
-                continue;
-            };
-            match command(
-                "/usr/bin/loginctl",
-                &["show-session", "-p", "Type", "--value", "--", id],
-            )
-            .as_deref()
-            {
-                Some("x11" | "wayland" | "mir") => return Some(true),
-                None => complete = false,
-                _ => {}
-            }
+    let loginctl = |args: &[&str]| {
+        let mut command = Command::new("/usr/bin/loginctl");
+        probe::bounded(command.args(args).env("LC_ALL", "C"), probe::HELPER)
+    };
+    let timed_out = |e: &std::io::Error| e.kind() == std::io::ErrorKind::TimedOut;
+    let listed = loginctl(&["list-sessions", "--no-legend", "--no-pager"]);
+    let mut late = listed.as_ref().is_err_and(timed_out);
+    let rows = listed
+        .ok()
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).into_owned());
+    let found = rows.as_ref().and_then(|rows| {
+        let ids: Vec<_> = rows
+            .lines()
+            .filter_map(|row| row.split_whitespace().next())
+            .collect();
+        if ids.is_empty() {
+            return Some(false);
         }
-        (complete && rows.lines().count() <= 32).then_some(false)
+        let mut args = vec!["show-session", "--property=Type", "--"];
+        args.extend(&ids);
+        let shown = loginctl(&args);
+        late |= shown.as_ref().is_err_and(timed_out);
+        let out = shown.ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        graphical(&text, ids.len(), out.status.success())
     });
-    json!({"responding":list.is_some(),"graphical_session":graphical})
+    if rows.is_none() {
+        probe::failed("logind", "the sessions cannot be listed");
+    } else if found.is_none() {
+        probe::failed("logind", "not every session type can be read");
+    }
+    json!({"responding":rows.is_some(),"graphical_session":found,"timed_out":late})
 }
 
 #[derive(clap::Args)]
@@ -276,6 +319,7 @@ fn core_warning(core: &Value) -> Option<&'static str> {
 
 fn storage_warning(state: &str) -> Option<&'static str> {
     match state {
+        "unknown" => Some("The state of volatile storage cannot be read (see errors)"),
         "degraded" => Some("HIGH: requested volatile storage is not fully active"),
         "pending_reboot" => Some("Volatile storage changes take effect after a reboot"),
         "recovery" => Some("Recovery boot: volatile storage is not active"),
@@ -307,6 +351,9 @@ fn kernels() -> Value {
         }
         command(tool, &args)?.lines().next().map(String::from)
     });
+    if newest.is_none() {
+        probe::failed("kernel", "the installed kernel versions cannot be listed");
+    }
     json!({"running":read("/proc/sys/kernel/osrelease"),"newest_installed":newest})
 }
 
@@ -326,11 +373,26 @@ fn kernel_warning(kernels: &Value) -> Option<&'static str> {
 // What is installed, what the device allows and whether a launch works are separate facts.
 fn runtimes() -> Value {
     let mut report = tungral_sandbox::runtimes();
-    report["launch"] = tungral_sandbox::check(None);
+    // The launch has its own limits: 75 seconds for the client, 60 for the unit.
+    report["launch"] = probe::apart(|| tungral_sandbox::check(None));
     report
 }
 
 pub fn doctor(opts: Doctor) -> Result<()> {
+    let (report, errors) = probe::report(|| collect(&opts));
+    let mut report = report?;
+    let complete = add_errors(&mut report, errors);
+    if !complete && let Some(warnings) = report["warnings"].as_array_mut() {
+        warnings.push(json!("The report is incomplete, see errors"));
+    }
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    if !complete {
+        std::process::exit(INCOMPLETE);
+    }
+    Ok(())
+}
+
+fn collect(opts: &Doctor) -> Result<Value> {
     let state = tungral_net::status()?;
     let boot = boot::report(
         &state,
@@ -345,7 +407,10 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     let baseline = tungral_kernel::deployment::kernel_args::baseline_warning(cmdline.as_deref());
     let boot_warnings = boot::warnings(&boot);
     let mut warnings: Vec<&str> = boot_warnings.iter().map(String::as_str).collect();
-    let mut storage = tungral_kernel::deployment::storage::status()?;
+    let mut storage = tungral_kernel::deployment::storage::status().unwrap_or_else(|e| {
+        probe::failed("storage", &format!("{e:#}"));
+        json!({"state":"unknown"})
+    });
     storage["previous_scrub"] = tungral_amnesia::scrub::previous();
     warnings.extend(storage["state"].as_str().and_then(storage_warning));
     warnings.extend(scrub_warning(&storage));
@@ -358,7 +423,10 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     warnings.extend(residue.iter().map(String::as_str));
     let lsm = lsm_evidence(&state);
     warnings.extend(lsm_warnings(&lsm, lsm_installed()));
-    let apparmor = apparmor::status(false)?;
+    let apparmor = apparmor::status(false).unwrap_or_else(|e| {
+        probe::failed("apparmor", &format!("{e:#}"));
+        Value::Null
+    });
     warnings.extend(apparmor_warning(&apparmor));
     warnings.extend(helper_warning(&apparmor));
     warnings.extend(tungral_net::firewall::warnings());
@@ -390,14 +458,25 @@ pub fn doctor(opts: Doctor) -> Result<()> {
         "logind":sessions(),"apparmor":apparmor,"lsm":lsm["report"],"lsm_unit":lsm["unit_state"],"lsm_pins":lsm["pins"],
         "lsm_service":lsm["service"],"lsm_sample_age_seconds":lsm["sample_age_seconds"],"lsm_mode":lsm["mode"],
         "active_lsms":lsm["active_lsms"],"runtimes":runtimes,"launchers":launchers,"storage":storage,
-        "session_policy":policy,"core_dumps":core});
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(())
+        "session_policy":policy,"core_dumps":core,"profile":state["profile"],
+        "errors":state["errors"],"sample_boot_seconds":state["sample_boot_seconds"]});
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn session_types_are_read_from_one_answer() {
+        let read = super::graphical;
+        assert_eq!(read("Type=tty\n\nType=wayland\n", 2, true), Some(true));
+        assert_eq!(read("Type=tty\n\nType=unspecified\n", 2, true), Some(false));
+        // A session that ended between the two calls leaves the answer open.
+        assert_eq!(read("Type=tty\n", 2, true), None);
+        assert_eq!(read("Type=tty\n\nType=tty\n", 2, false), None);
+        assert_eq!(read("Type=x11\n", 2, false), Some(true));
+    }
 
     #[test]
     fn only_the_published_session_policy_is_named() {

@@ -134,7 +134,7 @@ fn subordinate(name: &str, uid: u32) -> Result<Vec<String>> {
     if !fs::exists("/usr/bin/getsubids")? {
         return Ok(Vec::new());
     }
-    let output = Command::new("/usr/bin/getsubids").arg(name).output()?;
+    let output = tungral_kernel::probe::output(Command::new("/usr/bin/getsubids").arg(name))?;
     if output.status.success() {
         return subid_ranges(&String::from_utf8(output.stdout)?);
     }
@@ -196,9 +196,8 @@ fn with_members(saved: &str, members: &[String]) -> String {
 
 /// The `getent` entry of a name or UID, or None when there is no such account.
 fn entry(key: &str) -> Result<Option<(String, u32)>> {
-    let output = Command::new("/usr/bin/getent")
-        .args(["passwd", "--", key])
-        .output()?;
+    let output =
+        tungral_kernel::probe::output(Command::new("/usr/bin/getent").args(["passwd", "--", key]))?;
     match output.status.code() {
         Some(0) => {}
         Some(2) => return Ok(None),

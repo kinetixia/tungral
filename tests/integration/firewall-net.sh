@@ -63,7 +63,7 @@ fill() { nft add element inet tungral "$1" "{ $2 }" 2>/dev/null || echo "FAIL: s
 drop_elements() { nft flush set inet tungral "$1" 2>/dev/null || true; }
 
 # Reachability without rules, so that a later block means something.
-for probe in "udp 53" "udp 123" "tcp 80" "tcp 443"; do
+for probe in "udp 53" "tcp 53" "udp 123" "tcp 80" "tcp 443" "tcp 853"; do
     read -r proto port <<< "$probe"
     expect pass "no rules, host $probe" host "$proto" $server "$port"
     expect pass "no rules, client $probe" behind "$proto" $server "$port"
@@ -86,6 +86,10 @@ for policy in tungral tunnel; do
     expect pass "$policy, root from port 123 with ntpsec" host udp $server 123 123
     expect block "$policy, root from another port with ntpsec" host udp $server 123
     expect block "$policy, host DNS" host udp $server 53
+    expect block "$policy, host DNS over TCP" host tcp $server 53
+    [[ $policy = tunnel ]] && { expect block "tunnel, host DNS over TLS outside wg0" host tcp $server 853; via wg0; }
+    expect pass "$policy, host DNS over TLS" host tcp $server 853
+    via up0
     expect block "$policy, host HTTP" host tcp $server 80
     fill forward_from '"cli0"'
     [[ $policy = tunnel ]] && { expect block "tunnel, listed client outside wg0" behind tcp $server 443; via wg0; }
@@ -214,11 +218,132 @@ COUNT
         expect pass "$policy, MLD query reaches the host" counted nft
     done
 }
+# IPv6: neighbor discovery and router advertisements work, other input and rogue
+# advertisements do not pass.
+ipv6_checks() {
+    nft delete table inet tungral 2>/dev/null || true
+    nft delete table inet count 2>/dev/null || true
+    in_outside nft delete table inet count 2>/dev/null || true
+    ip addr add fd00:2::1/64 dev up0 nodad
+    in_outside ip addr add fd00:2::2/64 dev ext nodad
+    python3 -I "$net" serve fd00:2::1 &
+    pids+=($!)
+    nsenter -t "$outside" -n python3 -I "$net" serve fd00:2::2 &
+    pids+=($!)
+    for _ in {1..100}; do in_outside python3 -I "$net" probe tcp fd00:2::1 80 2>/dev/null && break; sleep 0.1; done
+    from_outside() { in_outside python3 -I "$net" probe "$@"; }
+    neighbor() { "$@" ip -6 neigh show dev "${dev}" | grep -q lladdr; }
+    autoconfigured() { ip -6 addr show dev up0 | grep -q "inet6 2001:db8:$1:"; }
+    advertised() { in_outside python3 -I "$net" advertise ext "2001:db8:$1::" && sleep 1 && autoconfigured "$1"; }
+    in_outside nft -f - <<'COUNT'
+table inet count { chain pre { type filter hook prerouting priority 0; }; }
+COUNT
+    # Whether an advertisement of this host arrives at the peer.
+    rogue() {
+        in_outside nft flush chain inet count pre
+        in_outside nft add rule inet count pre icmpv6 type nd-router-advert counter
+        python3 -I "$net" advertise up0 2001:db8:bad::
+        sleep 1
+        in_outside nft list chain inet count pre | grep -q 'counter packets [1-9]'
+    }
+    expect pass "no rules, peer reaches the host over IPv6" from_outside tcp fd00:2::1 80
+    expect pass "no rules, advertisement of this host leaves" rogue
+    local n=70
+    for policy in tungral tunnel; do
+        nft delete table inet tungral 2>/dev/null || true
+        load $policy
+        ip -6 neigh flush dev up0
+        in_outside ip -6 neigh flush dev ext
+        expect block "$policy, peer to the host over IPv6" from_outside tcp fd00:2::1 80
+        dev=ext
+        expect pass "$policy, the peer resolves this host" neighbor in_outside
+        in_outside ip -6 neigh flush dev ext
+        ip -6 neigh flush dev up0
+        if [[ $policy = tungral ]]; then
+            expect pass "$policy, host HTTPS over IPv6 after neighbor discovery" host tcp fd00:2::2 443
+        else
+            expect block "$policy, host HTTPS over IPv6 outside wg0" host tcp fd00:2::2 443
+        fi
+        n=$((n + 1))
+        expect pass "$policy, a router advertisement configures an address" advertised $n
+        expect block "$policy, advertisement of this host on the uplink" rogue
+        fill forward_from '"up0"'
+        expect pass "$policy, advertisement on an opted-in interface" rogue
+    done
+}
+
+# Losing a real WireGuard tunnel: nothing may take the other route, which stays in place.
+tunnel_checks() {
+    nft delete table inet tungral 2>/dev/null || true
+    ip link del wg0
+    local key peer_key
+    key=$(wg genkey) peer_key=$(wg genkey)
+    up_tunnel() {
+        ip link add wg0 type wireguard
+        wg set wg0 private-key <(echo "$key") fwmark 0xca6c \
+            peer "$(wg pubkey <<< "$peer_key")" allowed-ips $server/32 endpoint 10.2.0.2:51820
+        ip addr add 10.9.9.1/24 dev wg0
+        ip link set wg0 up
+        ip route replace $server/32 dev wg0
+    }
+    in_outside ip link add wgx type wireguard
+    accept_peer() { in_outside wg set wgx peer "$(wg pubkey <<< "$key")" allowed-ips 10.9.9.0/24; }
+    in_outside wg set wgx private-key <(echo "$peer_key") listen-port 51820
+    accept_peer
+    in_outside ip addr add 10.9.9.2/24 dev wgx
+    in_outside ip link set wgx up
+    via up0
+    ip route add $server/32 via 10.2.0.2 dev up0 metric 100
+    up_tunnel
+    in_outside nft delete table inet count 2>/dev/null || true
+    in_outside nft -f - <<'COUNT'
+table inet count { chain pre { type filter hook prerouting priority -300; }; }
+COUNT
+    # The probe, and whether a packet for the server arrived outside the tunnel.
+    clear_text() {
+        in_outside nft flush chain inet count pre
+        in_outside nft add rule inet count pre iifname ext ip daddr $server counter
+        host tcp $server 443 || true
+        in_outside nft list chain inet count pre | grep -q 'counter packets [1-9]'
+    }
+    load tunnel
+    expect pass "tunnel, HTTPS through WireGuard" host tcp $server 443
+    expect block "tunnel, nothing in clear while connected" clear_text
+    in_outside wg set wgx peer "$(wg pubkey <<< "$key")" remove
+    ip link del wg0
+    up_tunnel
+    expect block "tunnel, no handshake" host tcp $server 443
+    expect block "tunnel, nothing in clear without a handshake" clear_text
+    accept_peer
+    ip link del wg0
+    up_tunnel
+    expect pass "tunnel, HTTPS after the handshake is back" host tcp $server 443
+    for loss in down removed; do
+        if [[ $loss = down ]]; then ip link set wg0 down; else ip link del wg0; fi
+        expect block "tunnel, interface $loss" host tcp $server 443
+        expect block "tunnel, nothing in clear with the interface $loss" clear_text
+        nft delete table inet tungral
+        expect pass "no rules, interface $loss, the same probe" host tcp $server 443
+        expect pass "no rules, interface $loss, it takes the other route" clear_text
+        load tunnel
+    done
+}
+
 skipped=
+if [[ ${TUNGRAL_NO_WG-} = 1 ]]; then
+    skipped=" WireGuard checks NOT run."
+elif command -v wg >/dev/null && ip link add tgwgtest type wireguard 2>/dev/null; then
+    ip link del tgwgtest
+    tunnel_checks
+else
+    echo "FAIL: tunnel checks need wg and WireGuard. Set TUNGRAL_NO_WG=1 to run the other checks alone." >&2
+    failures=$((failures + 1))
+fi
 if [[ -e /proc/net/if_inet6 ]]; then
+    ipv6_checks
     mld_checks
 elif [[ ${TUNGRAL_NO_IPV6-} = 1 ]]; then
-    skipped=" MLD checks NOT run: this kernel has no IPv6."
+    skipped+=" IPv6 checks NOT run: this kernel has no IPv6."
 else
     echo "FAIL: MLD checks need IPv6. Set TUNGRAL_NO_IPV6=1 to run the other checks alone." >&2
     failures=$((failures + 1))

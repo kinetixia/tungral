@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use tungral_kernel::read;
+use tungral_kernel::{probe, read};
 
 /// The vendor GUID of the variables that systemd-boot and systemd-stub set.
 const LOADER: &str = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
@@ -298,8 +298,17 @@ pub fn report(state: &Value, inputs: &Inputs) -> Value {
         Ok(false) => ("differs", None),
         Err(reason) => ("not_compared", Some(reason)),
     };
+    if inputs.uki.exists() {
+        if list.is_none() {
+            probe::failed("uki sections", "objdump cannot read the file");
+        }
+        if signed.is_none() {
+            probe::failed("uki signature", "sbverify cannot list the signatures");
+        }
+    }
+    // Up to 30 minutes, apart from the limit of the report.
     let (tree_state, tree_reason) = inputs.image.map_or(("not_requested", None), |image| {
-        tree_check(image, inputs.verity)
+        probe::apart(|| tree_check(image, inputs.verity))
     });
     json!({
         "running":{"dm_verity_root":passed(state,"dm-verity-ro"),"secure_boot":passed(state,"secure-boot"),

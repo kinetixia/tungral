@@ -61,6 +61,13 @@ undo_managed() {
     if [[ -e /etc/modprobe.d/60-tungral.conf ]]; then attempt "$cli" module-harden --rollback; fi
     if [[ -e /etc/sysctl.d/99-tungral.conf ]]; then attempt "$cli" sysctl-persist --rollback; fi
     if [[ -e /etc/tungral/amnesia.conf ]]; then attempt "$cli" amnesia off; fi
+    # Needs NetworkManager. A profile that cannot be restored keeps its record.
+    for uid in /var/lib/tungral/wifi/*.json; do
+        [[ -e $uid ]] || continue
+        uid=${uid##*/}
+        attempt "$cli" wifi --uuid "${uid%.json}" --undo </dev/null
+    done
+    if [[ -e /run/tungral-firewall-trial/restore.nft ]]; then require systemctl start tungral-firewall-trial.service; fi
     if [[ -e /etc/tungral/firewall.nft ]]; then attempt "$cli" firewall --no-persist; fi
 }
 
@@ -203,6 +210,11 @@ rm -rf -- "$dest/usr/local/share/tungral/profiles-previous.new"
 # Links that `tungral apparmor activate` makes when it withdraws a profile.
 rm -f -- "$dest"/etc/apparmor.d/disable/tungral.*
 if [[ $purge == yes ]]; then
+    for path in "$dest"/var/lib/tungral/wifi/*.json; do
+        if [[ -f $path ]]; then
+            echo "Removing the previous values of a Wi-Fi profile that was not restored, ${path##*/}: $(< "$path")"
+        fi
+    done
     rm -rf -- "$dest/etc/tungral" "$dest/var/lib/tungral"
     rm -f -- "$dest"/etc/apparmor.d/local/tungral*
 fi

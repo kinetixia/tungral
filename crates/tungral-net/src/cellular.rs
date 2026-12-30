@@ -44,5 +44,17 @@ mod tests {
         assert_eq!(super::inspect(sample).unwrap().len(), 4);
         assert!(super::inspect(&sample.replace('4', "6")).is_err());
         assert!(super::inspect("{}").is_err());
+        for (from, to) in [
+            (":true", ":1"),
+            (":2,", ":\"2\","),
+            (":2,", ":2.5,"),
+            (":2,", ":258,"),
+            ("{", "{\"generation\":2,"),
+            ("{", "{\"imsi\":1,"),
+        ] {
+            let changed = sample.replacen(from, to, 1);
+            assert!(super::inspect(&changed).is_err(), "{changed}");
+        }
+        assert!(super::inspect(&format!("{sample}{}", " ".repeat(1024))).is_err());
     }
 }

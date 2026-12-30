@@ -9,9 +9,26 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tungral_kernel::deployment::history;
+use tungral_kernel::Profile;
+use tungral_kernel::{deployment::history, probe};
 
 const BLUEZ: &str = "/usr/bin/bluetoothctl";
+/// Above the limit that bluetoothctl is given itself, which a stuck one would not keep.
+const ANSWER: Duration = Duration::from_secs(8);
+/// Long enough for a restart of bluetoothd.
+const SILENCE: Duration = Duration::from_secs(60);
+
+fn bluetoothctl(args: &[&str]) -> Result<String> {
+    let mut command = Command::new(BLUEZ);
+    command.args(["--timeout", "5"]).args(args);
+    let out = probe::bounded(&mut command, ANSWER).context("bluetoothctl gave no answer")?;
+    ensure!(
+        out.status.success(),
+        "bluetoothctl {args:?} ({})",
+        out.status
+    );
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
 
 /// The settings of the shipped fragment, to be merged into main.conf by the administrator.
 const FRAGMENT: &str = include_str!("../../../configs/bluetooth/tungral.main.conf.fragment");
@@ -23,7 +40,7 @@ pub fn power(on: bool) -> Result<()> {
         rfkill("unblock")?;
     }
     let state = if on { "on" } else { "off" };
-    let powered = execute(Command::new(BLUEZ).args(["--timeout", "5", "power", state]));
+    let powered = bluetoothctl(&["power", state]);
     if !on {
         // The block also switches the radio off when BlueZ did not answer.
         rfkill("block")?;
@@ -38,14 +55,10 @@ pub fn power(on: bool) -> Result<()> {
         powered?;
     }
     if on {
-        let shown = Command::new(BLUEZ)
-            .args(["--timeout", "5", "show"])
-            .output()?;
         ensure!(
-            shown.status.success()
-                && String::from_utf8_lossy(&shown.stdout)
-                    .lines()
-                    .any(|l| l.trim() == "Powered: yes"),
+            bluetoothctl(&["show"])?
+                .lines()
+                .any(|l| l.trim() == "Powered: yes"),
             "The Bluetooth adapter is not powered"
         );
     }
@@ -57,7 +70,13 @@ pub(crate) fn switches(class: &Path, kind: &str) -> Result<Vec<bool>> {
     let mut blocked = Vec::new();
     for entry in fs::read_dir(class).context("Cannot read rfkill")? {
         let base = entry?.path();
-        if fs::read_to_string(base.join("type"))?.trim() == kind {
+        let name = match fs::read_to_string(base.join("type")) {
+            Ok(name) => name,
+            // Removed meanwhile, or a Wi-Fi phy of another network namespace.
+            Err(e) if e.kind() == ErrorKind::NotFound && kind != "wlan" => continue,
+            Err(e) => return Err(e.into()),
+        };
+        if name.trim() == kind {
             blocked.push(fs::read_to_string(base.join("soft"))?.trim() == "1");
         }
     }
@@ -117,28 +136,85 @@ pub fn warnings() -> Vec<&'static str> {
     config_warnings(Path::new("/etc/bluetooth"))
 }
 
+/// Without a valid profile connections are still reported. No other profile's idle limit is
+/// used, so the controller is not switched off until the profile is valid again.
+fn idle_limit(profile: Result<Profile>, invalid: &mut Option<String>) -> Option<u32> {
+    match profile {
+        Ok(profile) => {
+            *invalid = None;
+            Some(profile.bluetooth_idle_s)
+        }
+        Err(e) => {
+            let reason = format!("{e:#}");
+            if invalid.as_ref() != Some(&reason) {
+                eprintln!("Profile invalid, the idle power-off is suspended: {reason}");
+            }
+            *invalid = Some(reason);
+            None
+        }
+    }
+}
+
+/// Addresses of the connected devices.
+fn connected() -> Result<Vec<String>> {
+    Ok(bluetoothctl(&["devices", "Connected"])?
+        .lines()
+        .filter_map(|line| line.strip_prefix("Device ")?.split_whitespace().next())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// When the controller was last seen in use. While BlueZ does not answer, whether it is in use
+/// is unknown, so the idle time starts anew. A silence longer than a restart ends the watch.
+struct Activity {
+    last: Instant,
+    silent_since: Option<Instant>,
+}
+
+impl Activity {
+    fn note(&mut self, devices: Result<Vec<String>>, now: Instant) -> Result<Vec<String>> {
+        match devices {
+            Ok(devices) => {
+                self.silent_since = None;
+                if !devices.is_empty() {
+                    self.last = now;
+                }
+                Ok(devices)
+            }
+            Err(e) => {
+                let since = *self.silent_since.get_or_insert_with(|| {
+                    eprintln!("BlueZ does not answer, the idle time starts anew: {e:#}");
+                    now
+                });
+                self.last = now;
+                if now.duration_since(since) >= SILENCE {
+                    return Err(e.context("Cannot read BlueZ state"));
+                }
+                Ok(Vec::new())
+            }
+        }
+    }
+}
+
 pub fn watch(allowed: &str) -> Result<()> {
-    let mut last = Instant::now();
+    let mut activity = Activity {
+        last: Instant::now(),
+        silent_since: None,
+    };
+    let mut invalid = None;
     loop {
-        let idle = tungral_kernel::selected(None)?.bluetooth_idle_s;
-        let result = Command::new(BLUEZ)
-            .args(["--timeout", "5", "devices", "Connected"])
-            .output()?;
-        ensure!(result.status.success(), "Cannot read BlueZ state");
-        let text = String::from_utf8(result.stdout)?;
-        for address in text
-            .lines()
-            .filter_map(|s| s.strip_prefix("Device ")?.split_whitespace().next())
-        {
+        let idle = idle_limit(tungral_kernel::selected(None), &mut invalid);
+        for address in activity.note(connected(), Instant::now())? {
             if !allowed
                 .lines()
-                .any(|a| a.trim().eq_ignore_ascii_case(address))
+                .any(|a| a.trim().eq_ignore_ascii_case(&address))
             {
                 eprintln!("BlueZ connection from an untrusted device");
             }
-            last = Instant::now();
         }
-        if last.elapsed() >= Duration::from_secs(idle.into()) {
+        if activity.silent_since.is_none()
+            && idle.is_some_and(|idle| activity.last.elapsed() >= Duration::from_secs(idle.into()))
+        {
             return history::recorded_closing(
                 "radio",
                 &["bluetooth=off".to_owned()],
@@ -158,6 +234,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_silent_bluez_is_neither_idle_nor_in_use() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut activity = Activity {
+            last: start,
+            silent_since: None,
+        };
+        assert!(activity.note(Ok(Vec::new()), at(10)).unwrap().is_empty());
+        assert_eq!(activity.last, start);
+        // A restart: the idle time starts anew and the watch goes on.
+        for s in [20, 79] {
+            assert!(activity.note(Err(anyhow::anyhow!("x")), at(s)).is_ok());
+            assert_eq!(activity.last, at(s));
+        }
+        assert!(activity.note(Ok(vec!["a".into()]), at(85)).unwrap() == ["a"]);
+        assert_eq!((activity.last, activity.silent_since), (at(85), None));
+        assert!(activity.note(Err(anyhow::anyhow!("x")), at(90)).is_ok());
+        assert!(activity.note(Err(anyhow::anyhow!("x")), at(150)).is_err());
+    }
+
+    #[test]
     fn only_bluetooth_switches_count() {
         let dir = tempfile::tempdir().unwrap();
         assert!(switches(dir.path(), "bluetooth").unwrap().is_empty());
@@ -167,6 +264,7 @@ mod tests {
             fs::write(base.join("type"), format!("{kind}\n")).unwrap();
             fs::write(base.join("soft"), format!("{soft}\n")).unwrap();
         }
+        fs::create_dir(dir.path().join("rfkill2")).unwrap();
         assert_eq!(switches(dir.path(), "bluetooth").unwrap(), [true]);
         assert!(switches(&dir.path().join("missing"), "bluetooth").is_err());
     }
@@ -187,5 +285,16 @@ mod tests {
         let later = format!("{FRAGMENT}\n[Policy]\nAutoEnable=true\n");
         fs::write(root.join("main.conf"), later).unwrap();
         assert_eq!(config_warnings(root).len(), 1);
+    }
+
+    #[test]
+    fn an_invalid_profile_has_no_idle_limit() {
+        let mut invalid = None;
+        let good = tungral_kernel::profile("balanced");
+        assert!(idle_limit(good, &mut invalid).is_some() && invalid.is_none());
+        let bad = idle_limit(tungral_kernel::profile("bogus"), &mut invalid);
+        assert!(bad.is_none() && invalid.is_some());
+        let again = tungral_kernel::profile("balanced");
+        assert!(idle_limit(again, &mut invalid).is_some() && invalid.is_none());
     }
 }

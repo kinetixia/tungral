@@ -60,7 +60,7 @@ def change(key, undo, entries, journal=lambda entry: None):
 
         def read():
             result = subprocess.check_output(
-                [NFT, "-j", "list", "set", "inet", "tungral", "offline_uids"], text=True
+                [NFT, "-j", "list", "set", "inet", "tungral", "offline_uids"], text=True, timeout=30
             )
             rules = next(item["set"] for item in json.loads(result)["nftables"] if "set" in item)
             return uid in [item for item in rules.get("elem", []) if isinstance(item, int)]

@@ -8,7 +8,7 @@ use signal_hook::{
 use std::{
     io::{self, Write},
     os::unix::process::ExitStatusExt,
-    process::Command,
+    process::{Command, Output},
     sync::{Arc, atomic::AtomicBool, mpsc},
     thread,
     time::{Duration, Instant},
@@ -43,11 +43,7 @@ pub fn full_wipe(power_off: bool) -> Result<()> {
         let _ = flag::register(signal, Arc::new(AtomicBool::new(false)));
     }
     let (requested, queued) = start(&target, &mut systemctl);
-    let outcome = match (&requested, &queued) {
-        (Err(e), _) | (_, Err(e)) => Err(format!("{e:#}")),
-        (Ok(()), Ok(false)) => Err(format!("No start job for {target} is queued")),
-        (Ok(()), Ok(true)) => Ok(()),
-    };
+    let outcome = confirm(&target, &requested, &queued);
     let signalled = outcome.is_err().then(|| signal(power_off));
     emit(json!({
         "action":action, "scrub_armed":armed.is_ok(), "shutdown_requested":requested.is_ok(),
@@ -60,6 +56,21 @@ pub fn full_wipe(power_off: bool) -> Result<()> {
         .context("Shutdown not confirmed. The machine may stay up")
 }
 
+// A request that the manager accepted stands when its own stop jobs end the query that would show
+// the queued job. The report then leaves that job unknown.
+fn confirm(target: &str, requested: &Result<()>, queued: &Result<bool>) -> Result<(), String> {
+    let stopped = |e: &anyhow::Error| {
+        e.downcast_ref::<Unanswered>()
+            .is_some_and(|by| [SIGHUP, SIGTERM].contains(&by.0))
+    };
+    match (requested, queued) {
+        (Ok(()), Err(e)) if stopped(e) => Ok(()),
+        (Err(e), _) | (_, Err(e)) => Err(format!("{e:#}")),
+        (Ok(()), Ok(false)) => Err(format!("No start job for {target} is queued")),
+        (Ok(()), Ok(true)) => Ok(()),
+    }
+}
+
 /// PID 1 starts the target on this signal without systemctl or D-Bus. Nothing reports whether a
 /// job followed, so the signal does not turn an unconfirmed shutdown into a confirmed one.
 fn signal(power_off: bool) -> Result<()> {
@@ -68,9 +79,14 @@ fn signal(power_off: bool) -> Result<()> {
     let mut command = Command::new("/usr/bin/bash");
     command.args(["-c", &format!("kill -s RTMIN+{number} 1")]);
     let output = bounded(command, Instant::now() + MANAGER).context("Cannot signal PID 1")?;
+    signal_sent(&output)
+}
+
+fn signal_sent(output: &Output) -> Result<()> {
     ensure!(
         output.status.success(),
-        "Cannot signal PID 1: {}",
+        "Cannot signal PID 1 ({}): {}",
+        output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     );
     Ok(())
@@ -89,15 +105,17 @@ impl std::error::Error for Unanswered {}
 fn systemctl(args: &[&str]) -> Result<String> {
     let mut command = Command::new("/usr/bin/systemctl");
     command.args(["--no-ask-password", "--no-pager"]).args(args);
-    let call = || format!("systemctl {}", args.join(" "));
-    let output = bounded(command, Instant::now() + MANAGER).with_context(call)?;
+    answer(command, &format!("systemctl {}", args.join(" ")))
+}
+
+fn answer(command: Command, call: &str) -> Result<String> {
+    let output = bounded(command, Instant::now() + MANAGER).with_context(|| call.to_owned())?;
     if let Some(signal) = output.status.signal() {
-        return Err(Unanswered(signal)).with_context(call);
+        return Err(Unanswered(signal)).with_context(|| call.to_owned());
     }
     ensure!(
         output.status.success(),
-        "{} ({}): {}",
-        call(),
+        "{call} ({}): {}",
         output.status,
         String::from_utf8_lossy(&output.stderr).trim()
     );
@@ -248,6 +266,46 @@ mod tests {
                 Err(anyhow::Error::new(Unanswered(15)).context("systemctl"))
             });
             assert_eq!(requested.is_ok(), accepted, "{jobs:?}");
+        }
+    }
+
+    // A stand-in for systemctl that the manager's stop ends before it answers.
+    fn stopped(number: i32) -> anyhow::Error {
+        let mut helper = Command::new("/bin/sh");
+        helper.args(["-c", &format!("kill -{number} $$")]);
+        answer(helper, "systemctl list-jobs").unwrap_err()
+    }
+
+    #[test]
+    fn the_shutdown_ending_the_confirmation_does_not_undo_an_accepted_request() {
+        for number in [SIGTERM, SIGHUP] {
+            let outcome = confirm("reboot.target", &Ok(()), &Err(stopped(number)));
+            assert_eq!(outcome, Ok(()), "signal {number}");
+        }
+        // Not accepted, another signal, an unreadable list and an absent job stay failures.
+        for (requested, queued) in [
+            (Err(stopped(SIGTERM)), Err(stopped(SIGTERM))),
+            (Err(anyhow::anyhow!("refused")), Err(stopped(SIGTERM))),
+            (Ok(()), Err(stopped(9))),
+            (Ok(()), Err(anyhow::anyhow!("Failed to list jobs"))),
+            (Ok(()), Ok(false)),
+        ] {
+            assert!(confirm("reboot.target", &requested, &queued).is_err());
+        }
+    }
+
+    #[test]
+    fn a_failed_signal_to_pid_1_has_a_reason() {
+        for (script, reason) in [
+            ("kill -TERM $$", "signal: 15"),
+            ("exit 1", "exit status: 1"),
+        ] {
+            let output = Command::new("/bin/sh")
+                .args(["-c", script])
+                .output()
+                .unwrap();
+            let message = signal_sent(&output).unwrap_err().to_string();
+            assert!(message.contains(reason), "{message:?}");
         }
     }
 

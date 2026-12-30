@@ -11,6 +11,10 @@ import time
 TIMEOUT = 0.6
 
 
+def family(address):
+    return socket.AF_INET6 if ":" in address else socket.AF_INET
+
+
 def serve(address):
     def udp(sock):
         while True:
@@ -31,10 +35,10 @@ def serve(address):
 
     for kind, ports, loop in (
         (socket.SOCK_DGRAM, (53, 123, 443), udp),
-        (socket.SOCK_STREAM, (53, 80, 443), tcp),
+        (socket.SOCK_STREAM, (53, 80, 443, 853), tcp),
     ):
         for port in ports:
-            sock = socket.socket(socket.AF_INET, kind)
+            sock = socket.socket(family(address), kind)
             sock.bind((address, port))
             if kind == socket.SOCK_STREAM:
                 sock.listen()
@@ -76,7 +80,7 @@ def exchange(sock):
 
 def probe(proto, address, port, source=None):
     kind = socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM
-    with socket.socket(socket.AF_INET, kind) as sock:
+    with socket.socket(family(address), kind) as sock:
         sock.settimeout(TIMEOUT)
         if source:
             sock.bind(("", int(source)))
@@ -116,6 +120,18 @@ def mld_query(interface):
             time.sleep(0.2)
 
 
+def advertise(interface, prefix):
+    """Send one router advertisement that offers an address prefix and no default route."""
+    with socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6) as sock:
+        index = socket.if_nametoindex(interface)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, index)
+        header = struct.pack("!BBHBBHII", 134, 0, 0, 64, 0, 0, 0, 0)
+        option = struct.pack("!BBBBIII", 3, 4, 64, 0xC0, 3600, 1800, 0)
+        sock.sendto(header + option + socket.inet_pton(socket.AF_INET6, prefix), ("ff02::1", 0, 0, index))
+    return True
+
+
 def mld_join(interface, group):
     time.sleep(2)
     with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
@@ -129,7 +145,7 @@ def mld_join(interface, group):
 if __name__ == "__main__":
     action, *args = sys.argv[1:]
     try:
-        ok = {"serve": serve, "local": local, "probe": probe, "held": held, "mld-query": mld_query, "mld-join": mld_join}[action](*args)
+        ok = {"serve": serve, "local": local, "probe": probe, "held": held, "advertise": advertise, "mld-query": mld_query, "mld-join": mld_join}[action](*args)
     except (TimeoutError, ConnectionError):
         ok = False
     sys.exit(0 if ok else 1)

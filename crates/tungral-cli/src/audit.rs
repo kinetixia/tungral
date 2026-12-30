@@ -6,7 +6,7 @@ use crate::diagnostics::{command, lsm_enforcing, lsm_evidence};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
-use tungral_kernel::{apparmor, deployment::sessions};
+use tungral_kernel::{apparmor, deployment::sessions, probe};
 
 #[derive(clap::Args)]
 pub struct Audit {
@@ -373,7 +373,8 @@ pub fn audit(opts: Audit) -> Result<()> {
         "Select --cis or --stig for Markdown"
     );
     if opts.cis || opts.stig {
-        let controls = baseline(&state, &opts);
+        let (controls, errors) = probe::report(|| baseline(&state, &opts));
+        crate::diagnostics::add_errors(&mut state, errors);
         ok &= met(&controls);
         if opts.markdown {
             println!("{}", markdown(&controls));
@@ -381,6 +382,7 @@ pub fn audit(opts: Audit) -> Result<()> {
         state["controls"] = json!(controls);
         state["scope"] = json!(SCOPE);
     }
+    ok &= state["errors"].as_array().is_some_and(Vec::is_empty);
     if !opts.markdown {
         println!("{}", serde_json::to_string_pretty(&state)?);
     }

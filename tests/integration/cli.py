@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 
 BIN = Path(sys.argv[1]).resolve()
@@ -20,6 +21,14 @@ def invoke(*args, ok=True):
     process = subprocess.run([BIN, *args], text=True, capture_output=True, timeout=30)
     assert (process.returncode == 0) == ok, (args, process.stderr)
     return process.stdout
+
+
+def report(*args):
+    """A report that names failed checks exits 3, a complete one 0."""
+    process = subprocess.run([BIN, *args], text=True, capture_output=True, timeout=120)
+    result = json.loads(process.stdout)
+    assert process.returncode == (3 if result["errors"] else 0), (args, result["errors"], process.stderr)
+    return result
 
 
 # Throwaway /etc and /var/lib in a private namespace. Nothing reaches the host.
@@ -261,6 +270,44 @@ def check_boot_evidence():
     assert failing(cmdline.replace("pti=on", "-- pti=on")) >= {"pti=on"}
 
 
+def check_partial_reports():
+    """An invalid profile and a stalled systemctl and loginctl leave the other readings."""
+    if not (Path("/usr/bin/loginctl").is_file() and Path("/usr/bin/systemctl").is_file()):
+        print("SKIP: no loginctl to replace, partial reports not checked", file=sys.stderr)
+        return
+    probe = subprocess.run([*NAMESPACE, "mount -t tmpfs tmpfs /etc"], capture_output=True, timeout=30)
+    if probe.returncode:
+        print("SKIP: no private namespace, partial reports not checked", file=sys.stderr)
+        return
+    with tempfile.TemporaryDirectory() as work:
+        stub = Path(work, "loginctl")
+        stub.write_text("#!/bin/sh\ntrap '' TERM\nsleep 40\n")
+        stub.chmod(0o755)
+        script = """mount -t tmpfs tmpfs /etc && mkdir /etc/tungral && echo bogus >/etc/tungral/active &&
+mount --bind "$1" /usr/bin/loginctl && mount --bind "$1" /usr/bin/systemctl || exit 125
+shift
+exec "$@"
+"""
+
+        def run(*args):
+            start = time.monotonic()
+            process = subprocess.run([*NAMESPACE, script, "sh", stub, BIN, *args], text=True,
+                                     capture_output=True, timeout=120)
+            assert process.returncode == 3, (args, process.returncode, process.stderr)
+            return json.loads(process.stdout), time.monotonic() - start
+
+        state, _ = run("status", "--json")
+        assert state["profile"]["name"] == "invalid" and state["checks"], state["profile"]
+        assert any(e["check"] == "profile" for e in state["errors"]), state["errors"]
+        assert state["sample_boot_seconds"] > 0
+        doctor, took = run("doctor")
+        assert took < 8, took
+        assert doctor["logind"]["timed_out"] and doctor["logind"]["graphical_session"] is None
+        assert {"check": "loginctl list-sessions", "reason": "timed_out"} in doctor["errors"], doctor["errors"]
+        assert doctor["kernel"]["running"] and doctor["apparmor"] and doctor["boot"]
+        assert any("incomplete" in w for w in doctor["warnings"])
+
+
 def check_storage_residue():
     swaps = "Filename Type Size Used Priority\n/tungral-test/swapfile file 1024 0 -2\n"
     request = "# Managed by Tungral amnesia\nnone\n"
@@ -369,7 +416,7 @@ for f in passwd group; do echo root:x:0:0:r:/root:/bin/sh > /etc/$f && chmod 644
 manifest = tomllib.loads((ROOT / "crates/tungral-cli/Cargo.toml").read_text())
 assert manifest["package"]["description"] in invoke("--help")
 assert "WireGuard" in invoke("firewall", "--help")
-state = json.loads(invoke("status", "--json"))
+state = report("status", "--json")
 assert state["schema"] == 1
 for source in (ROOT / "profiles").glob("*.toml"):
     plan = json.loads(invoke("apply", "--profile", source.stem))
@@ -388,7 +435,9 @@ invoke("sandbox", "run", "--profile", "invalid", "--", "/usr/bin/true", ok=False
 invoke("attest", "--trust", "/nonexistent", ok=False)
 assert state["attestation_status"] in {"valid", "failed", "stale", "unavailable"}
 assert (state["attestation"] is True) == (state["attestation_status"] == "valid")
-assert state["wids_status"] in {"unconfigured", "inactive", "no_recent_frames", "monitoring"}
+assert state["wids_status"] in {"unconfigured", "inactive", "starting", "no_recent_frames",
+                                "monitoring", "failed", "unknown"}
+assert isinstance(state["wids"], list)
 assert state["temporary_homes"] is None or all(h.startswith("/home/") for h in state["temporary_homes"])
 banner = invoke("banner")
 assert (ROOT / "README.md").read_text().startswith("`" * 3 + "text\n" + banner + "`" * 3)
@@ -460,6 +509,7 @@ if os.geteuid() == 0 and shutil.which("setfacl"):
 else:
     print("SKIP: account ACLs need root and setfacl, not checked", file=sys.stderr)
 check_saved_requests()
+check_partial_reports()
 status = subprocess.run([BIN, "amnesia", "status"], text=True, capture_output=True, timeout=30)
 storage = json.loads(status.stdout)
 assert set(storage) == {"state", "requested", "configured", "home", "recovery_boot", "issues",
@@ -471,7 +521,7 @@ assert {"/tmp", "/var/tmp", "/run/user"} <= storage["mounts"].keys()
 assert storage["state"] != "off" or not storage["issues"]
 if os.geteuid() != 0:
     invoke("amnesia", "off", ok=False)
-doctor = json.loads(invoke("doctor"))
+doctor = report("doctor")
 assert doctor["storage"].keys() == storage.keys()
 assert any("olatile storage" in s for s in doctor["warnings"]) == (
     doctor["storage"]["state"] in {"degraded", "pending_reboot", "recovery"})

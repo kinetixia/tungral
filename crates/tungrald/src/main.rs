@@ -45,6 +45,16 @@ fn snapshot() -> String {
     }
 }
 
+/// Whether two reports say something different. The time of the sample alone is no change.
+fn differs(next: &str, last: &str) -> bool {
+    let content = |text: &str| {
+        let mut report = serde_json::from_str::<serde_json::Value>(text).ok()?;
+        report.as_object_mut()?.remove("sample_boot_seconds");
+        Some(report)
+    };
+    content(next) != content(last)
+}
+
 async fn serve(session: bool, delay: &mut Duration) -> Result<()> {
     let bus = if session {
         Builder::session()?
@@ -71,10 +81,9 @@ async fn serve(session: bool, delay: &mut Duration) -> Result<()> {
             _ = tokio::time::sleep(Duration::from_secs(3)) => {}
         }
         let next = tokio::task::spawn_blocking(snapshot).await?;
-        notify = next != *monitor.0.read().unwrap();
-        if notify {
-            *monitor.0.write().unwrap() = next;
-        }
+        notify = differs(&next, &monitor.0.read().unwrap());
+        // Stored every time, so that the age of the sample shows a daemon that stopped measuring.
+        *monitor.0.write().unwrap() = next;
         // Reset only after a full sampling interval to bound repeated disconnects.
         *delay = Duration::from_secs(1);
     }
@@ -107,4 +116,14 @@ async fn main() -> Result<()> {
         _ = supervise(session) => {},
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_sample_time_alone_is_no_change() {
+        let report = |at, score| format!(r#"{{"score":{score},"sample_boot_seconds":{at}}}"#);
+        assert!(!super::differs(&report(1, 2), &report(4, 2)));
+        assert!(super::differs(&report(1, 2), &report(1, 3)));
+    }
 }

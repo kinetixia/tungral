@@ -1,21 +1,30 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Load the nftables policy, keep it across reboots on request and open timed portal exceptions.
 use crate::apt;
+
+mod remote;
+mod trial;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{ErrorKind, Write},
+    os::unix::process::ExitStatusExt,
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Output, Stdio},
+    time::Duration,
 };
-use tungral_kernel::deployment::{
-    history,
-    managed::{self, FIREWALL, FIREWALL_MARK},
+use tungral_kernel::{
+    deployment::{
+        history,
+        managed::{self, FIREWALL, FIREWALL_MARK},
+    },
+    probe,
 };
 
 const NFT: &str = "/usr/sbin/nft";
+const NFT_LIMIT: u32 = 30;
 const TIME_ACCOUNTS: [&str; 3] = ["systemd-timesync", "_chrony", "ntpsec"];
 /// Sets whose contents the saved policy carries. Portal exceptions are never saved.
 const SAVED_SETS: [&str; 4] = [
@@ -33,7 +42,12 @@ pub enum Request<'a> {
         tunnel: bool,
         persist: bool,
         allow_blocked_sources: bool,
+        allow_remote: bool,
+        /// Minutes after which the previous rules return unless the caller confirms.
+        trial: Option<u8>,
     },
+    /// What the timer of a trial runs.
+    TrialRestore,
     NoPersist,
     Offline {
         account: &'a str,
@@ -45,6 +59,36 @@ pub enum Request<'a> {
     },
 }
 
+/// A program that `timeout` ends after `seconds`, and kills five seconds later if it stays.
+pub(crate) fn limited(program: &str, seconds: u32) -> Command {
+    let mut command = Command::new("/usr/bin/timeout");
+    command.args(["--kill-after=5", &seconds.to_string(), program]);
+    command
+}
+
+/// Fails with the reason when the limit ended the program.
+pub(crate) fn in_time(status: ExitStatus, program: &str, seconds: u32) -> Result<()> {
+    ensure!(
+        !matches!(status.code(), Some(124 | 137)) && status.signal() != Some(9),
+        "{program} did not answer within {seconds} seconds"
+    );
+    Ok(())
+}
+
+/// The output of a program under a time limit, with untranslated messages. Within a report the
+/// limit is that of the report.
+pub(crate) fn output(program: &str, seconds: u32, args: &[&str]) -> Result<Output> {
+    let mut command = Command::new(program);
+    command.args(args).env("LC_ALL", "C");
+    probe::bounded(&mut command, Duration::from_secs(seconds.into())).map_err(|e| {
+        if e.kind() == ErrorKind::TimedOut {
+            anyhow::anyhow!("{program} did not answer in time")
+        } else {
+            anyhow::Error::new(e).context(format!("Cannot run {program}"))
+        }
+    })
+}
+
 fn policy(tunnel: bool) -> Result<String> {
     let name = if tunnel { "tunnel" } else { "tungral" };
     let path = format!("/usr/local/share/tungral/configs/nftables/{name}.nft");
@@ -52,7 +96,7 @@ fn policy(tunnel: bool) -> Result<String> {
 }
 
 pub(crate) fn nft(script: &str, check: bool) -> Result<()> {
-    let mut command = Command::new(NFT);
+    let mut command = limited(NFT, NFT_LIMIT);
     if check {
         command.arg("--check");
     }
@@ -63,12 +107,13 @@ pub(crate) fn nft(script: &str, check: bool) -> Result<()> {
         .context("No input pipe")?
         .write_all(script.as_bytes());
     let status = child.wait()?;
+    in_time(status, NFT, NFT_LIMIT)?;
     ensure!(status.success(), "nft rejected the rules ({status})");
     Ok(written?)
 }
 
 pub(crate) fn listing(args: &[&str]) -> Result<Value> {
-    let output = Command::new(NFT).args(["-j", "-n"]).args(args).output()?;
+    let output = output(NFT, NFT_LIMIT, &[&["-j", "-n"], args].concat())?;
     ensure!(
         output.status.success(),
         "nft {}: {}",
@@ -245,14 +290,18 @@ fn commit(tunnel: bool, persist: bool, allow_blocked_sources: bool) -> Result<()
 
 /// Whether the loaded table is the committed policy. None when nft cannot tell.
 fn committed(tunnel: bool) -> Option<bool> {
-    committed_state(table_loaded(), tunnel, || {
-        let chain = Command::new(NFT)
-            .args(["list", "chain", "inet", "tungral", "output"])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())?;
-        Some(String::from_utf8_lossy(&chain.stdout).into_owned())
-    })
+    committed_state(table_loaded(), tunnel, output_chain)
+}
+
+fn output_chain() -> Option<String> {
+    let chain = output(
+        NFT,
+        NFT_LIMIT,
+        &["list", "chain", "inet", "tungral", "output"],
+    )
+    .ok()
+    .filter(|o| o.status.success())?;
+    Some(String::from_utf8_lossy(&chain.stdout).into_owned())
 }
 
 fn committed_state(
@@ -271,14 +320,8 @@ fn portal(interface: &str, minutes: u8) -> Result<()> {
         valid_interface(interface) && Path::new("/sys/class/net").join(interface).exists(),
         "No such interface: {interface}"
     );
-    let output = Command::new(NFT)
-        .args(["list", "chain", "inet", "tungral", "output"])
-        .output()?;
-    ensure!(
-        output.status.success(),
-        "The Tungral firewall is not loaded or cannot be read"
-    );
-    let tunnel = is_tunnel(&String::from_utf8(output.stdout)?);
+    let tunnel =
+        is_tunnel(&output_chain().context("The Tungral firewall is not loaded or cannot be read")?);
     // Delete before adding: an existing element keeps its old timeout.
     let element = format!("element inet tungral portal_ifs {{ \"{interface}\"");
     nft(
@@ -416,7 +459,19 @@ pub fn run(request: Request) -> Result<()> {
             tunnel,
             persist,
             allow_blocked_sources,
+            allow_remote,
+            trial: None,
         } => {
+            if !allow_remote && let Some(reason) = remote::caller() {
+                bail!(
+                    "{reason}. The policy drops the replies of a connection from the network and cuts the caller off. Nothing was loaded. Use a local console, try it with --trial MINUTES, which restores the previous rules unless you confirm, or pass --allow-remote"
+                );
+            }
+            ensure!(
+                !trial::pending()?,
+                "A trial is running and would replace these rules when it ends. Confirm it, wait, or end it with: systemctl start {}.service",
+                trial::UNIT
+            );
             let mut keys = vec!["inet tungral".to_owned()];
             keys.extend(persist.then(|| FIREWALL.to_owned()));
             history::recorded(
@@ -426,9 +481,19 @@ pub fn run(request: Request) -> Result<()> {
                 || committed(tunnel),
             )
         }
+        Request::Commit {
+            tunnel,
+            allow_blocked_sources,
+            trial: Some(minutes),
+            ..
+        } => trial::start(tunnel, minutes, allow_blocked_sources),
+        Request::TrialRestore => trial::restore(),
         Request::Offline { account, offline } => {
             let keys = [format!("account {}", account.escape_default())];
-            let run = || crate::offline::switch(account, offline);
+            let run = || {
+                let _lock = trial::exclude();
+                crate::offline::switch(account, offline)
+            };
             let verify = || crate::offline::holds(account, offline);
             if offline {
                 history::recorded_closing("firewall-offline", &keys, run, verify)
@@ -509,20 +574,12 @@ fn differences(live: &Value, expected: &Value) -> Option<Vec<String>> {
 /// The listing that a policy file gives in an empty network namespace of its own.
 fn expected(path: &str) -> Option<Value> {
     let script = r#""$0" -f "$1" && exec "$0" -j -n list table inet tungral"#;
-    let output = Command::new("/usr/bin/timeout")
-        .args([
-            "10",
-            "/usr/bin/unshare",
-            "--net",
-            "/bin/sh",
-            "-c",
-            script,
-            NFT,
-            path,
-        ])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())?;
+    let output = probe::bounded(
+        Command::new("/usr/bin/unshare").args(["--net", "/bin/sh", "-c", script, NFT, path]),
+        probe::HELPER,
+    )
+    .ok()
+    .filter(|output| output.status.success())?;
     serde_json::from_slice(&output.stdout).ok()
 }
 
@@ -615,12 +672,7 @@ fn state_warnings(
 /// Whether the saved text still describes the loaded table: same tunnel rule, same set members.
 fn saved_is_current() -> Option<bool> {
     let saved = fs::read_to_string(FIREWALL).ok()?;
-    let chain = Command::new(NFT)
-        .args(["list", "chain", "inet", "tungral", "output"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    if is_tunnel(&saved) != is_tunnel(&String::from_utf8_lossy(&chain.stdout)) {
+    if is_tunnel(&saved) != is_tunnel(&output_chain()?) {
         return Some(false);
     }
     for set in SAVED_SETS {
@@ -661,6 +713,7 @@ fn table_loaded() -> Result<bool, &'static str> {
         if e.to_string().contains("Operation not permitted") {
             "Loaded firewall policy: state unknown: listing it needs root"
         } else {
+            probe::failed("nft list", "the loaded tables cannot be listed");
             "Loaded firewall policy: state unknown: nft cannot list the tables"
         }
     })?;
@@ -679,10 +732,12 @@ pub fn warnings() -> Vec<&'static str> {
         Err(_) => None,
     };
     let loaded = table_loaded();
-    let failed = Command::new("/usr/bin/systemctl")
-        .args(["is-failed", "--quiet", "tungral-firewall.service"])
-        .status()
-        .is_ok_and(|status| status.success());
+    let failed = probe::output(Command::new("/usr/bin/systemctl").args([
+        "is-failed",
+        "--quiet",
+        "tungral-firewall.service",
+    ]))
+    .is_ok_and(|out| out.status.success());
     let mut warnings = state_warnings(saved, loaded, failed);
     // After a failed load the closed fallback is in place, which has nothing to compare.
     if saved == Some(true) && loaded == Ok(true) && !failed {
