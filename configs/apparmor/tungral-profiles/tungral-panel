@@ -60,8 +60,23 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
 
     # CLI status fallback when the bus is unavailable.
     /etc/tungral/{active,wids.json} r,
-    /run/tungral-{attest,wids,lsm}/status.json r,
+    /run/tungral-{attest,lsm}/status.json r,
+    # status asks systemd for the state of the wireless monitor units.
+    /usr/bin/systemctl rix,
+    dbus send bus=system path=/org/freedesktop/systemd1 interface=org.freedesktop.systemd1.Manager
+        member=ListUnitsByPatterns peer=(name=org.freedesktop.systemd1),
+    /run/tungral-wids/{,*/} r,
+    /run/tungral-wids/*/status.json r,
+    # Whether NetworkManager has a radio enabled and BlueZ an adapter powered.
+    /usr/bin/busctl rix,
+    dbus send bus=system path=/org/freedesktop/NetworkManager
+        interface=org.freedesktop.DBus.Properties member=Get peer=(name=org.freedesktop.NetworkManager),
+    dbus send bus=system path=/org/bluez/hci[0-9]*
+        interface=org.freedesktop.DBus.Properties member=Get peer=(name=org.bluez),
+    /sys/class/{ieee80211,bluetooth,wwan,nfc,gnss}/ r,
     /proc/sys/kernel/random/boot_id r,
+    # The age of a report is counted against the uptime.
+    @{PROC}/uptime r,
     /sys/power/suspend_stats/success r,
     /proc/cmdline r,
     owner /proc/@{pid}/{mounts,mountinfo,cgroup} r,

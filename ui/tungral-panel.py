@@ -23,7 +23,19 @@ RADIOS = {
     "wwan": ("LTE / 5G", "network-cellular-symbolic"),
     "nfc": ("NFC", "contact-new-symbolic"),
     "uwb": ("UWB", "network-transmit-receive-symbolic"),
+    "gps": ("GPS", "find-location-symbolic"),
 }
+# The daemon samples every 3 seconds. An older report is no longer the present state.
+STALE = 15
+# tungral status exits with this when a check could not be made. Its report still stands.
+INCOMPLETE = 3
+
+
+def cli_report():
+    result = subprocess.run([CLI, "status", "--json"], capture_output=True, timeout=10)
+    if result.returncode not in (0, INCOMPLETE):
+        raise subprocess.CalledProcessError(result.returncode, result.args, result.stdout, result.stderr)
+    return {**json.loads(result.stdout), "source": "cli"}
 
 
 def status():
@@ -33,9 +45,9 @@ def status():
             BUS, "/io/github/kinetixia/Tungral1", BUS, "Status", None,
             GLib.VariantType.new("(s)"), Gio.DBusCallFlags.NONE, 1500, None,
         )
-        report = json.loads(response.unpack()[0])
+        report = {**json.loads(response.unpack()[0]), "source": "daemon"}
     except GLib.Error:
-        report = json.loads(subprocess.check_output([CLI, "status", "--json"], timeout=4))
+        report = cli_report()
 
     try:
         report["workload"] = json.loads(subprocess.check_output(
@@ -44,6 +56,98 @@ def status():
     except (OSError, ValueError, subprocess.SubprocessError):
         report["workload"] = {"state": "unavailable", "energy_measured": False}
     return report
+
+
+def sample_age(report):
+    """Seconds since the report was taken, None when that cannot be told."""
+    try:
+        uptime = float(Path("/proc/uptime").read_text().split()[0])
+        return max(0, int(uptime - report["sample_boot_seconds"]))
+    except (OSError, KeyError, TypeError, ValueError, IndexError):
+        return None
+
+
+def known(report, read):
+    """The value read from the report, or that it is unknown and why."""
+    try:
+        return read(report)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return f"Unknown: {report.get('error') or 'not reported'}"
+
+
+def lsm_mode(report):
+    """The pinned state needs root, so the daemon's report only has the loader's sample."""
+    mode, age = report["lsm_mode"], report["lsm_sample_age_seconds"]
+    if mode is None:
+        text = "Unknown: no sample of the loader"
+    else:
+        text = f"{mode}, sample {age} s old" + (", stale" if age > STALE else "")
+    pins = report.get("lsm_pins")
+    return f"{text}\npinned: {pins.splitlines()[0]}" if pins else text
+
+
+def lsm_denials(report):
+    sample = report["lsm"]
+    if sample is None:
+        return "Unknown: no current sample of the loader"
+    return f"BPF load {sample['denied_bpf_load']}  ·  ptrace attach {sample['denied_ptrace_attach']}"
+
+
+def problems(report):
+    """Every check that the report says could not be made."""
+    found = [f"report: {report['error']}"] if report.get("error") else []
+    found += [f"{e.get('check')}: {e.get('reason')}" for e in report.get("errors") or []]
+    profile = report.get("profile") or {}
+    if profile.get("error") and not any(line.startswith("profile: ") for line in found):
+        found.append(f"profile: {profile['error']}")
+    return found
+
+
+ROWS = {
+    "TPM attestation": lambda r: r["attestation_status"],
+    "Interface wg0": lambda r: "Present" if r["wg0"] else "Absent",
+    "Wireless monitor": lambda r: monitor(r),
+    "BPF LSM": lsm_mode,
+    "LSM denials": lsm_denials,
+    "Synthetic workload": lambda r: (f"{r['workload']['state']}  ·  "
+                                     f"energy_measured={str(r['workload']['energy_measured']).lower()}"),
+}
+
+
+def origin(report):
+    age = sample_age(report)
+    taken = "of unknown age" if age is None else f"{age} s old"
+    if report.get("source") == "daemon":
+        return f"Cached report of tungrald, {taken}."
+    return f"Read by tungral status, {taken}."
+
+
+def monitor(report):
+    """One line per monitored interface, or the overall state when there is none."""
+    lines = []
+    for item in report.get("wids") or []:
+        line = f"{item['interface']}: {item['state'].replace('_', ' ')}"
+        if item["alerts"]:
+            line += f"  ·  alerts {item['alerts']}, last {item['last']}"
+        if item["reason"]:
+            line += f"  ·  {item['reason']}"
+        lines.append(line)
+    return "\n".join(lines) or report["wids_status"].replace("_", " ")
+
+
+def radio_text(radio):
+    """What is known about one kind of radio, and why something is not."""
+    if not radio:
+        return "Unknown: not reported"
+    text = {"on": "Unblocked", "off": "Blocked", "absent": "No device",
+            "no_switch": "Present, no rfkill switch to control it", "unknown": "Unknown"}[radio["state"]]
+    if radio["hard_blocked"]:
+        text += " by hardware"
+    if radio["powered"] is not None:
+        text += ", powered" if radio["powered"] else ", not powered"
+    if radio["reason"]:
+        text += f": {radio['reason']}"
+    return text
 
 
 def described(report):
@@ -185,8 +289,7 @@ class Panel(Gtk.ApplicationWindow):
 
         details = box(True, 12, "card")
         self.rows = {}
-        for name in ("TPM attestation", "Interface wg0", "WIDS alerts", "LSM file opens", "Synthetic workload",
-                     "Home directory"):
+        for name in (*ROWS, "Home directory", "Incomplete checks"):
             row = box()
             key = label(name, "subtle")
             key.set_hexpand(True)
@@ -194,10 +297,13 @@ class Panel(Gtk.ApplicationWindow):
             self.rows[name] = label("—", "value")
             row.append(self.rows[name])
             details.append(row)
-        self.rows["Home directory"].set_wrap(True)
-        self.rows["Home directory"].set_max_width_chars(42)
+        for row in self.rows.values():
+            row.set_wrap(True)
+            row.set_max_width_chars(42)
         self.home_row = self.rows["Home directory"].get_parent()
         self.home_row.set_visible(False)
+        self.incomplete_row = self.rows["Incomplete checks"].get_parent()
+        self.incomplete_row.set_visible(False)
         root.append(details)
         self.notice = label("Reading local status…", "notice")
         self.notice.set_wrap(True)
@@ -236,62 +342,66 @@ class Panel(Gtk.ApplicationWindow):
         self.refreshing = False
         try:
             r = future.result()
-            self.profile.set_text(r["profile"]["name"])
-            self.score.set_text(str(r["score"]))
-            self.meter.set_fraction(r["score"] / 100)
-            passed = sum(c["passed"] for c in r["checks"])
-            unknown = sum(c["actual"] is None for c in r["checks"])
-            self.checks.set_text(f"Passed {passed} of {len(r['checks'])}  ·  unknown {unknown}")
-            for kind, button in self.radios.items():
-                state = r["radios"].get(kind)
-                button.set_sensitive(state is not None and not self.busy)
-                if state:
-                    button.add_css_class("on")
-                else:
-                    button.remove_css_class("on")
-                button.set_tooltip_text({True: "Unblocked", False: "Blocked", None: "No data"}[state])
-            self.rows["TPM attestation"].set_text(r.get("attestation_status", "unavailable"))
-            self.rows["Interface wg0"].set_text("Present" if r["wg0"] else "Absent")
-            wids = r["wids"]
-            info = r.get("wids_status", "unavailable").replace("_", " ")
-            if wids is not None:
-                info += f"  ·  {wids['alerts']}"
-            if wids and wids["last"]:
-                info += "  ·  " + wids["last"]
-            self.rows["WIDS alerts"].set_text(info)
-            self.rows["LSM file opens"].set_text(str((r["lsm"] or {}).get("file", "No measurement")))
-            workload = r["workload"]
-            self.rows["Synthetic workload"].set_text(
-                f"{workload['state']}  ·  energy_measured={str(workload['energy_measured']).lower()}"
-            )
-            homes = r.get("temporary_homes")
-            self.home_row.set_visible(homes != [])
-            if homes:
-                self.rows["Home directory"].set_text(
-                    f"{', '.join(homes)} is temporary for this boot. Files saved there disappear."
-                )
-            else:
-                self.rows["Home directory"].set_text("unavailable" if homes is None else "—")
-            if self.report is None:
-                self.notice.set_text("Highlighted radios are unblocked according to rfkill.")
-            self.report = r
-        except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError, GLib.Error) as err:
+            self.show_report(r)
+        except (OSError, KeyError, TypeError, ValueError, AttributeError, subprocess.SubprocessError,
+                GLib.Error) as err:
             self.report = None
             self.profile.set_text("No measurement")
             self.score.set_text("—")
             self.checks.set_text("No data")
             self.meter.set_fraction(0)
             for row in self.rows.values():
-                row.set_text("—")
+                row.set_text("Unknown: no report")
             for button in self.radios.values():
                 button.set_sensitive(False)
                 button.remove_css_class("on")
             self.notice.set_text(str(err)[:160])
         return False
 
+    def show_report(self, r):
+        age = sample_age(r)
+        old = age is not None and age > STALE
+        suffix = f" (stale, {age} s old)" if old else ""
+        name = known(r, lambda r: r["profile"]["name"])
+        self.profile.set_text("Profile invalid" if name == "invalid" else name)
+        score = r.get("score")
+        self.score.set_text("—" if score is None else str(score))
+        self.meter.set_fraction((score or 0) / 100)
+        self.checks.set_text(known(r, lambda r: (
+            f"Passed {sum(c['passed'] for c in r['checks'])} of {len(r['checks'])}  ·  "
+            f"unknown {sum(c['actual'] is None for c in r['checks'])}")) + suffix)
+        for kind, button in self.radios.items():
+            radio = (r.get("radios") or {}).get(kind)
+            state = (radio or {}).get("state")
+            button.set_sensitive(state in ("on", "off") and not self.busy and not old)
+            if state == "on":
+                button.add_css_class("on")
+            else:
+                button.remove_css_class("on")
+            button.set_tooltip_text(radio_text(radio) + suffix)
+        for row, read in ROWS.items():
+            self.rows[row].set_text(known(r, read) + suffix)
+        homes = r.get("temporary_homes")
+        self.home_row.set_visible(homes != [])
+        if homes:
+            text = f"{', '.join(homes)} is temporary for this boot. Files saved there disappear."
+        else:
+            text = "Unknown: not reported" if homes is None else "—"
+        self.rows["Home directory"].set_text(text + suffix)
+        found = problems(r)
+        self.incomplete_row.set_visible(bool(found))
+        self.rows["Incomplete checks"].set_text("\n".join(found) + suffix)
+        if old:
+            self.notice.set_text(f"Stale: this report is {age} s old.")
+        elif age is None:
+            self.notice.set_text("The age of this report is unknown.")
+        elif self.report is None or self.notice.get_text().startswith(("Stale:", "The age")):
+            self.notice.set_text("Highlighted radios are unblocked according to rfkill.")
+        self.report = r
+
     def radio(self, _, kind):
         if self.report and not self.busy:
-            target = "off" if self.report["radios"][kind] else "on"
+            target = "off" if self.report["radios"][kind]["state"] == "on" else "on"
             self.busy = True
             self.run(["radio", kind, target])
 
@@ -324,12 +434,38 @@ class Panel(Gtk.ApplicationWindow):
         if not self.report:
             return
         window = Gtk.Window(title="Local audit", transient_for=self, default_width=650, default_height=500)
-        scroll = Gtk.ScrolledWindow()
-        view = Gtk.TextView(editable=False, monospace=True)
-        view.get_buffer().set_text(json.dumps(self.report, ensure_ascii=False, indent=2))
-        scroll.set_child(view)
-        window.set_child(scroll)
+        page = box(True, 8, "audit")
+        header = box()
+        self.audit_origin = label("", "subtle")
+        self.audit_origin.set_wrap(True)
+        self.audit_origin.set_hexpand(True)
+        header.append(self.audit_origin)
+        fresh = Gtk.Button(label="Fresh report")
+        fresh.connect("clicked", self.fresh_report)
+        header.append(fresh)
+        page.append(header)
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        self.audit_view = Gtk.TextView(editable=False, monospace=True)
+        scroll.set_child(self.audit_view)
+        page.append(scroll)
+        window.set_child(page)
+        self.show_audit(self.report)
         window.present()
+
+    def show_audit(self, report):
+        self.audit_origin.set_text(origin(report))
+        self.audit_view.get_buffer().set_text(json.dumps(report, ensure_ascii=False, indent=2))
+
+    def fresh_report(self, *_):
+        def done(f):
+            try:
+                self.show_audit(f.result())
+            except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+                self.audit_origin.set_text(f"No fresh report, the one below is unchanged: {err}"[:300])
+            return False
+
+        self.audit_origin.set_text("Reading a fresh report…")
+        self.pool.submit(cli_report).add_done_callback(lambda f: GLib.idle_add(done, f))
 
 
 if __name__ == "__main__":
