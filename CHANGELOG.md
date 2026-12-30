@@ -92,6 +92,7 @@
 - Limit the helper programs of `status`, `doctor` and the daemon in time and output. A report with failed checks keeps the other readings, names the failures under `errors` and exits with status 3. An invalid active profile no longer prevents a report.
 - Accept a requested shutdown in `panic --full-wipe` when the shutdown itself ends the query for its confirmation.
 - Power off by default in `panic --full-wipe`, which rebooted before. `--reboot` requests a reboot, and `--power-off` still works and names the default.
+- Refuse options that the chosen action ignored, such as `panic --wipe --power-off`, `firewall --commit --minutes 5` and `wifi --commit --reconnect`.
 - Build releases from an export of HEAD in a temporary directory, without paths of the build machine in the binaries, and record the tool versions in `BUILD-INFO`. Mark dry runs, test builds and unsigned releases with a file.
 - Add `verify-release.sh`, which checks the signing key, the exact file list, the version and the revision of a release directory.
 - Build the inventory from the locked Cargo graph with every dependency edge. cargo-cyclonedx is no longer used, because its output lacks development dependencies.

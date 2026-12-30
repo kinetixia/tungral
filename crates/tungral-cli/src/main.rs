@@ -27,6 +27,11 @@ struct Cli {
     action: Action,
 }
 
+// clap waives `requires` when the required option conflicts with one that is present. An option
+// that only changes another one therefore also names what that one conflicts with, or it would be
+// accepted and ignored.
+const WITHOUT_COMMIT: [&str; 5] = ["no_persist", "portal", "offline", "online", "trial_restore"];
+
 #[derive(Subcommand)]
 enum Action {
     /// Show, reload or activate the installed AppArmor profiles, or list other profiles for their
@@ -113,13 +118,13 @@ enum Action {
         #[arg(long)]
         sysctl: bool,
         /// Include ptrace and BPF restrictions that require a reboot to undo.
-        #[arg(long, requires = "sysctl")]
+        #[arg(long, requires = "sysctl", conflicts_with = "prepare_uki")]
         sysctl_irreversible: bool,
         /// Build a signed image only. No installation or profile changes.
         #[arg(long,num_args=6,value_names=["KERNEL","INITRD","ROOT_CMDLINE","KEY","CERT","OUTPUT"],conflicts_with_all=["commit","sysctl"])]
         prepare_uki: Option<Vec<PathBuf>>,
         /// With --prepare-uki, also sign this boot argument. Review it first. Repeat per argument.
-        #[arg(long, requires = "prepare_uki", value_name = "ARG")]
+        #[arg(long, requires = "prepare_uki", value_name = "ARG", conflicts_with_all = ["commit", "sysctl"])]
         unlisted_argument: Vec<String>,
     },
     /// Show recorded administrative operations as JSON, newest first (admin).
@@ -148,18 +153,18 @@ enum Action {
         #[arg(long)]
         tunnel: bool,
         /// Load the committed policy and its sets again at every boot.
-        #[arg(long, requires = "commit")]
+        #[arg(long, requires = "commit", conflicts_with_all = WITHOUT_COMMIT)]
         persist: bool,
         /// Commit although an enabled apt source cannot be reached.
-        #[arg(long, requires = "commit")]
+        #[arg(long, requires = "commit", conflicts_with_all = WITHOUT_COMMIT)]
         allow_blocked_sources: bool,
         /// Commit although this login came over the network and the rules cut it off.
-        #[arg(long, requires = "commit")]
+        #[arg(long, requires = "commit", conflicts_with_all = WITHOUT_COMMIT)]
         allow_remote: bool,
         /// Load the rules for this long, then put the previous ones back unless the printed code
         /// is typed.
         #[arg(long, value_name = "MINUTES", requires = "commit", conflicts_with = "persist",
-            value_parser = clap::value_parser!(u8).range(1..=60))]
+            conflicts_with_all = WITHOUT_COMMIT, value_parser = clap::value_parser!(u8).range(1..=60))]
         trial: Option<u8>,
         #[arg(long, hide = true, conflicts_with_all = ["commit", "tunnel", "portal", "no_persist", "offline", "online"])]
         trial_restore: bool,
@@ -169,7 +174,9 @@ enum Action {
         /// Open DNS, HTTP and HTTPS on one interface for a limited time.
         #[arg(long, value_name = "IFACE", conflicts_with_all = ["commit", "tunnel"])]
         portal: Option<String>,
-        #[arg(long, requires = "portal", value_parser = clap::value_parser!(u8).range(1..=30))]
+        /// How long --portal stays open, 10 by default.
+        #[arg(long, requires = "portal", value_parser = clap::value_parser!(u8).range(1..=30),
+            conflicts_with_all = ["commit", "tunnel", "no_persist", "offline", "online", "trial_restore"])]
         minutes: Option<u8>,
         /// Take one account off the network, including the local services that would act for it.
         #[arg(long, value_name = "USER", conflicts_with_all = ["commit", "tunnel", "portal", "no_persist", "online"])]
@@ -192,7 +199,7 @@ enum Action {
         #[arg(long, conflicts_with_all = ["commit", "undo"])]
         verify: bool,
         /// With --verify, activate the profile again first. This interrupts the network.
-        #[arg(long, requires = "verify")]
+        #[arg(long, requires = "verify", conflicts_with_all = ["commit", "undo"])]
         reconnect: bool,
     },
     /// Evaluate one JSON modem observation from stdin.
@@ -809,12 +816,27 @@ mod tests {
                 "quiet",
             ],
             vec!["apply", "--profile", "balanced", "--sysctl-irreversible"],
+            "apply --profile a --prepare-uki k i r key cert out --sysctl-irreversible"
+                .split(' ')
+                .collect(),
+            "apply --profile a --commit --unlisted-argument quiet"
+                .split(' ')
+                .collect(),
             vec!["bypass"],
             vec!["firewall", "--commit", "--persist", "--trial", "5"],
             vec!["firewall", "--trial", "5"],
             vec!["firewall", "--commit", "--trial", "0"],
             vec!["wifi", "--uuid", "0", "--commit", "--undo"],
             vec!["wifi", "--uuid", "0", "--reconnect"],
+            vec!["wifi", "--uuid", "0", "--commit", "--reconnect"],
+            vec!["wifi", "--uuid", "0", "--undo", "--reconnect"],
+            vec!["firewall", "--commit", "--minutes", "5"],
+            vec!["firewall", "--tunnel", "--minutes", "5"],
+            vec!["firewall", "--offline", "a", "--minutes", "5"],
+            vec!["firewall", "--no-persist", "--persist"],
+            vec!["firewall", "--portal", "wlan0", "--trial", "5"],
+            vec!["firewall", "--online", "a", "--allow-remote"],
+            vec!["firewall", "--offline", "a", "--allow-blocked-sources"],
             vec!["recovery"],
             vec!["attest", "--baseline", "/tmp/b", "--trust", "/tmp/t"],
             vec!["attest", "--record", "--trust", "/tmp/test"],
