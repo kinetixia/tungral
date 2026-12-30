@@ -57,6 +57,29 @@
 - Fix a crash of Weston with Xwayland under its AppArmor profile.
 - Turn core dumps off for every process in `session-harden`. The kernel passes the memory of a crashed program to a piped handler whatever the core limit is. Run `sudo tungral session-harden --commit` to add the setting to an earlier installation.
 - Add `session-harden --status`, which reports the running processes that have the session policy, and the audit rows TG-SESSION-01 and TG-CORE-01. Audit scores of `--cis` and `--stig` are lower until the policy is applied.
+- Record what the shutdown scrub did. `amnesia status` and `doctor` report under `previous_scrub` whether the last scrub was completed, skipped, failed or interrupted. A scrub that runs longer than 30 seconds is ended.
+- Ask the service manager directly for the shutdown when `systemctl` cannot confirm it during `panic --full-wipe`.
+- Search for Grid prompts until the deadline of a panic request and report whether any was found. A prompt acknowledges every waiting request and ends a running GPG process first.
+- Send the lock request of `panic` after a single session query. The panel does not wait for other work and shows logind's acceptance and the confirmation of the desktop separately.
+- Record a begin and an outcome for administrative changes made as root, including installation, removal and profile changes. `tungral history` lists them, and `doctor` reports interrupted ones until a later success or `tungral history --acknowledge ID`.
+- Refuse administrative changes when their record cannot be written. Turning a radio off and taking an account offline continue with a warning.
+- Keep settings that `recovery` could not restore for another attempt.
+- Record each change of `backtrack.py` before making it. It no longer undoes sysctl changes of an earlier boot and no longer hangs for `uid/N`.
+- Restore the AppArmor policy that was loaded before a profile change, also when it differed from the profile file.
+- Bind TPM results to the device, the boot and the suspend count. A replaced device, a suspend or an expired quote is reported as `stale`, and setting the clock back does not extend a result. A TPM that returns under another device number is used.
+- Request a new TPM quote after a resume. The installer enables the new unit where `tungral-attest.timer` is already enabled.
+- Write baselines that the attestation service can read with `attest --baseline`. Baselines of an earlier installation may need `sudo chmod 644` in `/etc/tungral/trust`.
+- Separate the running system, the inspected UKI and the dm-verity check in `doctor`, identify the booted UKI by PCR 11 and warn about failed or missing evidence. The layout of the `boot` object changed.
+- Show the TPM driver and firmware description in `doctor` instead of guessing a simulator from the process list.
+- Check the cgroup limits of sandbox and Grid workload units in the same way. Without a swap controller the host must have no active swap.
+- End a sandbox when one of its limits is raised, and end all of it when the memory limit is reached. The launcher names the reason, and the program when a launch fails.
+- Add `sandbox run --tasks N`. `tungral-wrap-browser` uses 256 instead of the 64 tasks of `tinfoil-max`, with which Firefox ESR and Chromium could not start their threads, and starts Chromium without Debian's start script, which cannot run in the sandbox.
+- List the installed launchers, their backend and the applications that run without them in `doctor`.
+- Report missing readings as `unknown` in the audit. `--strict` fails on them.
+- Check `/etc`, `/etc/gshadow` and POSIX access control lists in the audit. The SSH rows cover `Match` blocks, `SSHD_OPTS` and running servers with older settings.
+- Compare the loaded firewall table with the shipped policies in the audit.
+- State in the audit report that no CIS or STIG item was checked, and correct the NIST identifiers for core dumps and the firewall.
+- Add a QEMU test of Secure Boot, dm-verity, recovery and TPM states with firmware and TPM emulation.
 
 ## v0.2.0
 

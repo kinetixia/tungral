@@ -60,14 +60,19 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-amnesia/Cargo.toml`](../crates/tungral-amnesia/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-amnesia/src/lib.rs`](../crates/tungral-amnesia/src/lib.rs) | Session protection library |
 | [`crates/tungral-amnesia/src/panic.rs`](../crates/tungral-amnesia/src/panic.rs) | Session lock, gpg-agent flush and acknowledged Grid cancellation |
-| [`crates/tungral-amnesia/src/scrub.rs`](../crates/tungral-amnesia/src/scrub.rs) | Bounded anonymous memory scrub |
+| [`crates/tungral-amnesia/src/scrub.rs`](../crates/tungral-amnesia/src/scrub.rs) | Bounded anonymous memory scrub and its record |
 | [`crates/tungral-attest/Cargo.toml`](../crates/tungral-attest/Cargo.toml) | Workspace or package manifest |
 | [`crates/tungral-attest/src/lib.rs`](../crates/tungral-attest/src/lib.rs) | Attestation library |
 | [`crates/tungral-attest/src/tpm.rs`](../crates/tungral-attest/src/tpm.rs) | Hardware quote and isolated simulator verification |
 | [`crates/tungral-cli/Cargo.toml`](../crates/tungral-cli/Cargo.toml) | Workspace or package manifest |
-| [`crates/tungral-cli/src/audit.rs`](../crates/tungral-cli/src/audit.rs) | Evidence and selected CIS and STIG mappings |
+| [`crates/tungral-cli/src/audit.rs`](../crates/tungral-cli/src/audit.rs) | Evidence, statuses and topic mappings |
+| [`crates/tungral-cli/src/audit/files.rs`](../crates/tungral-cli/src/audit/files.rs) | Account database modes and ACLs |
+| [`crates/tungral-cli/src/audit/ssh.rs`](../crates/tungral-cli/src/audit/ssh.rs) | Effective SSH server settings |
+| [`crates/tungral-cli/src/launchers.rs`](../crates/tungral-cli/src/launchers.rs) | Launcher coverage in `doctor` |
 | [`crates/tungral-cli/src/banner.txt`](../crates/tungral-cli/src/banner.txt) | Terminal wordmark |
-| [`crates/tungral-cli/src/diagnostics.rs`](../crates/tungral-cli/src/diagnostics.rs) | Boot and runtime evidence for doctor |
+| [`crates/tungral-cli/src/boot.rs`](../crates/tungral-cli/src/boot.rs) | Boot evidence for `doctor` |
+| [`crates/tungral-cli/src/measured.rs`](../crates/tungral-cli/src/measured.rs) | PCR 11 value of a UKI compared with the TPM |
+| [`crates/tungral-cli/src/diagnostics.rs`](../crates/tungral-cli/src/diagnostics.rs) | Runtime evidence for `doctor` |
 | [`crates/tungral-cli/src/emergency.rs`](../crates/tungral-cli/src/emergency.rs) | Best-effort preparation and shutdown request |
 | [`crates/tungral-cli/src/main.rs`](../crates/tungral-cli/src/main.rs) | Command parser and execution |
 | [`crates/tungral-grid/Cargo.toml`](../crates/tungral-grid/Cargo.toml) | Workspace or package manifest |
@@ -79,10 +84,13 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-kernel/src/apparmor.rs`](../crates/tungral-kernel/src/apparmor.rs) | AppArmor profile, process and conflict checks |
 | [`crates/tungral-kernel/src/apparmor/activate.rs`](../crates/tungral-kernel/src/apparmor/activate.rs) | Restart of unconfined services and withdrawal of a failing profile |
 | [`crates/tungral-kernel/src/apparmor/attach.rs`](../crates/tungral-kernel/src/apparmor/attach.rs) | Attachment paths of declared and loaded profiles |
+| [`crates/tungral-kernel/src/cgroup.rs`](../crates/tungral-kernel/src/cgroup.rs) | Required cgroup limits of sandbox and workload units |
 | [`crates/tungral-kernel/src/deployment.rs`](../crates/tungral-kernel/src/deployment.rs) | Runtime changes, audit journal and recovery |
+| [`crates/tungral-kernel/src/deployment/history.rs`](../crates/tungral-kernel/src/deployment/history.rs) | Begin and outcome records of administrative operations and the ones without an outcome |
 | [`crates/tungral-kernel/src/deployment/managed.rs`](../crates/tungral-kernel/src/deployment/managed.rs) | Audited changes to managed files: session policy, module rules and saved sysctls |
 | [`crates/tungral-kernel/src/deployment/sessions.rs`](../crates/tungral-kernel/src/deployment/sessions.rs) | Which running processes have the session policy, and where core dumps go |
 | [`crates/tungral-kernel/src/deployment/kernel_args.rs`](../crates/tungral-kernel/src/deployment/kernel_args.rs) | Kernel command line baseline for GRUB |
+| [`crates/tungral-kernel/src/evidence.rs`](../crates/tungral-kernel/src/evidence.rs) | Binding of a TPM result to the device instance, boot and uptime |
 | [`crates/tungral-kernel/src/host.rs`](../crates/tungral-kernel/src/host.rs) | Persistence and exposure observations for `doctor` |
 | [`crates/tungral-kernel/src/deployment/storage.rs`](../crates/tungral-kernel/src/deployment/storage.rs) | Volatile storage requests and live state |
 | [`crates/tungral-kernel/src/lib.rs`](../crates/tungral-kernel/src/lib.rs) | Profiles, boot audit and score |
@@ -159,11 +167,12 @@ Local build, deployment and maintenance utilities.
 | [`scripts/build-uki.sh`](../scripts/build-uki.sh) | Signed UKI builder |
 | [`scripts/build-verity.sh`](../scripts/build-verity.sh) | Root hash and verity tree |
 | [`scripts/install.sh`](../scripts/install.sh) | Staged or local installation |
-| [`scripts/profile-set.sh`](../scripts/profile-set.sh) | AppArmor profile changes and their way back |
+| [`scripts/profile-set.sh`](../scripts/profile-set.sh) | AppArmor profile changes, the loaded policy saved before them and their way back |
 | [`scripts/integrity.sh`](../scripts/integrity.sh) | Signed inventory verification |
-| [`scripts/ram-wipe.sh`](../scripts/ram-wipe.sh) | Bounded shutdown scrub |
+| [`scripts/ram-wipe.sh`](../scripts/ram-wipe.sh) | Bounded shutdown scrub and its outcome record |
 | [`scripts/recovery-login.sh`](../scripts/recovery-login.sh) | Local recovery authentication |
 | [`scripts/recovery-session.sh`](../scripts/recovery-session.sh) | Authenticated recovery prompt |
+| [`scripts/record.sh`](../scripts/record.sh) | Administrative records of the installer, uninstaller and profile scripts |
 | [`scripts/release.sh`](../scripts/release.sh) | Release archive, inventories and signatures |
 | [`scripts/sbom.py`](../scripts/sbom.py) | Locked graph to CycloneDX conversion |
 | [`scripts/sbom.sh`](../scripts/sbom.sh) | Workspace inventory and plugin detection |
@@ -180,6 +189,7 @@ System services, timers and a user slice for the panel and optional Grid workloa
 
 | File | Purpose |
 | --- | --- |
+| [`systemd/tungral-attest-resume.service`](../systemd/tungral-attest-resume.service) | New TPM quote after a resume |
 | [`systemd/tungral-attest.service`](../systemd/tungral-attest.service) | Hardware verification and cached result |
 | [`systemd/tungral-attest.timer`](../systemd/tungral-attest.timer) | Hourly quote schedule |
 | [`systemd/tungral-firewall.service`](../systemd/tungral-firewall.service) | Opt-in load of the saved firewall policy |
@@ -187,6 +197,7 @@ System services, timers and a user slice for the panel and optional Grid workloa
 | [`systemd/tungral-integrity.timer`](../systemd/tungral-integrity.timer) | File verification schedule |
 | [`systemd/tungral-lsm.service`](../systemd/tungral-lsm.service) | BPF LSM mode and loader |
 | [`systemd/tungral-memory-wipe.service`](../systemd/tungral-memory-wipe.service) | Arm a shutdown scrub |
+| [`systemd/tungral-scrub-record.service`](../systemd/tungral-scrub-record.service) | Keep the previous boot's scrub record |
 | [`systemd/tungral-panic.service`](../systemd/tungral-panic.service) | System session lock only |
 | [`systemd/tungral-recovery.service`](../systemd/tungral-recovery.service) | Recovery console |
 | [`systemd/tungral-recovery.target`](../systemd/tungral-recovery.target) | Signed recovery boot target |
@@ -212,6 +223,9 @@ Fuzz targets and local integration checks.
 | [`tests/integration/amnesia.py`](../tests/integration/amnesia.py) | Storage generator output, write failures and reloads |
 | [`tests/integration/backtrack.py`](../tests/integration/backtrack.py) | Mock firewall rollback test |
 | [`tests/integration/boot.sh`](../tests/integration/boot.sh) | Signed image and verity checks |
+| [`tests/integration/boot-console.py`](../tests/integration/boot-console.py) | Serial console and monitor driver for the boot guests |
+| [`tests/integration/boot-guest.sh`](../tests/integration/boot-guest.sh) | Checks inside the boot guests |
+| [`tests/integration/boot-qemu.sh`](../tests/integration/boot-qemu.sh) | Secure Boot, verity, emulated TPM and recovery boots in QEMU |
 | [`tests/integration/cli.py`](../tests/integration/cli.py) | Read-only CLI and banner tests |
 | [`tests/integration/dbus.sh`](../tests/integration/dbus.sh) | Private bus test |
 | [`tests/integration/dbus-restart.sh`](../tests/integration/dbus-restart.sh) | Reconnection after a private bus restart |
