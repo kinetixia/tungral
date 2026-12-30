@@ -36,7 +36,7 @@ static __always_inline int restrict_operation(int prior, __u32 denied)
         return prior;
     __u32 key = 0;
     const __u32 *mode = bpf_map_lookup_elem(&policy, &key);
-    if (mode && *mode == ENFORCE) {
+    if (mode && (*mode & ENFORCE)) {
         count(denied);
         return -EPERM;
     }
@@ -90,6 +90,61 @@ int kernel_files(__u64 *ctx)
 {
     count(CNT_KERNEL_READ);
     return ctx[3];
+}
+
+// Resolve the file in the task's mount namespace. A Tungral workload sees
+// the pinned project as /work, never as the original host directory.
+struct path { void *mnt; void *dentry; } __attribute__((preserve_access_index));
+struct file { struct path f_path; } __attribute__((preserve_access_index));
+struct linux_binprm { struct file *file; } __attribute__((preserve_access_index));
+
+#define STARTS(p, s) (bpf_strncmp((p), sizeof(s) - 1, (s)) == 0)
+static __always_inline int location(char *p)
+{
+    if (STARTS(p, "/tmp/") || STARTS(p, "/var/tmp/") || STARTS(p, "/dev/shm/"))
+        return CNT_EXEC_TEMP;
+    if (!STARTS(p, "/home/"))
+        return -1;
+    for (int i = 6; i < 71; i++) {
+        if (!p[i])
+            break;
+        if (p[i] != '/')
+            continue;
+        char *sub = &p[i];
+        if (STARTS(sub, "/Downloads/"))
+            return CNT_EXEC_DOWNLOAD;
+        if (STARTS(sub, "/.local/bin/") || STARTS(sub, "/.config/autostart/") ||
+            STARTS(sub, "/.local/share/applications/") || STARTS(sub, "/.config/systemd/user/") ||
+            STARTS(sub, "/.bashrc\0") || STARTS(sub, "/.profile\0") || STARTS(sub, "/.zshrc\0"))
+            return CNT_EXEC_START;
+        break;
+    }
+    return -1;
+}
+
+SEC("lsm.s/bprm_check_security")
+int execute(__u64 *ctx)
+{
+    int prior = ctx[1];
+    if (prior || !(__u32)bpf_get_current_uid_gid())
+        return prior;
+    struct linux_binprm *bprm = (void *)ctx[0];
+    char path[320] = {};
+    if (bpf_d_path(&bprm->file->f_path, path, sizeof(path)) < 1) {
+        count(CNT_EXEC_UNKNOWN);
+        return prior;
+    }
+    int type = location(path);
+    if (type >= 0) {
+        count(type);
+        __u32 key = 0;
+        const __u32 *mode = bpf_map_lookup_elem(&policy, &key);
+        if (mode && (*mode & EXEC_BLOCK)) {
+            count(CNT_EXEC_DENY);
+            return -EACCES;
+        }
+    }
+    return prior;
 }
 
 char LICENSE[] SEC("license") = "GPL";

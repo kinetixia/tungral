@@ -76,6 +76,7 @@ static int configure(struct bpf_object *obj, unsigned int mode)
 static const struct { const char *pin, *hook; } hooks[] = {
     {"files", "file_open"}, {"sockets", "socket_post_create"}, {"bpf", "bpf"},
     {"trace", "ptrace_access_check"}, {"mounts", "sb_mount"}, {"kernel_files", "kernel_read_file"},
+    {"execute", "bprm_check_security"},
 };
 #define HOOKS (sizeof(hooks) / sizeof(hooks[0]))
 
@@ -159,7 +160,11 @@ static int pinned_mode(const char *set, unsigned int *mode)
     snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
     ssize_t n = readlink(link, target, sizeof(target) - 1);
     target[n > 0 ? n : 0] = 0;
-    int result = strstr(target, "bpf-map") ? bpf_map_lookup_elem(fd, &key, mode) : -1;
+    struct bpf_map_info info = {0};
+    __u32 len = sizeof(info);
+    int result = strstr(target, "bpf-map") && !bpf_map_get_info_by_fd(fd, &info, &len) &&
+                 info.value_size == sizeof(*mode) && info.type == BPF_MAP_TYPE_ARRAY &&
+                 info.key_size == sizeof(key) ? bpf_map_lookup_elem(fd, &key, mode) : -1;
     close(fd);
     return result;
 }
@@ -194,7 +199,7 @@ static int remove_sets(const char *keep, unsigned int mode)
             (keep && !strcmp(entry->d_name, keep)))
             continue;
         unsigned int old = MONITOR;
-        if (!pinned_mode(entry->d_name, &old) && old == ENFORCE)
+        if (!pinned_mode(entry->d_name, &old) && (old & ENFORCE))
             replaced = 1;
         if (remove_set(entry->d_name))
             result = -1;
@@ -241,7 +246,8 @@ static enum verdict verify_set(const char *set, const struct btf *btf)
     target[n > 0 ? n : 0] = 0;
     enum verdict result = SET_FOREIGN;
     if (!strstr(target, "bpf-map") || bpf_map_get_info_by_fd(policy, &map, &length) ||
-        strcmp(map.name, "policy") || bpf_map_lookup_elem(policy, &key, &mode))
+        strcmp(map.name, "policy") || map.type != BPF_MAP_TYPE_ARRAY ||
+        map.key_size != sizeof(key) || map.value_size != sizeof(mode) || bpf_map_lookup_elem(policy, &key, &mode))
         goto done;
     for (size_t i = 0; i < HOOKS; i++) {
         if (set_path(path, sizeof(path), set, hooks[i].pin))
@@ -275,7 +281,8 @@ static enum verdict verify_set(const char *set, const struct btf *btf)
         length = sizeof(info);
         bad = bpf_prog_get_info_by_fd(prog, &info, &length);
         close(prog);
-        int decides = !strcmp(hooks[i].pin, "bpf") || !strcmp(hooks[i].pin, "trace");
+        int decides = !strcmp(hooks[i].pin, "bpf") || !strcmp(hooks[i].pin, "trace") ||
+                      !strcmp(hooks[i].pin, "execute");
         int reads = 0;
         for (unsigned int j = 0; j < 8 && j < info.nr_map_ids; j++)
             reads |= maps[j] == map.id;
@@ -284,7 +291,7 @@ static enum verdict verify_set(const char *set, const struct btf *btf)
             (decides && !reads))
             goto done;
     }
-    result = mode == ENFORCE ? SET_ENFORCE : SET_MONITOR;
+    result = (mode & ENFORCE) ? SET_ENFORCE : SET_MONITOR;
 done:
     close(policy);
     return result;
@@ -292,7 +299,7 @@ done:
 
 // Prints what the kernel holds: enforce, monitor, partial, foreign or absent. The exit status is
 // nonzero when the state cannot be read.
-static int verify(void)
+static int verify(int execution)
 {
     static const char *const words[] = {"absent", "partial", "foreign", "monitor", "enforce"};
     enum verdict best = SET_ABSENT;
@@ -308,12 +315,16 @@ static int verify(void)
         closedir(dir);
         return EXIT_FAILURE;
     }
-    int unreadable = 0;
+    int unreadable = 0, sets = 0;
+    unsigned int flags = 0;
     struct dirent *entry;
     while ((entry = readdir(dir))) {
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             continue;
         enum verdict found = verify_set(entry->d_name, btf);
+        sets++;
+        if (execution && (found < SET_MONITOR || pinned_mode(entry->d_name, &flags)))
+            unreadable = 1;
         if (found == SET_UNREADABLE)
             unreadable = 1;
         else if (found > best)
@@ -321,6 +332,12 @@ static int verify(void)
     }
     closedir(dir);
     btf__free(btf);
+    if (execution) {
+        if (unreadable || sets != 1 || best < SET_MONITOR)
+            return EXIT_FAILURE;
+        puts(flags & EXEC_BLOCK ? "block" : "alert");
+        return EXIT_SUCCESS;
+    }
     // One enforcing set denies, whatever else cannot be read.
     if (unreadable && best != SET_ENFORCE)
         return EXIT_FAILURE;
@@ -389,9 +406,13 @@ static int publish(int map, const char *mode)
         return -1;
     int n = fprintf(f, "{\"file\":%llu,\"socket\":%llu,\"bpf\":%llu,"
                     "\"ptrace\":%llu,\"mount\":%llu,\"kernel_read\":%llu,"
-                    "\"mode\":\"%s\",\"denied_bpf_load\":%llu,\"denied_ptrace_attach\":%llu}\n",
+                    "\"mode\":\"%s\",\"denied_bpf_load\":%llu,\"denied_ptrace_attach\":%llu,"
+                    "\"exec_policy\":\"%s\",\"exec_tmp\":%llu,\"exec_downloads\":%llu,"
+                    "\"exec_startup\":%llu,\"exec_unresolved\":%llu,\"exec_denied\":%llu}\n",
                     v[CNT_FILE_OPEN], v[CNT_SOCKET_CREATE], v[CNT_BPF_CALL], v[CNT_PTRACE_CHECK],
-                    v[CNT_SB_MOUNT], v[CNT_KERNEL_READ], mode, v[CNT_DENIED_LOAD], v[CNT_DENIED_ATTACH]);
+                    v[CNT_SB_MOUNT], v[CNT_KERNEL_READ], mode, v[CNT_DENIED_LOAD], v[CNT_DENIED_ATTACH],
+                    getenv("TUNGRAL_EXEC_POLICY") ?: "alert", v[CNT_EXEC_TEMP], v[CNT_EXEC_DOWNLOAD],
+                    v[CNT_EXEC_START], v[CNT_EXEC_UNKNOWN], v[CNT_EXEC_DENY]);
     if (fclose(f) || n < 0)
         return -1;
     return rename("next", "status.json");
@@ -444,11 +465,13 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--detach"))
         return detach();
     if (argc == 2 && !strcmp(argv[1], "--verify"))
-        return verify();
+        return verify(0);
+    if (argc == 2 && !strcmp(argv[1], "--verify-exec"))
+        return verify(1);
     // With --handover the process exits once the set is pinned.
     int handover = argc == 3 && !strcmp(argv[2], "--handover");
     if (argc != 2 && !handover) {
-        fputs("Usage: tungral-monitor OBJECT [--handover] | --verify | --detach\n", stderr);
+        fputs("Usage: tungral-monitor OBJECT [--handover] | --verify | --verify-exec | --detach\n", stderr);
         return EX_CONFIG;
     }
     const char *mode = getenv("TUNGRAL_LSM_MODE");
@@ -474,6 +497,7 @@ int main(int argc, char **argv)
         arguments(btf, "bpf_lsm_socket_post_create") != 5 ||
         arguments(btf, "bpf_lsm_ptrace_access_check") != 2 ||
         arguments(btf, "bpf_lsm_sb_mount") != 5 ||
+        arguments(btf, "bpf_lsm_bprm_check_security") != 1 ||
         arguments(btf, "bpf_lsm_kernel_read_file") != 3) {
         fputs("Unsupported BTF or missing BPF LSM\n", stderr);
         return EX_CONFIG;
@@ -483,6 +507,14 @@ int main(int argc, char **argv)
     if (!skip || bpf_program__set_autoload(skip, false) || bpf_object__load(obj))
         return EXIT_FAILURE;
     unsigned int selected = strcmp(mode, "enforce") == 0 ? ENFORCE : MONITOR;
+    const char *exec = getenv("TUNGRAL_EXEC_POLICY");
+    if (exec && strcmp(exec, "alert")) {
+        if (strcmp(exec, "block") || !selected) {
+            fputs("Execution blocking requires enforce mode and TUNGRAL_EXEC_POLICY=block\n", stderr);
+            return EX_CONFIG;
+        }
+        selected |= EXEC_BLOCK;
+    }
     if (configure(obj, selected))
         return EXIT_FAILURE;
     if (mkdir(PIN_ROOT, 0700) && errno != EEXIST) {

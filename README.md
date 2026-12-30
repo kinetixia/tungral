@@ -84,6 +84,8 @@ Read the [hardening and recovery guide](docs/hardening-guide.md) before installa
 
 Preview `tungral mount-policy` for temporary directories. Use `sudo tungral autostart baseline --commit` from the account to monitor, then `sudo tungral autostart verify`.
 
+`tungral exec-policy --status` checks the pinned execution policy as root. The default counts execution attempts. `sudo tungral exec-policy --commit` opts into blocking them for this boot.
+
 ## Documentation
 
 - [Repository map](docs/files.md) and [architecture and D-Bus](docs/architecture.md)

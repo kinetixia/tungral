@@ -77,6 +77,30 @@ previous_scrub() {
 # The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
+    execution)
+        report=/run/tungral-lsm/status.json
+        systemctl restart tungral-lsm.service
+        mkdir -p /home/test-exec/{Downloads,.config/autostart,.local/bin}
+        # Deliberately use a UID other than the guest login account.
+        outside=(setpriv --reuid=1036 --regid=1036 --clear-groups)
+        for dir in /home/test-exec/{Downloads,.config/autostart,.local/bin} /tmp; do
+            cp /usr/bin/true "$dir/probe"
+            "${outside[@]}" "$dir/probe"
+        done
+        sleep 6
+        for key in exec_tmp exec_downloads exec_startup; do
+            grep -Eq "\"$key\":[1-9]" "$report" || fail "missing $key"
+        done
+        grep -q '"exec_denied":0' "$report"
+        tungral exec-policy --commit
+        if "${outside[@]}" /home/test-exec/Downloads/probe; then fail 'execution succeeded'; fi
+        "${outside[@]}" /usr/bin/true
+        /home/test-exec/Downloads/probe
+        sleep 6
+        grep -Eq '"exec_denied":[1-9]' "$report"
+        tungral exec-policy --rollback
+        "${outside[@]}" /home/test-exec/Downloads/probe
+        echo EXECUTION_OK ;;
     temporary)
         before=$(tungral mount-policy --status)
         tungral mount-policy --commit

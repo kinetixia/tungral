@@ -4,6 +4,7 @@ mod audit;
 mod boot;
 mod diagnostics;
 mod emergency;
+mod execution;
 mod launchers;
 mod local;
 mod measured;
@@ -35,6 +36,8 @@ const WITHOUT_COMMIT: [&str; 5] = ["no_persist", "portal", "offline", "online", 
 
 #[derive(Subcommand)]
 enum Action {
+    /// Opt in to blocking executions detected by the LSM for this boot.
+    ExecPolicy(local::Switch),
     /// Restrict execution in /tmp, /var/tmp and /dev/shm for this boot.
     MountPolicy(local::Switch),
     /// Record or compare a local account's login entry points.
@@ -322,6 +325,7 @@ fn main() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
     tungral_sandbox::keep_child_status()?;
     match Cli::parse().action {
+        Action::ExecPolicy(s) => execution::run(s)?,
         Action::MountPolicy(s) => local::mount_policy(s)?,
         Action::Autostart(args) => local::startup(args)?,
         Action::Apparmor { action, root } if action == "conflicts" => {

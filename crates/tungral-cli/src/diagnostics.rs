@@ -120,12 +120,14 @@ pub fn lsm_state(evidence: &Value) -> &'static str {
     )
 }
 
-/// The reasons of a degraded state, empty for every other one.
+/// Include observed execution attempts even on a healthy loader.
 pub fn lsm_issues(evidence: &Value) -> Vec<&'static str> {
     if evidence["state"] == "degraded" {
         lsm_warnings(evidence, true)
     } else {
-        Vec::new()
+        crate::execution::warning(&evidence["report"])
+            .into_iter()
+            .collect()
     }
 }
 
@@ -155,6 +157,7 @@ fn bpf_listed(evidence: &Value) -> Option<bool> {
 fn lsm_warnings(evidence: &Value, installed: bool) -> Vec<&'static str> {
     let listed = bpf_listed(evidence);
     let mut warnings = Vec::new();
+    warnings.extend(crate::execution::warning(&evidence["report"]));
     if listed == Some(false) {
         warnings.push("HIGH: bpf is not in the active LSM list, so no BPF LSM hook runs");
     }

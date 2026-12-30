@@ -339,6 +339,51 @@ fn owned_transaction(
     change_all(store, operation, &targets, needed, apply)
 }
 
+/// Change only absent or byte-identical files. A conflict aborts the whole
+/// operation, including removals, before writing anything.
+pub fn exact(
+    operation: &str,
+    files: &[(std::path::PathBuf, String)],
+    enable: bool,
+    reload: impl Fn() -> Result<()>,
+) -> Result<()> {
+    ensure!(geteuid().is_root(), "Administrator privileges required");
+    let keys: Vec<_> = files.iter().map(|(p, _)| p.display().to_string()).collect();
+    history::recorded(
+        operation,
+        &keys,
+        || {
+            for (path, text) in files {
+                ensure!(
+                    current(path)?.is_none_or(|old| old == *text),
+                    "Preserving modified file at {}",
+                    path.display()
+                );
+            }
+            let targets: Vec<_> = files
+                .iter()
+                .map(|(p, t)| (p.as_path(), enable.then_some(t.as_str())))
+                .collect();
+            let needed = |path: &Path, before: Option<&str>| {
+                ensure!(
+                    before.is_none()
+                        || files
+                            .iter()
+                            .any(|(p, t)| p == path && Some(t.as_str()) == before),
+                    "File changed during operation"
+                );
+                Ok(before.is_some() != enable)
+            };
+            change_all(&Store::host()?, operation, &targets, needed, reload)
+        },
+        || {
+            Some(files.iter().all(|(p, t)| {
+                current(p).is_ok_and(|v| v.as_deref() == enable.then_some(t.as_str()))
+            }))
+        },
+    )
+}
+
 pub const FIREWALL: &str = "/etc/tungral/firewall.nft";
 /// First line of a saved policy. A file without it is not ours to replace or remove.
 pub const FIREWALL_MARK: &str = "# Saved by tungral firewall --commit --persist.\n";

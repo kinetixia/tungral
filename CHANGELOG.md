@@ -106,6 +106,8 @@
 
 - Add temporary mount restrictions and per-account startup inventories.
 
+- Count execution attempts from temporary and startup paths and allow explicit blocking for one boot.
+
 ## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.
