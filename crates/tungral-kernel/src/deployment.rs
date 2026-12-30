@@ -3,6 +3,7 @@
 //! Apply reversible settings first and record changes for recovery during the same boot.
 pub mod kernel_args;
 pub mod managed;
+pub mod sessions;
 pub mod storage;
 use super::{SYSCTL, profile};
 use anyhow::{Context, Result, bail, ensure};

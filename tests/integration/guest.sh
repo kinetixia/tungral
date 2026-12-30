@@ -51,7 +51,7 @@ wait_for() {
     fail "timed out waiting for: $*"
 }
 logged_in() { loginctl list-sessions --no-legend | awk '$2 == 1000 { found = 1 } END { exit !found }' && [[ -S /run/user/1000/bus ]]; }
-inhibited() { systemd-inhibit --list --no-legend --no-pager | grep -q tungral-test; }
+inhibited() { local held; held=$(systemd-inhibit --list --no-legend --no-pager) && [[ $held == *tungral-test* ]]; }
 # The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
@@ -82,8 +82,17 @@ case ${1:-} in
         grep 'HIGH: read-only dm-verity root not confirmed' /run/diagnostics
         echo AUDIT_OK ;;
     session)
-        files=(/etc/systemd/system/user@.service.d/60-tungral.conf /etc/security/limits.d/60-tungral.conf)
+        files=(/etc/systemd/system/user@.service.d/60-tungral.conf /etc/security/limits.d/60-tungral.conf /etc/sysctl.d/50-coredump.conf)
+        pattern=$(< /proc/sys/kernel/core_pattern)
+        session_state() {
+            # A report that is not confirmed exits nonzero. The text decides here.
+            tungral session-harden --status > /run/session-status || true
+            grep -q "^  \"state\": \"$1\"" /run/session-status ||
+                fail "session status is not $1: $(< /run/session-status)"
+        }
         user=$(id -nu 1000) || fail 'a local account with UID 1000 is required'
+        ! systemctl is-active --quiet user@1000.service || fail 'the user manager of UID 1000 must not run yet'
+        session_state off
         tungral session-harden --commit
         for file in "${files[@]}"; do [[ -f $file ]] || fail "$file was not written"; done
         systemctl start user@1000.service
@@ -101,7 +110,21 @@ case ${1:-} in
             out=$(su -l "$user" -c "systemd-run --user --quiet --wait --pipe -p $property sh -c '$probe'")
             [[ $out == $'0\n0\n0' ]] || fail "a user unit with $property has the core limits: $out"
         done
+        session_state active
+        # No crash writes a core, also from a system service without a limit.
+        out=$(systemd-run --wait --expand-environment=no -p LimitCORE=infinity -p WorkingDirectory=/var/tmp \
+            sh -c 'kill -SEGV $$' 2>&1) || true
+        grep -q 'code=killed' <<< "$out" || fail "a crash without a core limit ended as: $out"
+        echo core > /proc/sys/kernel/core_pattern
+        rc=0
+        tungral session-harden --status > /run/session-status || rc=$?
+        [[ $rc != 0 ]] || fail 'status exits zero with a changed core_pattern'
+        grep -q '"state": "degraded"' /run/session-status || fail 'a changed core_pattern is not reported'
+        tungral session-harden --commit
+        session_state active
         tungral session-harden --rollback
+        session_state off
+        [[ $(< /proc/sys/kernel/core_pattern) == "$pattern" ]] || fail 'core_pattern was not restored'
         for file in "${files[@]}"; do [[ ! -e $file ]] || fail "$file was not removed"; done
         grep -q '"operation":"session-harden"' /var/lib/tungral/audit.jsonl
         echo SESSION_OK ;;
@@ -212,6 +235,55 @@ case ${1:-} in
         tungral sandbox runtimes
         tungral sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/guest-probe
         tungral-isolated /usr/bin/echo AUTO_OK ;;
+    gvisor-kvm)
+        # KVM platform under the enforcing LSM, as the UID 1000 account. Needs /dev/kvm in the guest,
+        # for example from an emulated CPU with SVM, and that account in the kvm group.
+        grep -q '"mode":"enforce"' /run/tungral-lsm/status.json || fail 'the LSM is not enforcing'
+        [[ -c /dev/kvm ]] || fail '/dev/kvm is missing'
+        report=$(as_user tungral sandbox check --profile developer) || fail "check: $report"
+        [[ $report == *'"platform":"kvm"'* && $report == *'"result":"ok"'* ]] || fail "check: $report"
+        rc=0
+        out=$(as_user tungral sandbox run --profile developer --vm gvisor -- /usr/bin/sh -c 'uname -r; exit 128' 2>&1) || rc=$?
+        [[ $rc == 128 && $out == *gvisor* && $out == *'ran in the sandbox and ended with status 128'* ]] ||
+            fail "run under KVM: $rc $out"
+        echo GVISOR_KVM_OK ;;
+    gvisor-refused)
+        # As the UID 1000 account, with the enforcing LSM and no /dev/kvm in the guest.
+        grep -q '"mode":"enforce"' /run/tungral-lsm/status.json || fail 'the LSM is not enforcing'
+        [[ ! -e /dev/kvm ]] || fail '/dev/kvm exists'
+        left=/run/tungral-test-left
+        nothing_left() {
+            as_user systemctl --user list-units --all --no-legend --plain 'tungral-sandbox-*' > "$left"
+            [[ ! -d /run/user/1000/tungral-sandbox ]] || find /run/user/1000/tungral-sandbox -mindepth 1 >> "$left"
+            pgrep -u 1000 -af 'runsc|gvisor|tungral-sandbox' >> "$left" || true
+            [[ ! -s $left ]]
+        }
+        # Expects a refused check with the given result and cause, and a refused run that says why.
+        refused() {
+            local result=$1 cause=$2 reason=$3 rc=0 report out
+            report=$(as_user tungral sandbox check) || rc=$?
+            echo "$report"
+            [[ $rc != 0 && $report == *"\"result\":\"$result\""* && $report == *"\"cause\":\"$cause\""* ]] ||
+                fail "check: $rc"
+            rc=0
+            out=$(as_user tungral sandbox run --vm gvisor -- /usr/bin/echo started 2> /run/tungral-test-run) || rc=$?
+            cat /run/tungral-test-run
+            [[ $rc != 0 && -z $out ]] || fail "the run was not refused: $rc $out"
+            grep -qF "$reason" /run/tungral-test-run || fail "the refusal does not say: $reason"
+            wait_for nothing_left
+        }
+        refused failed attach_denied 'the program did not run'
+        hidden=()
+        trap 'for file in "${hidden[@]}"; do mv "$file.away" "$file"; done' EXIT
+        for file in /usr/local/bin/runsc /usr/bin/runsc; do
+            if [[ -e $file ]]; then
+                mv "$file" "$file.away"
+                hidden+=("$file")
+            fi
+        done
+        [[ ${#hidden[@]} != 0 ]] || fail 'runsc is not installed'
+        refused not_tested runsc_missing 'Native fallback is disabled'
+        echo GVISOR_REFUSED_OK ;;
     profiles)
         tungral apparmor reload
         for name in tungrald tungral-wids tungral-panel; do
@@ -223,6 +295,68 @@ case ${1:-} in
             grep -Fx "$label (enforce)" /sys/kernel/security/apparmor/profiles
         done
         echo PROFILES_OK ;;
+    rollback)
+        # "rollback SOURCE", with CARGO_TARGET_DIR and BPF_BUILD naming a build of SOURCE. The kernel
+        # refuses the load of the last profile of an upgrade. Nothing that was in place may change.
+        source=${2:?source tree}
+        work=$(mktemp -d)
+        cp -a "$source" "$work/src"
+        mkdir "$work/bin"
+        # The real parser, without the capability to load policy for one profile.
+        cat > "$work/bin/apparmor_parser" <<'WRAPPER'
+#!/bin/sh
+for word; do
+    case $1$word in
+        -r*/tungral.weston)
+            # Once, so that loading the earlier profile again succeeds.
+            if mkdir "$0.failed" 2>/dev/null; then
+                exec setpriv --bounding-set=-mac_admin --inh-caps=-mac_admin /usr/sbin/apparmor_parser "$@"
+            fi ;;
+    esac
+done
+exec /usr/sbin/apparmor_parser "$@"
+WRAPPER
+        chmod 755 "$work/bin/apparmor_parser"
+        loaded() {
+            local dir
+            for dir in /sys/kernel/security/apparmor/policy/profiles/*; do
+                echo "$(< "$dir/name") $(< "$dir/mode") $(cat "$dir"/sha*)"
+            done | LC_ALL=C sort
+        }
+        files() {
+            # Units, programs and reference copies are not part of the profile step.
+            grep -F ' /etc/apparmor.d/' /usr/local/share/tungral/install.manifest
+            find /etc/apparmor.d \( -name 'tungral.*' -o -path '*/disable/*' \) -printf '%p %l\n' \
+                -type f -exec sha256sum {} \; | LC_ALL=C sort
+        }
+        "$work/src/scripts/install.sh"
+        systemctl restart tungrald.service
+        daemon=$(systemctl show -p MainPID --value tungrald.service)
+        confined() {
+            [[ $(tr -d '\0' < "/proc/$daemon/attr/current") == 'tungrald (enforce)' ]] || fail 'the daemon lost its profile'
+        }
+        confined
+        loaded > "$work/labels"
+        files > "$work/files"
+        for file in "$work"/src/configs/apparmor/tungral-profiles/*; do sed -i '$i\    /etc/hostname r,' "$file"; done
+        if PATH="$work/bin:$PATH" "$work/src/scripts/install.sh" 2> "$work/error"; then fail 'the late failure went unnoticed'; fi
+        cat "$work/error"
+        grep -F 'failed while loading tungral.weston' "$work/error"
+        grep -F 'in place again' "$work/error"
+        diff "$work/labels" <(loaded) || fail 'the loaded profiles differ'
+        diff "$work/files" <(files) || fail 'the files differ'
+        confined
+        systemctl is-enabled tungral-lsm.service
+        # A complete upgrade, then the way back.
+        "$work/src/scripts/install.sh"
+        if diff -q "$work/labels" <(loaded) >/dev/null; then fail 'the upgrade loaded nothing new'; fi
+        confined
+        /usr/local/libexec/tungral/profile-set.sh restore
+        diff "$work/labels" <(loaded) || fail 'the way back left other profiles loaded'
+        diff "$work/files" <(files) || fail 'the way back left other files'
+        confined
+        rm -rf -- "$work"
+        echo ROLLBACK_OK ;;
     lsm)
         mode=$2
         report=/run/tungral-lsm/status.json
@@ -237,33 +371,153 @@ case ${1:-} in
             grep -q 'HIGH: bpf is not in the active LSM list' /run/diagnostics
             tungral audit --cis --stig --markdown > /run/audit-lsm
             grep -q 'TG-LSM-01 .* fail ' /run/audit-lsm
+        elif [[ $mode == failing ]]; then
+            # Boot this case after damaging the object, with a copy of it in /var/lib/tungral-test.
+            # The boot goes on without enforcement, and the loader is retried until the fault is gone.
+            systemctl is-active --quiet sysinit.target || fail 'sysinit.target was not reached'
+            [[ $(systemctl show -p ActiveState --value "$unit") == activating ]] || fail "$unit is not retried"
+            [[ $(/usr/local/libexec/tungral/tungral-monitor --verify) == absent ]] || fail 'a set is pinned'
+            tungral doctor > /run/diagnostics
+            grep -F 'HIGH: the LSM loader keeps failing' /run/diagnostics
+            grep -F 'HIGH: no BPF LSM link is pinned' /run/diagnostics
+            install -m644 /var/lib/tungral-test/lsm.o /usr/local/libexec/tungral/tungral_lsm.bpf.o
+            wait_for systemctl is-active --quiet "$unit"
+            [[ $(/usr/local/libexec/tungral/tungral-monitor --verify) == enforce ]] || fail 'not enforced'
         else
             # Each run needs a fresh loader in the given mode.
             count=0
             if [[ $mode == enforce ]]; then count=1; fi
+            # With the sysctl set, the kernel would refuse the unprivileged load without the hook.
+            unprivileged_bpf=$(< /proc/sys/kernel/unprivileged_bpf_disabled)
+            trap 'echo "$unprivileged_bpf" > /proc/sys/kernel/unprivileged_bpf_disabled || true' EXIT
+            echo 0 > /proc/sys/kernel/unprivileged_bpf_disabled
+            denials() {
+                sed -n 's/.*"denied_bpf_load":\([0-9]*\),"denied_ptrace_attach":\([0-9]*\).*/\1 \2/p' "$report"
+            }
             probe_round() {
+                local loads attaches
                 # The service start must wait for the hooks and their first report.
                 grep -Fq "\"mode\":\"$mode\"" "$report"
-                /usr/bin/probe "$mode"
-                setpriv --reuid=1000 --regid=1000 --clear-groups /usr/bin/probe "$mode"
+                # Earlier attempts are in the totals after one more report.
                 sleep 6
-                grep -F "\"mode\":\"$mode\",\"denied_bpf_load\":$count,\"denied_ptrace_attach\":$count" "$report"
+                read -r loads attaches <<< "$(denials)"
+                /usr/bin/probe "$mode"
+                setpriv --reuid=1000 --regid=1000 --clear-groups /usr/bin/probe "$mode" > /run/lsm-probe
+                cat /run/lsm-probe
+                if [[ $mode == monitor ]]; then grep -F 'ptrace=allowed bpf_errno=0' /run/lsm-probe; fi
+                sleep 6
+                grep -F "\"mode\":\"$mode\",\"denied_bpf_load\":$((loads + count)),\"denied_ptrace_attach\":$((attaches + count))" "$report"
             }
             probe_round
+            show() { systemctl show -p "$1" --value "$unit"; }
+            replaced() {
+                local now
+                now=$(show MainPID)
+                [[ $now != 0 && $now != "$1" ]] && systemctl is-active --quiet "$unit"
+            }
+            # UID 1000 keeps trying while the loader is disturbed. The pinned set must decide every
+            # attempt the same way.
+            watch_start() {
+                : > /run/lsm-bad
+                : > /run/lsm-tries
+                (while sleep 0.2; do
+                    setpriv --reuid=1000 --regid=1000 --clear-groups /usr/bin/probe "$mode" >/dev/null 2>&1 ||
+                        echo "$EPOCHSECONDS" >> /run/lsm-bad
+                    echo >> /run/lsm-tries
+                done) &
+                watcher=$!
+            }
+            watch_end() {
+                kill "$watcher"
+                wait "$watcher" || true
+                [[ -s /run/lsm-tries && ! -s /run/lsm-bad ]] || fail "an unprivileged attempt changed during: $1"
+                echo "$1: $(wc -l < /run/lsm-tries) attempts, all as expected for $mode"
+            }
+            report_now() { tungral status --json > /run/status; }
+            diagnose() { tungral doctor > /run/diagnostics; }
+
             # A killed loader comes back and applies the same mode.
-            first=$(systemctl show -p MainPID --value "$unit")
+            watch_start
+            first=$(show MainPID)
             systemctl kill --kill-whom=main --signal=KILL "$unit"
-            for _ in {1..60}; do
-                sleep 1
-                second=$(systemctl show -p MainPID --value "$unit")
-                if [[ $second != 0 && $second != "$first" ]] && systemctl is-active --quiet "$unit"; then break; fi
-            done
-            [[ $second != 0 && $second != "$first" ]] || fail 'the loader did not come back'
-            systemctl is-active --quiet "$unit" || fail 'the restarted loader is not active'
+            wait_for replaced "$first"
+            watch_end kill
+            probe_round
+
+            # A hung loader leaves the unit active with an old sample until the watchdog ends it.
+            watch_start
+            first=$(show MainPID)
+            systemctl kill --kill-whom=main --signal=STOP "$unit"
+            sleep 17
+            report_now
+            [[ $(show ActiveState) == active ]] || fail 'the hung loader left the active state early'
+            grep -E '"lsm_sample_age_seconds": (1[6-9]|[2-9][0-9]),?$' /run/status
+            grep -E '"lsm": null,?$' /run/status
+            wait_for replaced "$first"
+            journalctl -b -u "$unit" -o cat > /run/lsm-journal
+            grep -i 'watchdog timeout' /run/lsm-journal
+            watch_end hang
+            probe_round
+
+            # A clean stop keeps the pins. A start and a restart replace the set without a gap.
+            watch_start
+            systemctl stop "$unit"
+            [[ $(/usr/local/libexec/tungral/tungral-monitor --verify) == "$mode" ]] || fail 'the pins did not stay'
+            diagnose
+            grep -F 'HIGH: tungral-lsm.service is not running' /run/diagnostics
+            grep -E '"lsm_unit": "inactive"' /run/diagnostics
+            grep -E '"lsm_sample_age_seconds": [0-9]+' /run/diagnostics
+            systemctl start "$unit"
+            systemctl restart "$unit"
+            watch_end 'stop, start and restart'
+            probe_round
+
+            # Without BTF the loader ends with 78, and the unit is failed and listed as such.
+            dropin=/run/systemd/system/$unit.d
+            mkdir -p "$dropin"
+            printf '[Service]\nInaccessiblePaths=/sys/kernel/btf\n' > "$dropin/test.conf"
+            systemctl daemon-reload
+            watch_start
+            if systemctl restart "$unit"; then fail 'the start without BTF succeeded'; fi
+            [[ $(show ActiveState) == failed && $(show ExecMainStatus) == 78 ]] || fail 'no failure without BTF'
+            systemctl --failed --no-legend --plain > /run/lsm-failed
+            grep -F "$unit" /run/lsm-failed
+            journalctl -b -u "$unit" -o cat > /run/lsm-journal
+            grep -F 'Cannot load the kernel types' /run/lsm-journal
+            diagnose
+            grep -F 'HIGH: tungral-lsm.service failed' /run/diagnostics
+            watch_end 'missing BTF'
+            rm "$dropin/test.conf"
+            systemctl daemon-reload
+            systemctl restart "$unit"
+            probe_round
+
+            # A damaged object is retried at growing intervals, and recovers when the fault is gone.
+            object=/usr/local/libexec/tungral/tungral_lsm.bpf.o
+            cp "$object" /run/lsm.o
+            truncate -s 100 "$object"
+            watch_start
+            if systemctl restart "$unit"; then fail 'the start with a damaged object succeeded'; fi
+            retried() { (( $(show NRestarts) >= 4 )); }
+            wait_for retried
+            [[ $(show ActiveState) == activating ]] || fail 'the failing loader is not waiting for a retry'
+            systemctl show -p SubState -p Result -p NRestarts -p RestartUSecNext "$unit"
+            systemctl --failed --no-legend --plain > /run/lsm-failed
+            echo "listed by systemctl --failed: $(grep -cF "$unit" /run/lsm-failed || true)"
+            systemctl list-units --state=activating --no-legend --plain > /run/lsm-activating
+            grep -F "$unit" /run/lsm-activating
+            journalctl -b -u "$unit" -o short-monotonic > /run/lsm-journal
+            grep -E 'Scheduled restart job|Starting' /run/lsm-journal | tail -n 10
+            diagnose
+            grep -F 'HIGH: the LSM loader keeps failing' /run/diagnostics
+            install -m644 /run/lsm.o "$object"
+            wait_for systemctl is-active --quiet "$unit"
+            watch_end 'damaged object'
             probe_round
         fi
         echo "LSM_OK $mode" ;;
     *)
-        echo 'Expected audit, session, mounts, restored, panic, shutdown, gvisor, profiles or lsm monitor|enforce|inactive' >&2
+        echo 'Expected audit, session, mounts, restored, panic, shutdown, gvisor, gvisor-kvm, gvisor-refused,' >&2
+        echo 'profiles, rollback SOURCE or lsm monitor|enforce|inactive|failing' >&2
         exit 2 ;;
 esac

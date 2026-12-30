@@ -3,7 +3,7 @@ use crate::diagnostics::{command, lsm_enforcing, lsm_evidence};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::MetadataExt, path::Path};
-use tungral_kernel::{apparmor, read};
+use tungral_kernel::{apparmor, deployment::sessions, read};
 
 #[derive(clap::Args)]
 pub struct Audit {
@@ -103,6 +103,24 @@ fn baseline(state: &Value, opts: &Audit) -> Vec<Value> {
             check.clone(),
         );
     }
+    let core = sessions::core_dumps();
+    add(
+        "TG-CORE-01",
+        "Core dumps",
+        "SC-4",
+        "high",
+        Some(core["passed"] == true),
+        core,
+    );
+    let session = sessions::status();
+    add(
+        "TG-SESSION-01",
+        "Session privilege restrictions",
+        "AC-6",
+        "medium",
+        Some(session["state"] == "active"),
+        session,
+    );
     let profiles = apparmor::status(false).unwrap_or_default();
     add(
         "TG-AA-01",

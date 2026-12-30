@@ -46,12 +46,16 @@ enum Action {
         #[arg(long, value_delimiter = ',', conflicts_with = "rollback")]
         without: Vec<tungral_kernel::deployment::kernel_args::Group>,
     },
-    /// Preview or manage the user manager and PAM limit policy. Changes take effect on a fresh login.
+    /// Preview, check or manage the user manager, PAM limit and core dump policy. Limits take
+    /// effect on a fresh login.
     SessionHarden {
         #[arg(long)]
         commit: bool,
         #[arg(long, conflicts_with = "commit")]
         rollback: bool,
+        /// Report which running processes have the policy. Changes nothing.
+        #[arg(long, conflicts_with_all = ["commit", "rollback"])]
+        status: bool,
     },
     /// Preview or manage the modprobe.d rules that stop rarely used kernel modules from loading.
     ModuleHarden {
@@ -216,6 +220,11 @@ enum Action {
 enum Sandbox {
     /// Detect available runtimes, versions and KVM access.
     Runtimes,
+    /// Start /usr/bin/true under gVisor with the limits of the profile. Exits nonzero unless ok.
+    Check {
+        #[arg(long)]
+        profile: Option<String>,
+    },
     /// Require the selected backend and resource limits.
     Run(tungral_sandbox::Run),
 }
@@ -304,15 +313,26 @@ fn main() -> Result<()> {
             "{}",
             tungral_kernel::deployment::kernel_args::run(commit, rollback, &without)?
         ),
-        Action::SessionHarden { commit, rollback } => {
-            if commit || rollback {
+        Action::SessionHarden {
+            commit,
+            rollback,
+            status,
+        } => {
+            if status {
+                let report = deployment::sessions::status();
+                println!("{}", serde_json::to_string_pretty(&report)?);
+                ensure!(
+                    report["state"] != "degraded" && report["state"] != "unknown",
+                    "The session policy is not confirmed. See the JSON report."
+                );
+            } else if commit || rollback {
                 deployment::managed::session(!rollback)?;
                 println!(
                     "Manager policy updated. Sign out of all sessions and start a fresh user manager."
                 );
             } else {
                 println!(
-                    "Preview. Use --commit to install both files or --rollback to remove them."
+                    "Preview. Use --commit to install the files or --rollback to remove them."
                 );
                 for (path, contents) in deployment::managed::session_files() {
                     print!("\n==> {path} <==\n{contents}");
@@ -402,7 +422,9 @@ fn main() -> Result<()> {
             }
         }
         Action::Status { json } => {
-            let r = net::status()?;
+            let mut r = net::status()?;
+            r["lsm_service"] = diagnostics::lsm_service();
+            r["lsm_pins"] = serde_json::json!(diagnostics::lsm_pins());
             if json {
                 println!("{}", serde_json::to_string_pretty(&r)?);
             } else {
@@ -415,6 +437,10 @@ fn main() -> Result<()> {
                     "wids_status",
                     "wids",
                     "lsm",
+                    "lsm_mode",
+                    "lsm_sample_age_seconds",
+                    "lsm_service",
+                    "lsm_pins",
                 ] {
                     println!("{k:<20} {}", r[k]);
                 }
@@ -517,6 +543,13 @@ fn main() -> Result<()> {
             net::bluetooth::watch(&std::fs::read_to_string(allow)?)?
         }
         Action::Sandbox(Sandbox::Runtimes) => println!("{}", tungral_sandbox::runtimes()),
+        Action::Sandbox(Sandbox::Check { profile }) => {
+            let launch = tungral_sandbox::check(profile.as_deref());
+            println!("{launch}");
+            if launch["result"] != "ok" {
+                std::process::exit(1);
+            }
+        }
         Action::Sandbox(Sandbox::Run(args)) => tungral_sandbox::run(args)?,
         Action::Panic {
             full_wipe: true,
@@ -625,6 +658,7 @@ mod tests {
             "sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/true",
             "session-harden --commit",
             "session-harden --rollback",
+            "session-harden --status",
             "sysctl-persist --commit --irreversible",
             "sysctl-persist --rollback",
             "module-harden --commit --block-ipsec",

@@ -2,7 +2,7 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::FileTypeExt, path::PathBuf, process::Command};
-use tungral_kernel::deployment::managed::PUBLISHED_SESSION;
+use tungral_kernel::deployment::{managed::PUBLISHED_SESSION, sessions};
 use tungral_kernel::{apparmor, host, read};
 
 pub fn command(tool: &str, args: &[&str]) -> Option<String> {
@@ -31,13 +31,64 @@ fn passed(state: &Value, name: &str) -> bool {
     })
 }
 
+fn unit_properties(text: &str) -> Value {
+    let get = |key: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix('='))
+    };
+    json!({"active_state":get("ActiveState"),"sub_state":get("SubState"),"result":get("Result"),
+        "restarts":get("NRestarts").and_then(|n| n.parse::<u64>().ok())})
+}
+
+/// The state of the loader's unit, null when systemd cannot be asked.
+pub fn lsm_service() -> Value {
+    command(
+        "/usr/bin/systemctl",
+        &[
+            "show",
+            "-p",
+            "ActiveState,SubState,Result,NRestarts",
+            "--",
+            "tungral-lsm.service",
+        ],
+    )
+    .map_or(Value::Null, |text| unit_properties(&text))
+}
+
+/// What the kernel holds. Needs root and is None when it cannot be read.
+pub fn lsm_pins() -> Option<String> {
+    command("/usr/local/libexec/tungral/tungral-monitor", &["--verify"])
+}
+
 /// What the kernel holds decides, the loader's report and unit only say whether it is current.
-/// `pins` needs root and is null when it cannot be read.
 pub fn lsm_evidence(state: &Value) -> Value {
+    let service = lsm_service();
     json!({"report":state["lsm"],"active_lsms":read("/sys/kernel/security/lsm"),
-        "unit_state":command("/usr/bin/systemctl",
-            &["show", "-p", "ActiveState", "--value", "--", "tungral-lsm.service"]),
-        "pins":command("/usr/local/libexec/tungral/tungral-monitor", &["--verify"])})
+        "unit_state":service["active_state"],"service":service,
+        "sample_age_seconds":state["lsm_sample_age_seconds"],"mode":state["lsm_mode"],
+        "pins":lsm_pins()})
+}
+
+// Pinned links enforce without the loader. A loader that is gone is still named.
+fn service_warning(service: &Value) -> Option<&'static str> {
+    let restarted = service["restarts"].as_u64().is_some_and(|n| n > 0);
+    let waiting = service["sub_state"]
+        .as_str()
+        .is_some_and(|sub| sub.starts_with("auto-restart"));
+    match service["active_state"].as_str() {
+        Some("active" | "reloading" | "deactivating") => None,
+        Some("activating") if waiting || restarted => Some(
+            "HIGH: the LSM loader keeps failing and is started again, \
+             see lsm_service and journalctl -u tungral-lsm.service",
+        ),
+        Some("activating") => Some("The LSM loader is still starting"),
+        Some("failed") => Some(
+            "HIGH: tungral-lsm.service failed and is not started again, \
+             see journalctl -u tungral-lsm.service",
+        ),
+        Some(_) => Some("HIGH: tungral-lsm.service is not running"),
+        None => Some("The state of tungral-lsm.service cannot be read"),
+    }
 }
 
 fn bpf_listed(evidence: &Value) -> Option<bool> {
@@ -80,6 +131,7 @@ fn lsm_warnings(evidence: &Value, installed: bool) -> Vec<&'static str> {
         ),
         _ => warnings.push("HIGH: the pinned BPF LSM links cannot be read, run doctor as root"),
     }
+    warnings.extend(service_warning(&evidence["service"]));
     warnings
 }
 
@@ -241,6 +293,30 @@ fn session_warning(drop_in: Option<&str>) -> Option<&'static str> {
     )
 }
 
+fn policy_warning(state: &str) -> Option<&'static str> {
+    match state {
+        "degraded" => Some("HIGH: session-harden is not fully applied (see session_policy)"),
+        "pending" => Some(
+            "A user manager from before session-harden still runs, end all of that account's sessions (see session_policy)",
+        ),
+        "unknown" => Some("What session-harden covers cannot be read (see session_policy)"),
+        _ => None,
+    }
+}
+
+fn core_warning(core: &Value) -> Option<&'static str> {
+    match core["handler"].as_str() {
+        Some("discarded") => None,
+        Some("file") => Some(
+            "A process with a nonzero core limit writes its memory to disk when it crashes (see core_dumps)",
+        ),
+        Some("systemd-coredump" | "program") => Some(
+            "HIGH: the kernel passes the memory of a crashed program to a handler, whatever the core limit is (see core_dumps)",
+        ),
+        _ => Some("What happens to the memory of a crashed program cannot be read"),
+    }
+}
+
 fn storage_warning(state: &str) -> Option<&'static str> {
     match state {
         "degraded" => Some("HIGH: requested volatile storage is not fully active"),
@@ -275,6 +351,13 @@ fn kernel_warning(kernels: &Value) -> Option<&'static str> {
         ),
         _ => Some("Whether a newer kernel is installed cannot be determined"),
     }
+}
+
+// What is installed, what the device allows and whether a launch works are separate facts.
+fn runtimes() -> Value {
+    let mut report = tungral_sandbox::runtimes();
+    report["launch"] = tungral_sandbox::check(None);
+    report
 }
 
 pub fn doctor(opts: Doctor) -> Result<()> {
@@ -315,10 +398,14 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     warnings.extend(tungral_net::bluetooth::warnings());
     let kernel = kernels();
     warnings.extend(baseline.as_deref());
-    let [(session, _), _] = tungral_kernel::deployment::managed::session_files();
+    let [(session, _), ..] = tungral_kernel::deployment::managed::session_files();
     warnings.extend(session_warning(
         std::fs::read_to_string(session).ok().as_deref(),
     ));
+    let policy = sessions::status();
+    warnings.extend(policy["state"].as_str().and_then(policy_warning));
+    let core = sessions::core_dumps();
+    warnings.extend(core_warning(&core));
     warnings.extend(kernel_warning(&kernel));
     let exposure = host::report();
     let unsaved = host::warnings(&exposure);
@@ -328,7 +415,9 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     ));
     let report = json!({"kernel":kernel,"exposure":exposure,"boot":boot,"warnings":warnings,"tpm":hardware(),"attestation":state["attestation_status"],
         "logind":sessions(),"apparmor":apparmor,"lsm":lsm["report"],"lsm_unit":lsm["unit_state"],"lsm_pins":lsm["pins"],
-        "active_lsms":lsm["active_lsms"],"runtimes":tungral_sandbox::runtimes(),"storage":storage});
+        "lsm_service":lsm["service"],"lsm_sample_age_seconds":lsm["sample_age_seconds"],"lsm_mode":lsm["mode"],
+        "active_lsms":lsm["active_lsms"],"runtimes":runtimes(),"storage":storage,
+        "session_policy":policy,"core_dumps":core});
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
 }
@@ -339,10 +428,22 @@ mod tests {
 
     #[test]
     fn only_the_published_session_policy_is_named() {
-        let [(_, text), _] = tungral_kernel::deployment::managed::session_files();
+        let [(_, text), ..] = tungral_kernel::deployment::managed::session_files();
         assert!(super::session_warning(Some(super::PUBLISHED_SESSION)).is_some());
         assert!(super::session_warning(Some(text)).is_none());
         assert!(super::session_warning(None).is_none());
+    }
+
+    #[test]
+    fn session_and_core_states_that_need_a_warning() {
+        let warn = super::policy_warning;
+        assert!(warn("degraded").is_some_and(|w| w.starts_with("HIGH:")));
+        assert!(warn("pending").is_some() && warn("unknown").is_some());
+        assert!(warn("off").is_none() && warn("active").is_none());
+        let core = |handler: &str| super::core_warning(&json!({ "handler": handler }));
+        assert!(core("discarded").is_none());
+        assert!(core("program").is_some_and(|w| w.starts_with("HIGH:")));
+        assert!(core("file").is_some() && core("unknown").is_some());
     }
 
     #[test]
@@ -354,10 +455,39 @@ mod tests {
     }
 
     #[test]
+    fn a_loader_that_is_gone_is_named() {
+        let unit = |text| super::service_warning(&super::unit_properties(text));
+        assert!(unit("ActiveState=active\nSubState=running\nNRestarts=3").is_none());
+        let looping =
+            "Result=exit-code\nActiveState=activating\nSubState=auto-restart\nNRestarts=7";
+        assert!(unit(looping).unwrap().contains("keeps failing"));
+        assert_eq!(super::unit_properties(looping)["restarts"], 7);
+        assert_eq!(super::unit_properties(looping)["result"], "exit-code");
+        let retry = "ActiveState=activating\nSubState=start\nNRestarts=2";
+        assert!(unit(retry).unwrap().starts_with("HIGH:"));
+        assert!(
+            unit("ActiveState=failed\nSubState=failed")
+                .unwrap()
+                .contains("failed")
+        );
+        assert!(
+            unit("ActiveState=inactive\nSubState=dead")
+                .unwrap()
+                .starts_with("HIGH:")
+        );
+        assert!(
+            super::service_warning(&json!(null))
+                .unwrap()
+                .contains("cannot be read")
+        );
+    }
+
+    #[test]
     fn lsm_enforcement_is_judged_from_the_pinned_links() {
         let evidence = |pins: Option<&str>, mode: Option<&str>, list: Option<&str>, unit: &str| {
             let report = mode.map(|mode| json!({"mode":mode}));
-            json!({"report":report,"active_lsms":list,"unit_state":unit,"pins":pins})
+            json!({"report":report,"active_lsms":list,"unit_state":unit,"pins":pins,
+                "service":{"active_state":unit,"sub_state":"running","restarts":0}})
         };
         let list = Some("lockdown,capability,apparmor,bpf");
         let good = evidence(Some("enforce"), Some("enforce"), list, "active");

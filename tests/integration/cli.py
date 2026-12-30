@@ -69,6 +69,8 @@ def check_saved_requests():
 
 SESSION = "/etc/systemd/system/user@.service.d/60-tungral.conf"
 LIMITS = "/etc/security/limits.d/60-tungral.conf"
+CORE = "/etc/sysctl.d/50-coredump.conf"
+CORE_PATTERN = "/proc/sys/kernel/core_pattern"
 EDITED = "# local rule\n* hard core 0\n"
 
 
@@ -77,29 +79,33 @@ def template(path):
     return (ROOT / "configs" / path).read_text().split("\n", 1)[1]
 
 
-def session_harden(option, setup="", reload=0):
-    """Run session-harden on an empty /etc with a stub in place of systemctl."""
+def session_harden(option, setup="", reload=0, pattern="core"):
+    """Run session-harden on an empty /etc with a stub in place of systemctl. The running
+    core_pattern is a private file, so the one of the host is never written."""
     with tempfile.TemporaryDirectory() as work:
         stub = Path(work) / "systemctl"
         stub.write_text(f"#!/bin/sh\nexit {reload}\n")
         stub.chmod(0o755)
+        live = Path(work) / "core_pattern"
+        live.write_text(pattern + "\n")
         script = f"""mount -t tmpfs tmpfs /etc && mount -t tmpfs tmpfs /var/lib &&
-mount --bind '{stub}' /usr/bin/systemctl || exit 125
+mount --bind '{live}' {CORE_PATTERN} && mount --bind '{stub}' /usr/bin/systemctl || exit 125
 {setup}
 "$@" >/dev/null
 code=$?
-for file in '{SESSION}' '{LIMITS}'; do
+for file in '{SESSION}' '{LIMITS}' '{CORE}'; do
     printf '\\0'
     if [ -e "$file" ]; then cat "$file"; else printf ABSENT; fi
 done
 exit $code"""
         env = dict(os.environ, DROPIN=template("systemd/user@.service.d/60-tungral.conf"),
-                   RULES=template("security/limits.d/60-tungral.conf"), EDITED=EDITED)
+                   RULES=template("security/limits.d/60-tungral.conf"), EDITED=EDITED,
+                   CORE=template("sysctl/50-coredump.conf"))
         process = subprocess.run([*NAMESPACE, script, "sh", BIN, "session-harden", option],
                                  env=env, text=True, capture_output=True, timeout=30)
         assert process.returncode != 125, process.stderr
-        _, drop_in, limits = process.stdout.split("\0")
-        return process.returncode, drop_in, limits, process.stderr
+        _, drop_in, limits, core = process.stdout.split("\0")
+        return process.returncode, drop_in, limits, process.stderr, core, live.read_text().rstrip("\n")
 
 
 def check_session_policy():
@@ -107,8 +113,9 @@ def check_session_policy():
     limits = template("security/limits.d/60-tungral.conf")
     rules = {tuple(line.split()) for line in limits.splitlines() if not line.startswith("#")}
     assert rules == {(who, kind, "core", "0") for who in ("*", "root") for kind in ("soft", "hard")}
+    core = template("sysctl/50-coredump.conf")
     preview = invoke("session-harden")
-    assert all(part in preview for part in (SESSION, LIMITS, drop_in, limits)), preview
+    assert all(part in preview for part in (SESSION, LIMITS, CORE, drop_in, limits, core)), preview
 
     def seed(path, variable):
         return f"""mkdir -p '{Path(path).parent}' && printf %s "${variable}" > '{path}'"""
@@ -116,29 +123,35 @@ def check_session_policy():
     managed_drop_in, managed_limits = seed(SESSION, "DROPIN"), seed(LIMITS, "RULES")
 
     assert session_harden("--commit")[:3] == (0, drop_in, limits)
+    assert session_harden("--commit")[4:] == (core, "/dev/null/core")
+    written = f"mkdir -p {Path(CORE).parent} && printf %s \"$CORE\" > {CORE}"
+    result = session_harden("--rollback", written, pattern="/dev/null/core")
+    assert result[0] == 0 and result[4] == "ABSENT" and result[5] != "/dev/null/core", result
+    result = session_harden("--commit", reload=1)
+    assert result[4:] == ("ABSENT", "core"), result
     for setup in (managed_drop_in + "\n" + managed_limits, managed_drop_in, managed_limits, ""):
         assert session_harden("--rollback", setup)[:3] == (0, "ABSENT", "ABSENT"), setup
     # An installation from v0.2.0 has only the drop-in.
     assert session_harden("--commit", managed_drop_in)[:3] == (0, drop_in, limits)
 
     # Both or neither.
-    code, a, b, error = session_harden("--commit", reload=1)
+    code, a, b, error = session_harden("--commit", reload=1)[:4]
     assert (code != 0, a, b) == (True, "ABSENT", "ABSENT"), (a, b, error)
-    code, a, b, error = session_harden("--commit", managed_drop_in, reload=1)
+    code, a, b, error = session_harden("--commit", managed_drop_in, reload=1)[:4]
     assert (code != 0, a, b) == (True, drop_in, "ABSENT"), (a, b, error)
     read_only = f"mkdir -p {Path(LIMITS).parent} && mount -t tmpfs -o ro tmpfs {Path(LIMITS).parent}"
-    code, a, b, error = session_harden("--commit", read_only)
+    code, a, b, error = session_harden("--commit", read_only)[:4]
     assert (code != 0, a, b) == (True, "ABSENT", "ABSENT"), (a, b, error)
-    code, a, b, error = session_harden("--rollback", managed_drop_in + "\n" + managed_limits, reload=1)
+    code, a, b, error = session_harden("--rollback", managed_drop_in + "\n" + managed_limits, reload=1)[:4]
     assert (code != 0, a, b) == (True, drop_in, limits), (a, b, error)
 
     edited_limits, edited_drop_in = seed(LIMITS, "EDITED"), seed(SESSION, "EDITED")
     for setup, left in ((edited_limits, ("ABSENT", EDITED)), (edited_drop_in, (EDITED, "ABSENT"))):
-        code, a, b, error = session_harden("--commit", setup)
+        code, a, b, error = session_harden("--commit", setup)[:4]
         assert (code != 0, a, b) == (True, *left), (a, b, error)
-    code, a, b, error = session_harden("--rollback", managed_drop_in + "\n" + edited_limits)
+    code, a, b, error = session_harden("--rollback", managed_drop_in + "\n" + edited_limits)[:4]
     assert (code != 0, a, b) == (True, "ABSENT", EDITED) and LIMITS in error, (a, b, error)
-    code, a, b, error = session_harden("--rollback", edited_drop_in + "\n" + managed_limits)
+    code, a, b, error = session_harden("--rollback", edited_drop_in + "\n" + managed_limits)[:4]
     assert (code != 0, a, b) == (True, EDITED, "ABSENT") and SESSION in error, (a, b, error)
 
 
@@ -340,7 +353,8 @@ for row in controls:
     assert len(row["mapping"]) == 2 and row["status"] in {"pass", "fail", "not_applicable"}
 assert "TG-AA-01" in invoke("audit", "--cis", "--markdown")
 evidence = {row["control_id"]: row["evidence"] for row in controls}
-assert evidence["TG-LSM-01"].keys() == {"report", "active_lsms", "unit_state", "pins"}
+assert evidence["TG-LSM-01"].keys() == {"report", "active_lsms", "unit_state", "pins", "service",
+                                        "sample_age_seconds", "mode"}
 entries = json.loads(invoke("apparmor", "status"))
 assert len(entries) == 8
 for entry in entries:

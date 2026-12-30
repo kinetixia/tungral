@@ -39,6 +39,26 @@ fn recent(path: &str, ttl: u64) -> Option<Value> {
     serde_json::from_str(&read(path)?).ok()
 }
 
+// Read whatever its age, so that a loader that stopped is told apart from one that never reported.
+fn sample(path: &str) -> (Option<u64>, Option<Value>) {
+    let age = fs::metadata(path)
+        .ok()
+        .filter(|meta| meta.len() <= 4096)
+        .and_then(|meta| meta.modified().ok()?.elapsed().ok())
+        .map(|age| age.as_secs());
+    let mode = age.and_then(|_| serde_json::from_str::<Value>(&read(path)?).ok());
+    (age, mode.map(|report| report["mode"].clone()))
+}
+
+/// The loader's report while it is current, and the age and mode of the last one at any age.
+pub fn refresh_lsm(report: &mut Value) {
+    let path = "/run/tungral-lsm/status.json";
+    let (age, mode) = sample(path);
+    report["lsm"] = json!(recent(path, 15));
+    report["lsm_sample_age_seconds"] = json!(age);
+    report["lsm_mode"] = json!(mode);
+}
+
 fn attestation(device: Option<&str>, record: Option<&Value>) -> &'static str {
     if !matches!(device, Some("/dev/tpmrm0" | "/dev/tpm0")) {
         return "unavailable";
@@ -90,7 +110,7 @@ pub fn status() -> Result<Value> {
         wids.is_some()
     ));
     report["wids"] = json!(wids);
-    report["lsm"] = json!(recent("/run/tungral-lsm/status.json", 15));
+    refresh_lsm(&mut report);
     refresh_attestation(&mut report);
     Ok(report)
 }
@@ -127,6 +147,21 @@ mod tests {
         assert_eq!(attestation(Some("/dev/tpm0"), Some(&r)), "unavailable");
         assert_eq!(attestation(Some("/dev/tpmrm0"), Some(&sim)), "unavailable");
         assert_eq!(attestation(Some("/dev/tpm0"), None), "unavailable");
+    }
+    #[test]
+    fn an_old_sample_keeps_its_age_and_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        let path = path.to_str().unwrap();
+        assert_eq!(sample(path), (None, None));
+        let file = fs::File::create(path).unwrap();
+        fs::write(path, r#"{"mode":"enforce"}"#).unwrap();
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(90))
+            .unwrap();
+        let (age, mode) = sample(path);
+        assert!(age.is_some_and(|age| age >= 90));
+        assert_eq!(mode, Some(json!("enforce")));
+        assert!(recent(path, 15).is_none());
     }
     #[test]
     fn monitor_states() {

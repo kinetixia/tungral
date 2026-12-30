@@ -23,6 +23,7 @@ impl Monitor {
             return cached;
         }
         tungral_net::refresh_attestation(&mut report);
+        tungral_net::refresh_lsm(&mut report);
         report.to_string()
     }
     fn profile(&self, name: &str) -> zbus::fdo::Result<String> {

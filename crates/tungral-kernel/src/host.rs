@@ -38,6 +38,11 @@ fn configured() -> Option<Saved> {
         .then(|| parse(&String::from_utf8_lossy(&out.stdout)))
 }
 
+/// The value of one key that applies at boot, if a saved file names it.
+pub(crate) fn configured_value(key: &str) -> Option<String> {
+    configured()?.remove(key).map(|(value, _)| value)
+}
+
 /// Saved values that another file replaces with a weaker one.
 fn replaced(written: &str, saved: &Saved) -> Vec<String> {
     written

@@ -14,6 +14,10 @@ use std::{
 
 const SESSION: &str = "/etc/systemd/system/user@.service.d/60-tungral.conf";
 const LIMITS: &str = "/etc/security/limits.d/60-tungral.conf";
+/// The name of the file that systemd-coredump ships, which an /etc file of that name replaces.
+const CORE: &str = "/etc/sysctl.d/50-coredump.conf";
+const CORE_PATTERN: &str = "/proc/sys/kernel/core_pattern";
+const DISCARD: &str = "/dev/null/core";
 /// The published drop-in. Its `RestrictSUIDSGID=` makes `openat2` fail with ENOSYS, which stops
 /// bubblewrap. Commit replaces it and rollback removes it.
 pub const PUBLISHED_SESSION: &str = "# Managed by Tungral session-harden\n[Service]\n\
@@ -155,7 +159,7 @@ fn managed_text(source: &'static str) -> &'static str {
 }
 
 /// The paths and contents of the session policy, in the order in which they are written.
-pub fn session_files() -> [(&'static str, &'static str); 2] {
+pub fn session_files() -> [(&'static str, &'static str); 3] {
     [
         (
             SESSION,
@@ -169,12 +173,16 @@ pub fn session_files() -> [(&'static str, &'static str); 2] {
                 "../../../../configs/security/limits.d/60-tungral.conf"
             )),
         ),
+        (
+            CORE,
+            managed_text(include_str!("../../../../configs/sysctl/50-coredump.conf")),
+        ),
     ]
 }
 
 fn session_policy(
     store: &Store,
-    files: [(&Path, &str); 2],
+    files: [(&Path, &str); 3],
     enable: bool,
     reload: impl Fn() -> Result<()>,
 ) -> Result<()> {
@@ -192,10 +200,60 @@ fn session_policy(
     change_all(store, "session-harden", &targets, needed, reload)
 }
 
+/// Bring the running kernel in line with the sysctl file of the policy. The value found before
+/// the first change is kept for the rest of this boot, for when no saved setting names one.
+fn sync_core_pattern(
+    store: &Store,
+    live: &Path,
+    installed: bool,
+    configured: impl Fn() -> Option<String>,
+) -> Result<()> {
+    let record = store.state.join("core-pattern.before");
+    let now = fs::read_to_string(live).context("Cannot read kernel.core_pattern")?;
+    let now = now.trim_end_matches('\n');
+    let set = |value: &str| -> Result<()> {
+        fs::write(live, format!("{value}\n")).context("Cannot write kernel.core_pattern")
+    };
+    if installed {
+        if now != DISCARD {
+            // A later commit must not replace the value from before the first one.
+            let kept = current(&record)?
+                .is_some_and(|text| text.split_once('\n').is_some_and(|(b, _)| b == store.boot));
+            if !kept {
+                atomic(&record, format!("{}\n{now}", store.boot).as_bytes(), 0o600)?;
+            }
+            set(DISCARD)?;
+        }
+        return Ok(());
+    }
+    let recorded = current(&record)?;
+    if now == DISCARD {
+        let before = recorded
+            .as_deref()
+            .and_then(|text| text.split_once('\n'))
+            .filter(|(boot, _)| *boot == store.boot)
+            .map(|(_, value)| value.to_owned());
+        let saved = configured().filter(|value| value != DISCARD);
+        // The last choice is the kernel default.
+        set(&saved.or(before).unwrap_or_else(|| "core".into()))?;
+    }
+    if recorded.is_some() {
+        fs::remove_file(record)?;
+    }
+    Ok(())
+}
+
 pub fn session(enable: bool) -> Result<()> {
     ensure!(geteuid().is_root(), "Administrator privileges required");
     let files = session_files().map(|(path, text)| (Path::new(path), text));
-    session_policy(&Store::host()?, files, enable, || {
+    let store = Store::host()?;
+    let core = || {
+        let installed = current(files[2].0).is_ok_and(|text| text.as_deref() == Some(files[2].1));
+        sync_core_pattern(&store, Path::new(CORE_PATTERN), installed, || {
+            crate::host::configured_value("kernel.core_pattern")
+        })
+    };
+    session_policy(&store, files, enable, || {
         ensure!(
             Command::new("/usr/bin/systemctl")
                 .arg("daemon-reload")
@@ -203,8 +261,10 @@ pub fn session(enable: bool) -> Result<()> {
                 .success(),
             "systemctl daemon-reload failed"
         );
-        Ok(())
-    })
+        core()
+    })?;
+    // Also when every file was already as wanted, since the running value can differ.
+    core()
 }
 
 /// Change several files as one. A file that exists must carry one of the marks. `apply` reads
@@ -470,13 +530,51 @@ mod tests {
         assert_eq!(f.found(), written());
         put(&f.drop_in, PUBLISHED_SESSION);
         f.apply(false, || Ok(())).unwrap();
-        assert_eq!(f.found(), [None, None]);
+        assert_eq!(f.found(), [None, None, None]);
         put(&f.drop_in, PUBLISHED_SESSION);
         assert!(f.apply(true, || bail!("mock failure")).is_err());
-        assert_eq!(f.found(), [Some(PUBLISHED_SESSION.to_owned()), None]);
+        assert_eq!(f.found(), [Some(PUBLISHED_SESSION.to_owned()), None, None]);
         // The old text in the other file is not this command's.
         put(&f.limits, PUBLISHED_SESSION);
         assert!(f.apply(true, || Ok(())).is_err());
+    }
+
+    #[test]
+    fn the_core_pattern_follows_the_policy_and_returns() {
+        let f = fixture();
+        let live = f.drop_in.with_file_name("core_pattern");
+        put(&live, "|/usr/lib/before %P\n");
+        let found = || fs::read_to_string(&live).unwrap();
+        let sync = |installed, saved: Option<&str>| {
+            sync_core_pattern(&f.store, &live, installed, || saved.map(str::to_owned)).unwrap()
+        };
+        sync(true, None);
+        sync(true, None);
+        assert_eq!(found(), "/dev/null/core\n");
+        sync(false, None);
+        assert_eq!(found(), "|/usr/lib/before %P\n");
+        // A saved setting, such as one of a package installed in the meantime, wins.
+        sync(true, None);
+        sync(false, Some("|/usr/lib/later"));
+        assert_eq!(found(), "|/usr/lib/later\n");
+        // A second commit keeps the value from before the first one.
+        put(&live, "|/usr/lib/before %P\n");
+        sync(true, None);
+        put(&live, "changed\n");
+        sync(true, None);
+        sync(false, None);
+        assert_eq!(found(), "|/usr/lib/before %P\n");
+        // A value that another tool set is left alone.
+        sync(true, None);
+        put(&live, "mine\n");
+        sync(false, Some("|/usr/lib/later"));
+        assert_eq!(found(), "mine\n");
+        assert!(!f.store.state.join("core-pattern.before").exists());
+        assert!(
+            session_files()[2]
+                .1
+                .ends_with("\nkernel.core_pattern = /dev/null/core\n")
+        );
     }
 
     #[test]
@@ -502,6 +600,7 @@ mod tests {
         store: Store,
         drop_in: PathBuf,
         limits: PathBuf,
+        core: PathBuf,
     }
 
     fn fixture() -> Fixture {
@@ -514,26 +613,29 @@ mod tests {
         };
         let drop_in = dir.path().join("manager.d/control.conf");
         let limits = dir.path().join("limits.d/control.conf");
+        let core = dir.path().join("sysctl.d/control.conf");
         Fixture {
             _dir: dir,
             store,
             drop_in,
             limits,
+            core,
         }
     }
 
     impl Fixture {
         fn apply(&self, enable: bool, reload: impl Fn() -> Result<()>) -> Result<()> {
-            let [first, second] = session_files().map(|(_, text)| text);
+            let [first, second, third] = session_files().map(|(_, text)| text);
             let files = [
                 (self.drop_in.as_path(), first),
                 (self.limits.as_path(), second),
+                (self.core.as_path(), third),
             ];
             session_policy(&self.store, files, enable, reload)
         }
 
-        fn found(&self) -> [Option<String>; 2] {
-            [&self.drop_in, &self.limits].map(|path| fs::read_to_string(path).ok())
+        fn found(&self) -> [Option<String>; 3] {
+            [&self.drop_in, &self.limits, &self.core].map(|path| fs::read_to_string(path).ok())
         }
 
         fn log(&self) -> String {
@@ -546,7 +648,7 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
-    fn written() -> [Option<String>; 2] {
+    fn written() -> [Option<String>; 3] {
         session_files().map(|(_, text)| Some(text.to_owned()))
     }
 
@@ -556,11 +658,11 @@ mod tests {
         f.apply(true, || Ok(())).unwrap();
         assert_eq!(f.found(), written());
         f.apply(false, || Ok(())).unwrap();
-        assert_eq!(f.found(), [None, None]);
+        assert_eq!(f.found(), [None, None, None]);
         assert!(f.apply(true, || bail!("mock failure")).is_err());
-        assert_eq!(f.found(), [None, None]);
+        assert_eq!(f.found(), [None, None, None]);
         let log = f.log();
-        assert_eq!(log.lines().count(), 12);
+        assert_eq!(log.lines().count(), 18);
         assert!(log.contains("\"result\":\"failed\""));
         assert!(log.contains("limits.d/control.conf"));
     }
@@ -570,10 +672,10 @@ mod tests {
         let f = fixture();
         put(&f.drop_in, session_files()[0].1);
         f.apply(false, || Ok(())).unwrap();
-        assert_eq!(f.found(), [None, None]);
+        assert_eq!(f.found(), [None, None, None]);
         put(&f.drop_in, session_files()[0].1);
         assert!(f.apply(true, || bail!("mock failure")).is_err());
-        assert_eq!(f.found(), [written()[0].clone(), None]);
+        assert_eq!(f.found(), [written()[0].clone(), None, None]);
         f.apply(true, || Ok(())).unwrap();
         assert_eq!(f.found(), written());
     }
@@ -589,7 +691,7 @@ mod tests {
             Ok(())
         };
         assert!(f.apply(true, count).is_err());
-        assert_eq!(f.found(), [None, None]);
+        assert_eq!(f.found(), [None, None, None]);
         assert_eq!(reloads.get(), 0);
     }
 
