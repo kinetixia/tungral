@@ -96,6 +96,8 @@ Preview `tungral mount-policy` for temporary directories. Use `sudo tungral auto
 
 `tungral platform-check` requires Debian 13 and Linux 6.12 or later. The installer checks the running host before writing files. `sudo tungral doctor --account NAME` adds evidence and next steps for each control under `protections`. Missing boot hardware degrades `tinfoil-max`. It is optional in `balanced`.
 
+`sudo tungral update` checks a provisioned offline Debian tree, signing inputs, LVM and the current systemd-boot selection. `--commit` builds a separate verity root and queues one boot. `--status` inspects the trial and `--rollback` cancels it from the original default. This is experimental. See [signed boot trials](docs/hardening-guide.md#signed-boot-trials-on-provisioned-systems) before using it in a disposable guest.
+
 ## Documentation
 
 - [Repository map](docs/files.md) and [architecture and D-Bus](docs/architecture.md)

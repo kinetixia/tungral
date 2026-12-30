@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 usage() {
-    echo "Usage: $0 [--recovery] [--unlisted-argument ARG]... kernel initrd cmdline-root key.pem certificate.pem output.efi" >&2
+    echo "Usage: $0 [--recovery] [--signed-pcr PRIVATE PUBLIC] [--unlisted-argument ARG]... kernel initrd cmdline-root key.pem certificate.pem output.efi" >&2
     exit 2
 }
 refuse() {
@@ -11,10 +11,15 @@ refuse() {
     exit 2
 }
 recovery=false
+pcr=()
 unlisted=()
 while [[ ${1:-} == --* ]]; do
     case $1 in
         --recovery) recovery=true; shift ;;
+        --signed-pcr)
+            (( $# >= 3 )) || usage
+            pcr=(--pcr-private-key="$2" --pcr-public-key="$3" --pcr-banks=sha256 --phases=enter-initrd)
+            shift 3 ;;
         --unlisted-argument) (( $# > 1 )) || usage; unlisted+=("$2"); shift 2 ;;
         *) usage ;;
     esac
@@ -144,7 +149,7 @@ for part in systemd-veritysetup 'system-generators/systemd-veritysetup-generator
     }
 done
 
-ukify build --stub="${UKI_STUB:-/usr/lib/systemd/boot/efi/linuxx64.efi.stub}" --linux="$1" --initrd="$2" \
+ukify build "${pcr[@]}" --stub="${UKI_STUB:-/usr/lib/systemd/boot/efi/linuxx64.efi.stub}" --linux="$1" --initrd="$2" \
     --cmdline="${words[*]} $flags" --secureboot-private-key="$4" --secureboot-certificate="$5" --output="$work/uki.efi"
 sbverify --cert "$5" "$work/uki.efi"
 install -m644 "$work/uki.efi" "$6"

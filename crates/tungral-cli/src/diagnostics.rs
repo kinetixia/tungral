@@ -468,6 +468,31 @@ fn protection_controls(state: &Value, report: &Value, account: Option<&str>) -> 
         json!({"state":crate::execution::EXEC.pinned(),"sample":report["lsm"],"pins":report["lsm_pins"]}),
         "Check the pinned links as root and inspect tungral exec-policy --status.",
     );
+    let trial = if !rustix::process::geteuid().is_root() {
+        None
+    } else if fs::symlink_metadata("/var/lib/tungral/trial.json")
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        Some(json!({"state":"no_record"}))
+    } else if Path::new("/usr/local/libexec/tungral/update.py").is_file() {
+        let mut cmd = Command::new("/usr/bin/python3");
+        cmd.env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin")
+            .env("LC_ALL", "C.UTF-8")
+            .args(["-IB", "/usr/local/libexec/tungral/update.py", "status"]);
+        probe::bounded(&mut cmd, probe::HELPER)
+            .ok()
+            .filter(|out| out.status.success())
+            .and_then(|out| serde_json::from_slice::<Value>(&out.stdout).ok())
+    } else {
+        None
+    };
+    add(
+        "boot_trial",
+        false,
+        trial.unwrap_or_else(|| json!({"state":"unknown"})),
+        "Inspect update --status as root. Verify the running UKI and root before changing the boot default.",
+    );
     let mut menu = crate::launchers::menu_status();
     menu["sandbox_probe"] = report["runtimes"]["launch"]["result"].clone();
     add(

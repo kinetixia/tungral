@@ -118,6 +118,8 @@
 
 - Keep the existing executable directory mode during installation and the manifest mode on profile rollback. Check the Debian release and kernel before installation. Report profile requirements, evidence and remediation in doctor.
 
+- Add an experimental offline package and signed UKI trial for provisioned LVM and systemd-boot hosts. Keep the original boot default and disk unlock slots.
+
 ## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.

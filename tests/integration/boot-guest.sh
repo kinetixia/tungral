@@ -49,6 +49,16 @@ boot_report() {
     say "doctor $* warnings=$(json warnings <<<"$out")"
 }
 say "phase $phase"
+if (( phase == 1 )); then
+    if "$t" update --status | grep -q '"no_record"' &&
+        ! "$t" update --commit >/run/update-refusal 2>&1 &&
+        grep -qF 'Missing UKI signing key' /run/update-refusal &&
+        grep -qF '"operation":"update"' /var/lib/tungral/audit.jsonl; then
+        python3 -IB /usr/local/libexec/update-guest.py || say "Update safety checks failed"
+    else
+        say "Update preflight failed"
+    fi
+fi
 audit_rows secure-boot dm-verity-ro lockdown lockdown=confidentiality
 say "root $(findmnt -no SOURCE,OPTIONS /)"
 if ! systemctl is-active --quiet tungrald.service; then

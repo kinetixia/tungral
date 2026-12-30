@@ -40,6 +40,8 @@ const WITHOUT_COMMIT: [&str; 5] = ["no_persist", "portal", "offline", "online", 
 enum Action {
     /// Check the Debian release and the running kernel before installation.
     PlatformCheck,
+    /// Prepare a separate signed systemd-boot trial on a provisioned Debian host.
+    Update(local::Switch),
     /// Trial or enforce separate AppArmor labels for new managers and desktops.
     SessionArmor(armor::Args),
     /// Manage separate offline menu entries. No host files or URLs are forwarded.
@@ -320,6 +322,42 @@ enum Grid {
     Guard,
 }
 
+fn update(action: local::Switch) -> Result<()> {
+    local::admin()?;
+    let run = |operation: &str| -> Result<()> {
+        let status = Command::new("/usr/bin/python3")
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin")
+            .env("LC_ALL", "C.UTF-8")
+            .args(["-IB", "/usr/local/libexec/tungral/update.py", operation])
+            .status()
+            .context("Start the installed update helper")?;
+        ensure!(status.success(), "Boot update {operation} failed");
+        Ok(())
+    };
+    if action.status {
+        return run("status");
+    }
+    if action.rollback {
+        return deployment::history::recorded(
+            "update",
+            &["trial=cancel".into()],
+            || run("rollback"),
+            || Some(run("check-cancel").is_ok()),
+        );
+    }
+    platform::require()?;
+    if !action.commit {
+        return run("preview");
+    }
+    deployment::history::recorded(
+        "update",
+        &["trial=stage".into()],
+        || run("stage"),
+        || Some(run("check-stage").is_ok()),
+    )
+}
+
 fn recover(op: Operation<'_>, reason: &str) -> Result<()> {
     let issues = deployment::execute(op, reason)?;
     println!(
@@ -346,6 +384,7 @@ fn main() -> Result<()> {
     tungral_sandbox::keep_child_status()?;
     match Cli::parse().action {
         Action::PlatformCheck => platform::require()?,
+        Action::Update(action) => update(action)?,
         Action::SessionArmor(args) => armor::run(args)?,
         Action::Wrappers(action) => launchers::desktop(action)?,
         Action::ExecPolicy(s) => execution::EXEC.run(s)?,

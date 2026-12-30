@@ -37,4 +37,6 @@ Account egress limits host sockets attributed to one UID. It does not isolate a 
 
 Host diagnostics rely on the running kernel, release files and firmware variables. An administrator or a compromised kernel can misreport them. TPM device presence includes emulated devices and cannot substitute for independent attestation.
 
+A trusted offline tree, package scripts, LVM metadata and the local boot manager are prerequisites for signed trials. A compromised administrator can replace those inputs or change the EFI default. A signature does not establish that the tree was safe, that disk unlocking will work or that the firmware enforces verification. The one-shot fallback depends on firmware and systemd-boot consuming the selection. Power loss may leave unpublished artifacts or require recovery media.
+
 After an unexpected attestation failure, stop using secrets, preserve logs and verify signed images from trusted media. After a radio alert, compare the baseline with the network administrator's configuration. No single control guarantees protection against physical access or a highly resourced adversary.

@@ -65,6 +65,7 @@ DESTDIR=$root CARGO_TARGET_DIR=$target BPF_BUILD=$work/no-bpf bash "$src/scripts
 # A staged install creates no accounts, and the verity root cannot gain them at boot.
 in_tree systemd-sysusers /usr/lib/sysusers.d/tungral.conf >"$work/logs/sysusers.log" 2>&1
 install -Dm755 "$src/tests/integration/boot-guest.sh" "$root/usr/local/libexec/tgtest.sh"
+install -Dm644 "$src/tests/integration/update-guest.py" "$root/usr/local/libexec/update-guest.py"
 printf '[Unit]\nAfter=multi-user.target\n[Service]\nType=oneshot\nExecStart=/usr/local/libexec/tgtest.sh\nExecStopPost=/usr/bin/systemctl --no-block poweroff\n[Install]\nWantedBy=graphical.target\n' \
     >"$root/etc/systemd/system/tgtest.service"
 mkdir -p "$root/etc/systemd/system/"{graphical,multi-user}.target.wants "$root/etc/systemd/logind.conf.d" \
@@ -205,7 +206,7 @@ for case in "${cases[@]}"; do
             in_tree debugfs -w -R 'write /tmp/out/manifest.sig baseline/manifest.sig' /tmp/out/state.img >"$work/logs/debugfs.log" 2>&1
             cp "$out/state.img" "$work/state.img"
             run_guest boot3 main root 700 'TG| suspend-now' @wake 'TG| suspend-now' @wake || failed=1
-            expect boot1 'audit secure-boot passed=True' 'audit dm-verity-ro passed=True' 'audit lockdown passed=True' \
+            expect boot1 'UPDATE_GUARDS_OK' 'audit secure-boot passed=True' 'audit dm-verity-ro passed=True' 'audit lockdown passed=True' \
                 '"booted_image":"yes"' '"state":"verified"'
             expect boot2 'Baseline ready'
             expect boot3 'after-quote: status="valid" doctor="valid" dbus=valid' 'unbound: status="unavailable"' \

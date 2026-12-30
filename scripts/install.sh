@@ -192,8 +192,8 @@ for item in systemd-resolved avahi-daemon nscd cups; do
     install -d "$dest/etc/systemd/system/$item.service.d"
 done
 install -m 755 "$bin"/{tungral,tungrald,tungral-sandbox,tungral-wids} "$dest/usr/local/bin/"
-install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,wids.sh,audit.sh,backtrack.py,integrity.sh,user-runtime.sh,uninstall.sh,profile-set.sh} "$dest/usr/local/libexec/tungral/"
-install -m 644 scripts/record.sh "$dest/usr/local/libexec/tungral/"
+install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,build-verity.sh,wids.sh,audit.sh,backtrack.py,integrity.sh,user-runtime.sh,uninstall.sh,profile-set.sh} "$dest/usr/local/libexec/tungral/"
+install -m 644 scripts/{record.sh,update.py} "$dest/usr/local/libexec/tungral/"
 # /etc is available when generators run even if /usr/local is a separate file system.
 install -Dm755 scripts/tungral-amnesia-generator.sh "$dest/etc/systemd/system-generators/tungral-amnesia"
 rm -f "$dest/usr/local/lib/systemd/system-generators/tungral-amnesia"
