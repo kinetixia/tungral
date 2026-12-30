@@ -26,7 +26,7 @@ For every item record the date, the build revision, the expected and the observe
   ```
 
   Expected: the enrolled keys are your own, the running entry is the signed image, `/` is `/dev/mapper/root` mounted read-only, and `secure-boot` and `cpu-vulnerabilities` in `tungral audit` match the firmware settings and `/sys/devices/system/cpu/vulnerabilities`. Compare the image and root hash with an independently kept copy. Record pass or the differing field.
-- [ ] A missing root halts. Boot a signed test image whose `root=` does not exist, once with a locked and once with an unlocked root account, then start the recovery entry. Expected: the machine halts without an initramfs shell. Recovery asks for the root password, or says that it requires an active one. Record the last console lines.
+- [ ] A missing root halts. Boot a signed test image whose `root=` does not exist, once with a locked and once with an unlocked root account, then start the recovery entry. Expected: the machine halts without an initramfs shell. With an unlocked root account recovery asks for its password. With a locked one it asks for an administrator account and that account's password. Record the last console lines.
 
 ## 3. TPM
 

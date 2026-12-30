@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: MPL-2.0
+# recovery-login.sh puts this file in place of /etc/pam.d/su inside a private mount namespace.
+@include common-auth
+@include common-account
+session required pam_permit.so

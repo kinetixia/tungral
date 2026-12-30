@@ -114,7 +114,17 @@ image() { # name, root password or "locked"
     "$src/scripts/build-verity.sh" "$work/$1.img" "$work/$1.meta" >"$work/logs/$1.verity.log"
 }
 image root test-password
-[[ " ${cases[*]} " != *" locked "* ]] || image locked locked
+if [[ " ${cases[*]} " == *" locked "* ]]; then
+    # For the image with a locked root: an administrator, an account without a sudo rule and one with an empty password.
+    in_tree useradd -m -G sudo admin
+    in_tree useradd -m plain
+    in_tree useradd -m -G sudo blank
+    printf 'admin:test-password\nplain:test-password\n' | in_tree chpasswd
+    in_tree passwd -q -d blank
+    # A limit on who may run su must not keep the administrator out of recovery.
+    sed -i '1i auth required pam_wheel.so' "$root/etc/pam.d/su"
+    image locked locked
+fi
 mkdir -p "$out"
 cp -a "$work/out/." "$out/"
 cp "$root/boot/$kernel" "$out/vmlinuz"
@@ -226,13 +236,40 @@ for case in "${cases[@]}"; do
             echo 'audit log:'
             state_file tungral/audit.jsonl | grep recovery | tail -3 || failed=1 ;;
         locked)
-            esp locked tungral-recovery.efi systemd-boot.efi EFI/BOOT/BOOTX64.EFI locked.efi EFI/Linux/tungral-recovery.efi
-            run_guest locked locked locked 240 'Recovery requires an active root password' @quit || failed=1
-            if grep -aq 'root password for\|Reason for restoring' "$work/logs/locked.serial.log"; then
-                echo 'A locked root account reached a prompt' >&2
+            # Without sudo and without a root password the script refuses before it asks for anything.
+            mv "$root/usr/bin/sudo" "$work/sudo"
+            rc=0
+            in_tree /usr/local/libexec/tungral/recovery-login.sh </dev/null >"$work/logs/nosudo.log" 2>&1 || rc=$?
+            mv "$work/sudo" "$root/usr/bin/sudo"
+            if (( rc != 1 )) || ! grep -qF 'Use trusted recovery media' "$work/logs/nosudo.log" ||
+                grep -qF 'account:' "$work/logs/nosudo.log"; then
+                echo "No refusal without sudo and a root password, see $work/logs/nosudo.log" >&2
                 failed=1
             fi
-            grep -a 'Recovery requires' "$work/logs/locked.serial.log" | sed -n 1p ;;
+            esp locked tungral-recovery.efi systemd-boot.efi EFI/BOOT/BOOTX64.EFI locked.efi EFI/Linux/tungral-recovery.efi
+            printf '# Managed by Tungral amnesia\nnone\n' >"$out/amnesia.conf"
+            chmod 644 "$out/amnesia.conf"
+            cp "$work/state.img" "$out/state.img"
+            in_tree debugfs -w -R 'write /tmp/out/amnesia.conf etc-tungral/amnesia.conf' /tmp/out/state.img >"$work/logs/debugfs.log" 2>&1
+            cp "$out/state.img" "$work/state.img"
+            account='Administrator account: ' password='Password: '
+            run_guest locked locked locked 400 "$account" admin "$password" wrong-password \
+                "$account" plain "$password" test-password "$account" blank "$password" '' \
+                "$account" admin "$password" test-password \
+                'Reason for restoring' 'boot test' 'Type off' off 'Type reboot' reboot || failed=1
+            expect locked 'The volatile storage request is withdrawn.'
+            refused=$(grep -ac 'su: Authentication failure' "$work/logs/locked.serial.log" || true)
+            sessions=$(grep -ac 'Reason for restoring' "$work/logs/locked.serial.log" || true)
+            if (( refused != 3 || sessions != 1 )) || grep -aq 'root password for' "$work/logs/locked.serial.log"; then
+                echo "Expected three refusals and one session without a root prompt, got $refused and $sessions" >&2
+                failed=1
+            fi
+            grep -a 'Recovery complete\|Recovery did not' "$work/logs/locked.serial.log" || failed=1
+            cp "$work/state.img" "$out/state.img"
+            echo 'audit log:'
+            state_file tungral/audit.jsonl | grep -F 'account admin: boot test' | tail -2 || failed=1
+            left=$(in_tree debugfs -R 'stat etc-tungral/amnesia.conf' /tmp/out/state.img 2>&1)
+            [[ $left == *'File not found'* ]] || { echo 'The volatile storage request is still saved' >&2; failed=1; } ;;
         root-mismatch)
             cp "$work/root.img" "$work/mismatch.img"
             printf 'X' | dd of="$work/mismatch.img" bs=1 seek=1144 conv=notrunc status=none

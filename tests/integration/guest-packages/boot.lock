@@ -114,6 +114,7 @@ libp11-kit0 0.25.5-3 784bf2063e166c8bc851a32623b74ebd85c499043a9d57c5bbd64fa6344
 libpam-modules 1.7.0-5 9679ade117f8775ac0471f48a92652ab8e8dcda4e2ff06de75158cded9cfd83c https://deb.debian.org/debian/pool/main/p/pam/libpam-modules_1.7.0-5_amd64.deb
 libpam-modules-bin 1.7.0-5 cc72066d008444317738e8e931d6131b301466b4e2dd5ef5baa75fb1a45d61a7 https://deb.debian.org/debian/pool/main/p/pam/libpam-modules-bin_1.7.0-5_amd64.deb
 libpam-runtime 1.7.0-5 b02792c9ed6174db695a653b95ef3629fdac3a73ba1eff1754ab161b5711bfbf https://deb.debian.org/debian/pool/main/p/pam/libpam-runtime_1.7.0-5_all.deb
+libpam-systemd 257.13-1~deb13u1 fcf4ee7d09e14ac9e52d8a9adb8f609ba06cc6a3ecbccc205e2c9a1ba1c39d16 https://deb.debian.org/debian/pool/main/s/systemd/libpam-systemd_257.13-1%7edeb13u1_amd64.deb
 libpam0g 1.7.0-5 4f5bde27d8df2de6ea8990319b42d9974f56a3ba9907ce7296fd0f8964fc9fb1 https://deb.debian.org/debian/pool/main/p/pam/libpam0g_1.7.0-5_amd64.deb
 libpcre2-8-0 10.46-1~deb13u3 e226f661d918f04daf38cdbc4806b7ed7d6ef95c7eb0ade692fc350e31970040 https://deb.debian.org/debian/pool/main/p/pcre2/libpcre2-8-0_10.46-1%7edeb13u3_amd64.deb
 libpopt0 1.19+dfsg-2 07f649b706852af937654295697dcfc7858f3295718ec18681dce1704663e4f2 https://deb.debian.org/debian/pool/main/p/popt/libpopt0_1.19%2bdfsg-2_amd64.deb
@@ -193,6 +194,7 @@ readline-common 8.2-6 f77e8aa0bf0de618f11cb0b21658a4ed60f177d63b3cf26d7fc3706b6d
 sbsigntool 0.9.4-3.2+deb13u1 b5390c50b1970a98bd5dab6a4a8bba124e41708792da9ea62bb75c0522dd714f https://deb.debian.org/debian/pool/main/s/sbsigntool/sbsigntool_0.9.4-3.2%2bdeb13u1_amd64.deb
 sed 4.9-2+deb13u1 7071270ed4f6adda55bc4f926347fb847bacaffbdee3dff917bc6006ed7e3775 https://deb.debian.org/debian/pool/main/s/sed/sed_4.9-2%2bdeb13u1_amd64.deb
 sqv 1.3.0-3+b2 97760aa17acceee0cace13d9edbed781d891b43e0dec0d6ddc4bd5e4c3ac65aa https://deb.debian.org/debian/pool/main/r/rust-sequoia-sqv/sqv_1.3.0-3%2bb2_amd64.deb
+sudo 1.9.16p2-3+deb13u9 890f4df01c8d753988a4a11a950a34f7e8537e5406605b5451f6293efa4f94af https://deb.debian.org/debian-security/pool/updates/main/s/sudo/sudo_1.9.16p2-3%2bdeb13u9_amd64.deb
 swtpm 0.7.1-1.5 7a65c5254cdc592394751f10516b13aa26737b3fc3d79c6b12a8f6b4b12cc828 https://deb.debian.org/debian/pool/main/s/swtpm/swtpm_0.7.1-1.5_amd64.deb
 swtpm-libs 0.7.1-1.5 3b5a5d896f53e8fa1ac80eba2b0eff757e9752850d2724ce0bf107b9906950fa https://deb.debian.org/debian/pool/main/s/swtpm/swtpm-libs_0.7.1-1.5_amd64.deb
 swtpm-tools 0.7.1-1.5 c4b9008ee54a59072e6e56afa2b044dd75cca8e3b3a8a366494a4fe42a9044db https://deb.debian.org/debian/pool/main/s/swtpm/swtpm-tools_0.7.1-1.5_amd64.deb

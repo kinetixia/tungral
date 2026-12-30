@@ -19,7 +19,8 @@ StandardError=tty
 TTYPath=/dev/console
 TTYReset=yes
 TTYVHangup=yes
-NoNewPrivileges=yes
+# No NoNewPrivileges here: it stops the setuid su that checks an administrator password.
+# recovery-login.sh sets it again for sulogin and for the session.
 LimitCORE=0
 UMask=0077
 Restart=no

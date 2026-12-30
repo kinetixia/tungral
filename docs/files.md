@@ -41,6 +41,7 @@ Deployment templates. Review each policy before activation.
 | [`configs/nftables/closed.nft`](../configs/nftables/closed.nft) | Loopback-only fallback when the saved policy does not load |
 | [`configs/nftables/tungral.nft`](../configs/nftables/tungral.nft) | Host firewall |
 | [`configs/nftables/tunnel.nft`](../configs/nftables/tunnel.nft) | WireGuard egress rules |
+| [`configs/pam/tungral-recovery`](../configs/pam/tungral-recovery) | PAM stack of the administrator login in the recovery image |
 | [`configs/resolved/99-tungral.conf`](../configs/resolved/99-tungral.conf) | Encrypted DNS and DNSSEC |
 | [`configs/security/limits.d/60-tungral.conf`](../configs/security/limits.d/60-tungral.conf) | Core file limits for PAM sessions, installed by `session-harden` |
 | [`configs/sudoers.d/99-tungral`](../configs/sudoers.d/99-tungral) | Authenticated profile selection |
