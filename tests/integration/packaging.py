@@ -143,6 +143,17 @@ class Records(unittest.TestCase):
 
 
 class Packaging(unittest.TestCase):
+    def test_platform_refusal_precedes_writes(self):
+        with tempfile.TemporaryDirectory() as work:
+            stage = Stage(work)
+            cli = stage.binaries / "tungral"
+            cli.unlink()
+            cli.write_text('#!/bin/sh\n[ "$1" = platform-check ] && exit 42\nexit 1\n')
+            cli.chmod(0o755)
+            result = stage.install(check=False)
+            self.assertEqual(result.returncode, 42)
+            self.assertFalse(stage.dest.exists())
+
     def test_optional_templates(self):
         with tempfile.TemporaryDirectory() as work:
             source = Path(work) / "source"
@@ -315,6 +326,7 @@ class Packaging(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             stage = self.full_stage(work)
             (stage.dest / "usr/local/bin").mkdir(parents=True)
+            (stage.dest / "usr/local/bin").chmod(0o700)
             (stage.dest / "usr/local/bin/other").write_text("not ours")
             (stage.policy / "local").mkdir(parents=True)
             before = self.listing(stage.dest)
@@ -463,7 +475,11 @@ class Packaging(unittest.TestCase):
                 stage = self.kernel_stage(work, before)
                 tree, labels = self.snapshot(stage), self.loaded(stage)
                 (stage.stub / "fail-once").write_text(f"tungral.{add[-1]}\n")
-                result = self.apply(stage, add, drop)
+                old_mask = os.umask(0o077)
+                try:
+                    result = self.apply(stage, add, drop)
+                finally:
+                    os.umask(old_mask)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(f"failed while loading tungral.{add[-1]}", result.stderr)
                 self.assertIn("in place again", result.stderr)

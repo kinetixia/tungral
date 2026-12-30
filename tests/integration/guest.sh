@@ -77,6 +77,31 @@ previous_scrub() {
 # The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
+    platform)
+        tungral platform-check
+        echo 'ID=other' >/run/other-release
+        mount --bind /run/other-release /etc/os-release
+        if tungral platform-check; then fail 'accepted a different distribution'; fi
+        umount /etc/os-release
+        tungral platform-check
+        tungral doctor --account "$(id -nu 1000)" >/run/diagnostics || [[ $? == 3 ]]
+        grep -F '"protections": {' /run/diagnostics
+        grep -F '"state": "supported"' /run/diagnostics
+        grep -F '"boot_requirements": {' /run/diagnostics
+        grep -F '"egress": {' /run/diagnostics
+        active=/etc/tungral/active
+        if [[ -e $active ]]; then cp -a "$active" /run/previous-profile; fi
+        for profile in balanced tinfoil-max; do
+            printf '%s\n' "$profile" >"$active"
+            tungral doctor >/run/diagnostics || [[ $? == 3 ]]
+            grep -F "\"profile\": \"$profile\"" /run/diagnostics
+            if [[ ! -e /sys/firmware/efi ]]; then
+                if [[ $profile == balanced ]]; then expected=requirements_met; else expected=degraded; fi
+                grep -A40 '"boot_requirements": {' /run/diagnostics | grep -F "\"state\": \"$expected\""
+            fi
+        done
+        if [[ -e /run/previous-profile ]]; then mv /run/previous-profile "$active"; else rm "$active"; fi
+        echo PLATFORM_OK ;;
     egress)
         nft -f /usr/local/share/tungral/configs/nftables/tungral.nft
         systemctl start user@1000.service

@@ -233,7 +233,8 @@ undo() {
             if [[ $a == - ]]; then unset "lines[$path]"; else lines[$path]="$a $b"; fi
         done
         for path in "${!lines[@]}"; do printf '%s %s\n' "${lines[$path]}" "$path"; done |
-            sort -k3 >"$manifest.new" && mv "$manifest.new" "$manifest" || failed=1
+            sort -k3 >"$manifest.new" && chmod --reference="$manifest" "$manifest.new" &&
+            mv "$manifest.new" "$manifest" || failed=1
     fi
     for path in "${paths[@]}"; do
         [[ ${verdict[$path]} != revert || $(state "$path") == "${before[$path]}" ]] ||

@@ -597,6 +597,12 @@ The extra output chain permits DNS to the configured stub. Only a system service
 
 Check `sudo tungral egress status`. If the slice is recreated the old cgroup ID stops matching. Traffic stays blocked until `sudo tungral egress refresh --commit` binds an atomic replacement. `sudo tungral egress rollback --commit` removes only the verified overlay. Reboot ends the rule. `--persist` saves only base rules.
 
+## Host and profile requirements
+
+The installer checks the build host even for a staged install. Test on Debian 13 with a running kernel of at least 6.12. Missing or ambiguous release data stops installation. `doctor` still runs on unsupported hosts. Check the `required`, `state`, `evidence` and `action` fields under `protections`. The autostart comparison needs root and either `--account NAME` or a sudo login. Unknown readings need investigation. An installed shortcut describes a file, and the separate sandbox probe describes a launch. A loaded label does not cover a previously running desktop. Inspect its PID and label.
+
+`boot_requirements` reports `degraded` for `tinfoil-max` when the TPM 2.0 device or Secure Boot cannot be confirmed. In `balanced`, both are optional and `boot_assurance` still records the gap. A TPM device alone supplies no evidence of a trusted boot. Check the signed baseline and the attestation result separately.
+
 ## Release verification
 
 Obtain the checksum signature, public key fingerprint and revision through independent channels. Verify the signature and then the archive and CycloneDX checksums before staging. See the [release checklist](release.md) for generation, optional cosign support and limitations.

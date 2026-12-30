@@ -197,6 +197,25 @@ fn inventory(files: &[(PathBuf, String)]) -> Value {
     json!(found)
 }
 
+pub fn menu_status() -> Value {
+    let list = inventory(&entries(Path::new("/")));
+    let states: Vec<_> = list
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.values())
+        .collect();
+    let state = if states.is_empty() || states.iter().any(|s| *s == "unknown") {
+        "unknown"
+    } else if states.iter().all(|s| *s == "installed") {
+        "installed"
+    } else if states.iter().all(|s| *s == "absent") {
+        "absent"
+    } else {
+        "changed"
+    };
+    json!({"state":state,"files":list})
+}
+
 pub fn desktop(options: Desktop) -> anyhow::Result<()> {
     let all = entries(Path::new("/"));
     let mut files = all.clone();

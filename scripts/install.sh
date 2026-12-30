@@ -76,6 +76,9 @@ write_manifest() {
     chmod 644 "$manifest"
 }
 bin=${CARGO_TARGET_DIR:-target}/release
+# Reject unsupported hosts before any destination, account or policy is changed.
+[[ -x $bin/tungral ]] || { echo "Missing $bin/tungral" >&2; exit 1; }
+"$bin/tungral" platform-check
 bpf=${BPF_BUILD:-ebpf/build}
 [[ -z $dest || $dest = /* ]] || { echo 'DESTDIR must be absolute' >&2; exit 2; }
 if [[ -z $dest && ( ! -x $bpf/tungral-monitor || ! -f $bpf/tungral_lsm.bpf.o ) ]]; then
@@ -177,7 +180,9 @@ if [[ -z $dest ]]; then
     trap finish EXIT
     trap 'exit 1' INT TERM HUP
 fi
-install -d "$dest/etc/tungral" "$dest/usr/local/bin" "$dest/usr/local/libexec/tungral"
+install -d "$dest/etc/tungral" "$dest/usr/local/libexec/tungral"
+# Do not widen a pre-existing, administrator-managed executable directory.
+[[ -d $dest/usr/local/bin ]] || install -d "$dest/usr/local/bin"
 # The shutdown scrub can write its record only into a directory that exists.
 install -d -m 700 "$dest/var/lib/tungral"
 # The tungral commands write here later. Listing missing ones now lets uninstall.sh remove them.

@@ -116,6 +116,8 @@
 
 - Add a timed cgroup v2 egress trial and restricted system browser launches for one account.
 
+- Keep the existing executable directory mode during installation and the manifest mode on profile rollback. Check the Debian release and kernel before installation. Report profile requirements, evidence and remediation in doctor.
+
 ## v0.2.0
 
 - Default to BPF LSM enforcement. Install and load eight AppArmor profiles with a three-profile installation option.

@@ -9,6 +9,7 @@ mod execution;
 mod launchers;
 mod local;
 mod measured;
+mod platform;
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
 use std::{
@@ -37,6 +38,8 @@ const WITHOUT_COMMIT: [&str; 5] = ["no_persist", "portal", "offline", "online", 
 
 #[derive(Subcommand)]
 enum Action {
+    /// Check the Debian release and the running kernel before installation.
+    PlatformCheck,
     /// Trial or enforce separate AppArmor labels for new managers and desktops.
     SessionArmor(armor::Args),
     /// Manage separate offline menu entries. No host files or URLs are forwarded.
@@ -342,6 +345,7 @@ fn main() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
     tungral_sandbox::keep_child_status()?;
     match Cli::parse().action {
+        Action::PlatformCheck => platform::require()?,
         Action::SessionArmor(args) => armor::run(args)?,
         Action::Wrappers(action) => launchers::desktop(action)?,
         Action::ExecPolicy(s) => execution::EXEC.run(s)?,

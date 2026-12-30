@@ -298,6 +298,9 @@ fn sessions() -> Value {
 
 #[derive(clap::Args)]
 pub struct Doctor {
+    /// Local account for the startup inventory. Defaults to the invoking sudo account.
+    #[arg(long)]
+    account: Option<String>,
     /// Unified kernel image to inspect for sections and signatures.
     #[arg(long, default_value = "/boot/efi/EFI/Linux/tungral.efi")]
     uki: PathBuf,
@@ -417,6 +420,85 @@ pub fn doctor(opts: Doctor) -> Result<()> {
     Ok(())
 }
 
+fn protection_controls(state: &Value, report: &Value, account: Option<&str>) -> Value {
+    let host = crate::platform::host();
+    let secure = state["checks"]
+        .as_array()
+        .and_then(|checks| checks.iter().find(|c| c["control"] == "secure-boot"))
+        .filter(|c| c["actual"].is_string())
+        .and_then(|c| c["passed"].as_bool());
+    let requirements = crate::platform::boot_requirements(
+        state["profile"]["name"].as_str().unwrap_or(""),
+        &report["tpm"],
+        secure,
+    );
+    let mut controls = json!({});
+    let mut add = |id: &str, required: bool, evidence: Value, action: &str| {
+        let state = evidence["state"].as_str().unwrap_or("unknown");
+        controls[id] =
+            json!({"state":state,"required":required,"evidence":evidence,"action":action});
+    };
+    add(
+        "platform",
+        true,
+        host,
+        "Use Debian 13 and boot Linux 6.12 or later.",
+    );
+    add(
+        "boot_requirements",
+        requirements["required"] == true,
+        requirements,
+        "Check the TPM version and firmware Secure Boot settings. Verify attestation separately.",
+    );
+    add(
+        "temporary_mounts",
+        false,
+        crate::local::mounts(),
+        "Review nested mounts before tungral mount-policy --commit.",
+    );
+    add(
+        "autostart",
+        false,
+        crate::local::inventory_status(account).unwrap_or_else(|_| json!({"state":"unknown"})),
+        "Run doctor as root with --account NAME. Review autostart diff before changing the baseline.",
+    );
+    add(
+        "execution",
+        true,
+        json!({"state":crate::execution::EXEC.pinned(),"sample":report["lsm"],"pins":report["lsm_pins"]}),
+        "Check the pinned links as root and inspect tungral exec-policy --status.",
+    );
+    let mut menu = crate::launchers::menu_status();
+    menu["sandbox_probe"] = report["runtimes"]["launch"]["result"].clone();
+    add(
+        "shortcuts",
+        false,
+        menu,
+        "Run tungral wrappers status in the target desktop session. Check user overrides.",
+    );
+    let mut labels = crate::armor::status();
+    labels["state"] = labels["kernel"].clone();
+    add(
+        "session_labels",
+        false,
+        labels,
+        "Inspect process labels and start a complain trial before enforcement.",
+    );
+    add(
+        "root_guard",
+        false,
+        json!({"state":report["root_guard"],"trusted_loaders_ready":report["lsm"]["trusted_loaders_ready"]}),
+        "Verify the loader and review tungral root-guard --status as root.",
+    );
+    add(
+        "egress",
+        false,
+        tungral_net::firewall::egress::status(),
+        "Check the loopback resolver and slice. Use a timed firewall trial on a local console.",
+    );
+    controls
+}
+
 fn collect(opts: &Doctor) -> Result<Value> {
     let state = tungral_net::status()?;
     let boot = boot::report(
@@ -489,6 +571,14 @@ fn collect(opts: &Doctor) -> Result<Value> {
     report["lsm_issues"] = json!(lsm_issues(&lsm));
     report["lsm_scope"] = json!(lsm::SCOPE);
     report["root_guard"] = json!(crate::execution::ROOT.pinned());
+    report["protections"] = protection_controls(&state, &report, opts.account.as_deref());
+    if report["protections"]["boot_requirements"]["state"] == "degraded" {
+        warnings.push("The active profile lacks required or verifiable boot hardware. See protections.boot_requirements.");
+    }
+    if report["protections"]["platform"]["state"] != "supported" {
+        warnings.push("The running OS or kernel is unsupported or could not be verified.");
+    }
+    report["warnings"] = json!(warnings);
     Ok(report)
 }
 

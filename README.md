@@ -94,6 +94,8 @@ Preview `tungral mount-policy` for temporary directories. Use `sudo tungral auto
 
 `tungral firewall --egress UID` previews an additional output filter for one desktop account. It requires a local DNS stub and an existing Tungral firewall. Activate only at a console with `--commit --trial MINUTES`.
 
+`tungral platform-check` requires Debian 13 and Linux 6.12 or later. The installer checks the running host before writing files. `sudo tungral doctor --account NAME` adds evidence and next steps for each control under `protections`. Missing boot hardware degrades `tinfoil-max`. It is optional in `balanced`.
+
 ## Documentation
 
 - [Repository map](docs/files.md) and [architecture and D-Bus](docs/architecture.md)

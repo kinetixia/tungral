@@ -322,6 +322,21 @@ pub fn account(name: Option<&str>) -> Result<(u32, PathBuf)> {
     bail!("Select a local account with --user")
 }
 
+pub fn inventory_status(name: Option<&str>) -> Result<Value> {
+    admin()?;
+    let (uid, home) = account(name)?;
+    let path = PathBuf::from(format!("/var/lib/tungral/autostart-{uid}.json"));
+    if !path.try_exists()? {
+        return Ok(json!({"state":"absent","uid":uid}));
+    }
+    let reference = load(&path)?;
+    let comparison = changes(&reference, &scan(&home)?);
+    Ok(
+        json!({"state":if comparison["matches"]==true{"matches"}else{"changed"},
+        "uid":uid,"entries":reference.len(),"diff":comparison}),
+    )
+}
+
 pub fn startup(opts: Startup) -> Result<()> {
     let (uid, home) = account(opts.user.as_deref())?;
     let path = PathBuf::from(format!("/var/lib/tungral/autostart-{uid}.json"));
