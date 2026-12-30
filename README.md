@@ -10,7 +10,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/banner-still.webp">
-    <img src="docs/images/banner.webp" width="100%" alt="An animated terminal runs two Tungral commands. cell-check reads a modem report of a fall from 4G to 2G and lists four warnings. module-harden previews the kernel modules it would stop loading">
+    <img src="docs/images/banner.webp" width="100%" alt="An animated terminal lists the protection layers of Tungral with their commands: TPM boot check, BPF LSM, offline sandbox, AppArmor profiles, default-drop firewall, optional RAM home and emergency panic">
   </picture>
 </p>
 
