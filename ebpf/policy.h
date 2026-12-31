@@ -10,7 +10,7 @@ enum counter {
 };
 
 enum mode { MONITOR, ENFORCE, EXEC_BLOCK = 2, ROOT_GUARD = 4 };
-#define TRUSTED_COUNT 3
+enum loader_slot { SYSTEMD_SLOT, MONITOR_SLOT, RUNNING_MANAGER_SLOT, TRUSTED_COUNT };
 struct identity { __u64 inode; __u32 device; __u32 reserved; };
 
 #endif

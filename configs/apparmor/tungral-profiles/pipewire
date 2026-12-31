@@ -14,6 +14,7 @@ profile tungral-pipewire /usr/bin/pipewire {
     network netlink raw,
     # Sandbox detection opens /proc/PID/root of each client. A refused check restricts the client.
     ptrace (read),
+    signal (receive) set=(term,kill,cont,hup) peer=tungral-manager,
     / r,
     owner /proc/@{pid}/task/@{tid}/comm rw,
     /dev/snd/{,**} rw,

@@ -513,6 +513,7 @@ perl-base 5.40.1-6+deb13u1 b795464137a0f4d443fc9284f4b93e883fb83883cb533adf300ac
 pipewire 1.4.2-1 36b7421700912553db2acda062d7a171de097302be28dfc858a82e5f2f77dbda https://deb.debian.org/debian/pool/main/p/pipewire/pipewire_1.4.2-1_amd64.deb
 pipewire-bin 1.4.2-1 ac30a24f7efc42afff5269b02c5a65068eb7ebba65f1d7749bd7737986de0d17 https://deb.debian.org/debian/pool/main/p/pipewire/pipewire-bin_1.4.2-1_amd64.deb
 pipewire-pulse 1.4.2-1 aa2a09bffa060f9624ffdaf06cde07431a232f19d39802a9636ae941b343a3fc https://deb.debian.org/debian/pool/main/p/pipewire/pipewire-pulse_1.4.2-1_amd64.deb
+pkexec 126-2 04e7b9595d8e96ac6bd64b3f92cce00fdd3ae5546b3adf86d30b1b3b1b801314 https://deb.debian.org/debian/pool/main/p/policykit-1/pkexec_126-2_amd64.deb
 polkitd 126-2 d5a9482759b4f7379eb0d83f7afb49b315165adcfd38ebb00512bb27b7cc5d74 https://deb.debian.org/debian/pool/main/p/policykit-1/polkitd_126-2_amd64.deb
 procps 2:4.0.4-9 4db90bb6776772fc52585d6b1fbfc52ec2a85480e1b4363b743fbb2ffa2a5375 https://deb.debian.org/debian/pool/main/p/procps/procps_4.0.4-9_amd64.deb
 psmisc 23.7-2 19e772bca5ad0b28620229fe4f91383044c5c6322c7c50ae46da1c60d73d9960 https://deb.debian.org/debian/pool/main/p/psmisc/psmisc_23.7-2_amd64.deb

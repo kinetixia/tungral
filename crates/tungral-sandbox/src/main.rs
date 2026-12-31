@@ -25,6 +25,12 @@ enum Action {
 fn main() -> anyhow::Result<()> {
     tungral_kernel::disable_core_dumps()?;
     keep_child_status()?;
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "enter-namespace")
+    {
+        return tungral_sandbox::enter_namespace();
+    }
     match Cli::parse().action {
         Action::Run(args) => run(args),
         Action::Supervise(args) => std::process::exit(supervise(args)?),

@@ -50,7 +50,7 @@ pub const EXEC: Policy = Policy {
     on: "block",
     off: "alert",
     operation: "exec-policy",
-    effect: "block non-root execution from temporary, download and startup directories",
+    effect: "block non-root execution from temporary, download and startup directories and unresolved paths",
 };
 pub const ROOT: Policy = Policy {
     path: "/run/systemd/system/tungral-lsm.service.d/80-tungral-root.conf",
@@ -59,7 +59,7 @@ pub const ROOT: Policy = Policy {
     on: "on",
     off: "off",
     operation: "root-guard",
-    effect: "deny root ptrace attach and limit root BPF loads to trusted executables",
+    effect: "deny root ptrace attach and limit root BPF loads to PID 1 and its supervised Tungral loader",
 };
 
 impl Policy {

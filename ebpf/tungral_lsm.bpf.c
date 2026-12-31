@@ -30,7 +30,7 @@ static __always_inline void count(__u32 key)
         __sync_fetch_and_add(value, 1);
 }
 
-// The executable, not comm, identifies a permitted root BPF loader.
+// Check both the executable and the system service context in the initial namespaces.
 struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
 struct inode {
     unsigned long i_ino;
@@ -41,7 +41,31 @@ struct inode {
 struct path { void *mnt; void *dentry; } __attribute__((preserve_access_index));
 struct file { struct path f_path; struct inode *f_inode; } __attribute__((preserve_access_index));
 struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
-struct task_struct { struct mm_struct *mm; } __attribute__((preserve_access_index));
+struct kernfs_node { struct kernfs_node *parent; const char *name; } __attribute__((preserve_access_index));
+struct cgroup { int level; struct kernfs_node *kn; } __attribute__((preserve_access_index));
+struct css_set { struct cgroup *dfl_cgrp; } __attribute__((preserve_access_index));
+struct task_struct {
+    struct mm_struct *mm;
+    int tgid;
+    struct task_struct *real_parent;
+    struct css_set *cgroups;
+} __attribute__((preserve_access_index));
+
+static __always_inline int monitor_service(struct task_struct *task)
+{
+    if (BPF_CORE_READ(task, real_parent, tgid) != 1)
+        return 0;
+    struct cgroup *group = BPF_CORE_READ(task, cgroups, dfl_cgrp);
+    if (!group || BPF_CORE_READ(group, level) != 2)
+        return 0;
+    struct kernfs_node *kn = BPF_CORE_READ(group, kn);
+    char name[32] = {};
+    if (bpf_probe_read_kernel_str(name, sizeof(name), BPF_CORE_READ(kn, name)) <= 0 ||
+        bpf_strncmp(name, sizeof("tungral-lsm.service"), "tungral-lsm.service"))
+        return 0;
+    return bpf_probe_read_kernel_str(name, sizeof(name), BPF_CORE_READ(kn, parent, name)) > 0 &&
+           bpf_strncmp(name, sizeof("system.slice"), "system.slice") == 0;
+}
 
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
@@ -67,8 +91,12 @@ static __always_inline int trusted(void)
     for (__u32 i = 0; i < TRUSTED_COUNT; ++i) {
         __u32 key = i;
         struct identity *id = bpf_map_lookup_elem(&loaders, &key);
-        if (id && id->device == dev && id->inode == ino)
-            return 1;
+        if (id && id->device == dev && id->inode == ino) {
+            // The helper reports the global tgid, including inside nested PID namespaces.
+            if (i == MONITOR_SLOT)
+                return monitor_service(task);
+            return (bpf_get_current_pid_tgid() >> 32) == 1;
+        }
     }
     return 0;
 }
@@ -162,6 +190,8 @@ static __always_inline int location(char *p)
             return CNT_EXEC_DOWNLOAD;
         if (STARTS(sub, "/.local/bin/") || STARTS(sub, "/.config/autostart/") ||
             STARTS(sub, "/.local/share/applications/") || STARTS(sub, "/.config/systemd/user/") ||
+            STARTS(sub, "/.config/environment.d/") || STARTS(sub, "/.bash_profile\0") ||
+            STARTS(sub, "/.bash_login\0") || STARTS(sub, "/.zshenv\0") || STARTS(sub, "/.xsessionrc\0") ||
             STARTS(sub, "/.bashrc\0") || STARTS(sub, "/.profile\0") || STARTS(sub, "/.zshrc\0"))
             return CNT_EXEC_START;
         break;
@@ -177,11 +207,8 @@ int execute(__u64 *ctx)
         return prior;
     struct linux_binprm *bprm = (void *)ctx[0];
     char path[320] = {};
-    if (bpf_d_path(&bprm->file->f_path, path, sizeof(path)) < 1) {
-        count(CNT_EXEC_UNKNOWN);
-        return prior;
-    }
-    int type = location(path);
+    int type = bpf_d_path(&bprm->file->f_path, path, sizeof(path)) < 1
+        ? CNT_EXEC_UNKNOWN : location(path);
     if (type >= 0) {
         count(type);
         __u32 key = 0;

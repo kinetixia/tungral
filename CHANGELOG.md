@@ -108,7 +108,11 @@
 
 - Count execution attempts from temporary and startup paths and allow explicit blocking for one boot.
 
-- Manage additional offline browser, mail and command-line shortcuts while preserving changed entries.
+- Limit offline menu entries to terminal clients. Remove unchanged legacy browser and mail shortcuts on request.
+- Restore temporary mount policy before uninstall and check additional login and environment files.
+- Keep PipeWire confined during session trials, separate sandbox construction from the manager and diagnose missing session profiles.
+- Restrict privileged loader exceptions by process context and deny unresolved executable paths in block mode.
+- Include new kernel dependencies in offline upgrades, stop for pending upgrades and handle stale filesystem signatures on new trial volumes.
 
 - Trial and enforce runtime labels for new user managers and separately launched desktops.
 

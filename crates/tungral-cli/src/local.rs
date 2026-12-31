@@ -230,6 +230,11 @@ fn scan(home: &Path) -> Result<Inventory> {
         ".local/share/applications",
         ".local/bin",
         ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".zshenv",
+        ".xsessionrc",
+        ".config/environment.d",
         ".profile",
         ".zshrc",
     ]
@@ -425,6 +430,27 @@ mod tests {
         assert!(scan(root).is_err());
         Ok(())
     }
+    #[test]
+    fn startup_detects_login_and_environment_files() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let root = home.path();
+        let initial = scan(root)?;
+        fs::create_dir_all(root.join(".config/environment.d"))?;
+        for path in [
+            ".bash_profile",
+            ".bash_login",
+            ".zshenv",
+            ".xsessionrc",
+            ".config/environment.d/test.conf",
+        ] {
+            fs::write(root.join(path), "X=1")?;
+            let current = scan(root)?;
+            assert!(current.contains_key(path));
+            assert_ne!(current, initial);
+        }
+        Ok(())
+    }
+
     #[test]
     fn bounded_inventory() -> Result<()> {
         let d = tempfile::tempdir()?;

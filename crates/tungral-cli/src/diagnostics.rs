@@ -501,8 +501,7 @@ fn protection_controls(state: &Value, report: &Value, account: Option<&str>) -> 
         menu,
         "Run tungral wrappers status in the target desktop session. Check user overrides.",
     );
-    let mut labels = crate::armor::status();
-    labels["state"] = labels["kernel"].clone();
+    let labels = crate::armor::status();
     add(
         "session_labels",
         false,
@@ -597,6 +596,9 @@ fn collect(opts: &Doctor) -> Result<Value> {
     report["lsm_scope"] = json!(lsm::SCOPE);
     report["root_guard"] = json!(crate::execution::ROOT.pinned());
     report["protections"] = protection_controls(&state, &report, opts.account.as_deref());
+    if report["protections"]["session_labels"]["state"] == "degraded" {
+        warnings.push("Session AppArmor profiles and the user manager drop-in disagree. New logins may fail with 231/APPARMOR. Run tungral session-armor rollback --commit from a separate console or reboot.");
+    }
     if report["protections"]["boot_requirements"]["state"] == "degraded" {
         warnings.push("The active profile lacks required or verifiable boot hardware. See protections.boot_requirements.");
     }

@@ -145,11 +145,24 @@ case ${1:-} in
         loader=/usr/local/libexec/tungral/tungral-monitor
         systemctl restart tungral-lsm.service
         /usr/bin/probe enforce
+        check_caller() {
+            local rc expected=$1 binary
+            for binary in /usr/bin/cat /usr/lib/systemd/systemd "$loader"; do
+                rc=0
+                LD_PRELOAD=/usr/libexec/tgtest/caller.so "$binary" --version || rc=$?
+                [[ $rc == "$expected" ]] || fail "$binary caller returned $rc instead of $expected"
+            done
+        }
+        check_caller 78
         tungral root-guard --commit
+        check_caller 77
         /usr/bin/probe root
         # A privileged process with the same basename has no exception.
-        cp /usr/bin/probe /run/tungral-monitor
-        /run/tungral-monitor root
+        scratch=$(mktemp -d /usr/local/tungral-probe.XXXXXX)
+        cp /usr/bin/probe "$scratch/tungral-monitor"
+        "$scratch/tungral-monitor" root
+        rm "$scratch/tungral-monitor"
+        rmdir "$scratch"
         systemd-run --wait --collect --pipe -p IPAddressDeny=any /usr/bin/true
         cp "$loader" "$loader.new"
         mv "$loader.new" "$loader"
@@ -162,16 +175,81 @@ case ${1:-} in
         /usr/bin/probe enforce
         echo ROOT_GUARD_OK ;;
     session-armor)
+        managed_user() {
+            as_user systemd-run --user --pipe --collect --wait --quiet "$@"
+        }
+        check_audio() {
+            local unit pid
+            grep -Fx 'tungral-pipewire (enforce)' /sys/kernel/security/apparmor/profiles
+            as_user systemctl --user restart pipewire pipewire-pulse
+            sleep 3
+            for unit in pipewire pipewire-pulse; do
+                as_user systemctl --user is-active "$unit"
+                pid=$(as_user systemctl --user show -p MainPID --value "$unit")
+                grep -Fx "tungral-manager//&tungral-pipewire ($1)" "/proc/$pid/attr/current"
+                grep -Eq '^NoNewPrivs:[[:space:]]+1$' "/proc/$pid/status"
+            done
+        }
         if tungral session-armor enforce --commit; then fail 'skipped complain trial'; fi
         tungral session-armor complain --commit
+        systemctl start user@1000.service
+        check_audio mixed
         cp /usr/bin/true /tmp/armor-probe
         as_user tungral session-armor desktop -- /tmp/armor-probe
         tungral session-armor enforce --commit
         as_user tungral session-armor desktop -- /usr/bin/cat /proc/self/attr/current | grep -Fx 'tungral-desktop (enforce)'
         if as_user tungral session-armor desktop -- /tmp/armor-probe; then fail 'unrestricted temporary execution'; fi
-        systemctl start user@1000.service
         manager=$(systemctl show -p MainPID --value user@1000.service)
         grep -Fx 'tungral-manager (enforce)' "/proc/$manager/attr/current"
+        check_audio enforce
+        managed_user /usr/bin/bwrap --ro-bind / / /usr/bin/true
+        managed_user /usr/local/bin/tungral sandbox check | grep -F '"result":"ok"'
+        managed_user /usr/local/bin/tungral sandbox run --profile balanced -- /usr/bin/true
+
+        # Grant only id in this disposable guest. Use a throwaway account for passwd.
+        account=$(id -nu 1000)
+        [[ $account =~ ^[a-z][a-z0-9_]*$ ]] || fail 'unexpected login'
+        echo "$account ALL=(root) NOPASSWD: /usr/bin/id -u" > /etc/sudoers.d/tungral-test
+        chmod 440 /etc/sudoers.d/tungral-test
+        managed_user /usr/bin/sudo -n /usr/bin/id -u | grep -Fx 0
+        rm /etc/sudoers.d/tungral-test
+        cat >/etc/polkit-1/rules.d/00-tungral-test.rules <<RULE
+polkit.addRule(function(action, subject) {
+    if (subject.user === "$account" && action.id === "org.freedesktop.policykit.exec" &&
+        action.lookup("program") === "/usr/bin/id") return polkit.Result.YES;
+});
+RULE
+        systemctl restart polkit.service
+        managed_user /usr/bin/pkexec --disable-internal-agent /usr/bin/id -u | grep -Fx 0
+        rm /etc/polkit-1/rules.d/00-tungral-test.rules
+        # Expand the checks inside the target shell.
+        # shellcheck disable=SC2016
+        aa-exec -i -p tungral-manager -- /usr/bin/su -c \
+            'test "$(id -u)" = 0 && ! grep -q tungral-manager /proc/self/attr/current' root
+        useradd --no-create-home tg-password-test
+        aa-exec -i -p tungral-manager -- /usr/bin/passwd -e tg-password-test
+        grep -Eq '^tg-password-test:[^:]*:0:' /etc/shadow
+        userdel tg-password-test
+        # Use the home directory of the managed account.
+        # shellcheck disable=SC2016
+        managed_user /usr/bin/bash -ec '
+            cd "$HOME"
+            mkdir source mounted
+            echo visible >source/item
+            bindfs --no-allow-other source mounted
+            grep -Fx visible mounted/item
+            fusermount3 -u mounted
+        '
+        page='data:text/html,<p>rendered</p>'
+        managed_user /usr/bin/timeout 300 /usr/bin/firefox-esr --headless --screenshot "/home/$account/shot.png" "$page"
+        [[ $(head -c 4 "/home/$account/shot.png" | od -An -c | tr -d ' ') == 211PNG ]]
+        managed_user /usr/bin/timeout 300 /usr/bin/chromium --headless --disable-gpu --dump-dom "$page" |
+            grep -F '<p>rendered</p>'
+        # Simulate a profile cleanup that leaves the runtime unit behind.
+        printf 'profile tungral-manager {\n}\n' >/run/removed-profile
+        apparmor_parser -T -R /run/removed-profile
+        tungral doctor >/run/diagnostics || [[ $? == 3 ]]
+        grep -F '231/APPARMOR' /run/diagnostics
         tungral session-armor rollback --commit
         [[ ! -e /run/systemd/system/user@.service.d/65-tungral-armor.conf ]]
         if grep -q '^tungral-desktop (' /sys/kernel/security/apparmor/profiles; then fail 'profile still loaded'; fi
@@ -179,16 +257,22 @@ case ${1:-} in
     wrappers)
         menu=/usr/local/share/applications
         tungral wrappers install
-        [[ ! -e $menu/tungral-firefox.desktop ]] || fail 'preview installed a shortcut'
+        [[ ! -e $menu/tungral-ollama.desktop ]] || fail 'preview installed a shortcut'
         tungral wrappers install --commit
-        grep -Fx 'Exec=/usr/local/bin/tungral-wrap-mail thunderbird' "$menu/tungral-thunderbird.desktop"
-        grep -Fx 'Exec=/usr/local/bin/tungral-wrap-browser chromium' "$menu/tungral-chromium.desktop"
+        for gui in firefox firefox-esr chromium thunderbird; do
+            [[ ! -e $menu/tungral-$gui.desktop ]] || fail 'GUI shortcut installed'
+        done
         grep -Fx 'Exec=/usr/local/bin/tungral-wrap-agent ollama' "$menu/tungral-ollama.desktop"
-        echo 'Hidden=true' >> "$menu/tungral-firefox.desktop"
+        sed 's/ollama/firefox/g;s/wrap-agent/wrap-browser/g' "$menu/tungral-ollama.desktop" > "$menu/tungral-firefox.desktop"
+        if tungral wrappers install --commit; then fail 'ignored legacy shortcut'; fi
+        tungral wrappers remove --commit
+        [[ ! -e $menu/tungral-firefox.desktop ]] || fail 'legacy shortcut remains'
+        tungral wrappers install --commit
+        echo 'Hidden=true' >> "$menu/tungral-ollama.desktop"
         if tungral wrappers install --commit; then fail 'overwrote a changed entry'; fi
         tungral wrappers remove --commit
-        grep -Fx 'Hidden=true' "$menu/tungral-firefox.desktop"
-        [[ ! -e $menu/tungral-ollama.desktop ]] || fail 'entry was not removed'
+        grep -Fx 'Hidden=true' "$menu/tungral-ollama.desktop"
+        [[ ! -e $menu/tungral-codex.desktop ]] || fail 'entry was not removed'
         if tungral-wrap-mail /bin/true; then fail 'arbitrary program accepted'; fi
         echo WRAPPERS_OK ;;
     execution)
@@ -197,21 +281,26 @@ case ${1:-} in
         mkdir -p /home/test-exec/{Downloads,.config/autostart,.local/bin}
         # Deliberately use a UID other than the guest login account.
         outside=(setpriv --reuid=1036 --regid=1036 --clear-groups)
-        for dir in /home/test-exec/{Downloads,.config/autostart,.local/bin} /tmp; do
+        printf -v part '%0200d' 0
+        deep=/tmp/$part/$part
+        mkdir -p "$deep"
+        for dir in /home/test-exec/{Downloads,.config/autostart,.local/bin} /tmp "$deep"; do
             cp /usr/bin/true "$dir/probe"
             "${outside[@]}" "$dir/probe"
         done
         sleep 6
-        for key in exec_tmp exec_downloads exec_startup; do
+        for key in exec_tmp exec_downloads exec_startup exec_unresolved; do
             grep -Eq "\"$key\":[1-9]" "$report" || fail "missing $key"
         done
         grep -q '"exec_denied":0' "$report"
         tungral exec-policy --commit
+        if "${outside[@]}" "$deep/probe"; then fail 'unresolved executable allowed'; fi
         if "${outside[@]}" /home/test-exec/Downloads/probe; then fail 'execution succeeded'; fi
         "${outside[@]}" /usr/bin/true
         /home/test-exec/Downloads/probe
         sleep 6
         grep -Eq '"exec_denied":[1-9]' "$report"
+        grep -Eq '"exec_unresolved":[1-9]' "$report"
         tungral exec-policy --rollback
         "${outside[@]}" /home/test-exec/Downloads/probe
         echo EXECUTION_OK ;;

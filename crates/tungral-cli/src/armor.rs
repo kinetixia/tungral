@@ -9,7 +9,12 @@ use tungral_kernel::{
     selected,
 };
 
-const NAMES: [&str; 3] = ["tungral-manager", "tungral-desktop", "tungral-builder"];
+const NAMES: [&str; 4] = [
+    "tungral-manager",
+    "tungral-desktop",
+    "tungral-builder",
+    "tungral-sandbox",
+];
 const UNIT: &str = "/run/systemd/system/user@.service.d/65-tungral-armor.conf";
 const MODE: &str = "/run/tungral-session-mode";
 const LOCK: &str = "/run/tungral-session-enforce";
@@ -27,9 +32,10 @@ pub struct Args {
 }
 
 const GENERAL: &str = r#"
+    / r,
     /** mrwklpix,
     capability,
-    ptrace,
+    ptrace (read, readby, tracedby),
 "#;
 
 const STRICT: &str = r#"
@@ -38,7 +44,7 @@ const STRICT: &str = r#"
     /{usr,etc,sys,proc,opt,boot}/** mr,
     /usr/{bin,sbin,lib,libexec,local/bin,local/libexec}/** pix,
     /{dev,run,var,tmp,home}/ r,
-    /dev/{dri/**,snd/**,tty*,pts/*,shm/**,null,zero,urandom,random} rw,
+    /dev/{dri/**,snd/**,tty*,pts/*,shm/**,null,zero,urandom,random,fuse} rw,
     /run/** r,
     /run/user/[0-9]*/** rwkl,
     /sys/fs/cgroup/user.slice/** rw,
@@ -67,18 +73,47 @@ fn source(strict: bool, enforce: bool) -> String {
     signal,
     unix,
     userns,
-    priority=10 /usr/bin/{sudo,pkexec} rPUx,
+    priority=10 /usr/bin/{sudo,pkexec,su,passwd,chsh,crontab,fusermount3} rPUx,
 "#,
         );
-        if name == "tungral-builder" {
-            text.push_str("    mount,\n    umount,\n");
+        // A service with NoNewPrivileges can add a label, but cannot
+        // discard its existing one. Keep PipeWire enforcing during trials.
+        text.push_str(&format!(
+            "    priority=10 /usr/bin/pipewire rPix -> \"{name}//&tungral-pipewire\",\n"
+        ));
+        if matches!(name, "tungral-builder" | "tungral-sandbox") {
+            text.push_str("    mount,\n    umount,\n    pivot_root,\n");
+            if strict {
+                text.push_str("    capability sys_admin,\n    capability sys_chroot,\n");
+            }
+            if name == "tungral-sandbox" {
+                // bubblewrap --disable-userns lowers this namespace-local limit.
+                text.push_str("    priority=20 /proc/sys/user/max_user_namespaces w,\n");
+            }
+            text.push_str("    priority=10 /usr/bin/{bwrap,unshare} rix,\n");
+            text.push_str("    priority=10 /usr/local/bin/{tungral-sandbox,runsc} rix,\n");
         } else {
             text.push_str("    priority=10 /usr/bin/bwrap rPx -> tungral-builder,\n");
+            text.push_str(
+                "    priority=10 /usr/local/bin/tungral-sandbox rPx -> tungral-sandbox,\n",
+            );
             if enforce {
-                text.push_str("    audit deny mount,\n    audit deny umount,\n");
+                // libfuse first tries mount(2) itself. The kernel's capability
+                // check must be able to return EPERM so it can invoke fusermount3.
+                // Other mounts stay denied by default.
+                text.push_str("    audit mount fstype=fuse options=(rw,nosuid,nodev) -> /home/*/**,\n    audit deny umount,\n");
             } else {
                 text.push_str("    audit mount,\n    audit umount,\n");
             }
+        }
+        // systrap inspects only its own sandbox peers. The system BPF LSM
+        // independently controls attach and can still require KVM.
+        if name == "tungral-sandbox" {
+            text.push_str("    ptrace (trace) peer=tungral-sandbox,\n");
+        } else if enforce {
+            text.push_str("    audit deny ptrace (trace),\n");
+        } else {
+            text.push_str("    audit ptrace (trace),\n");
         }
         // Explicit deny rules still deny in complain mode. Audit instead.
         for rule in [
@@ -86,7 +121,6 @@ fn source(strict: bool, enforce: bool) -> String {
             "/var/lib/tungral{,/**} wkl",
             "/dev/tpm* rw",
             "/{tmp,var/tmp,dev/shm,home/*/Downloads}/** x",
-            "ptrace (trace)",
         ] {
             if enforce {
                 text.push_str(&format!("    audit deny {rule},\n"));
@@ -103,10 +137,9 @@ fn source(strict: bool, enforce: bool) -> String {
 fn live() -> Result<String> {
     let list = fs::read_to_string(PROFILES)?;
     let modes = NAMES.map(|n| mode(&list, n));
-    ensure!(
-        modes.iter().all(|m| *m == modes[0]),
-        "Partial or conflicting AppArmor session profiles"
-    );
+    if modes.iter().any(|m| *m != modes[0]) {
+        return Ok("partial".into());
+    }
     Ok(modes[0].unwrap_or("absent").to_owned())
 }
 
@@ -129,8 +162,12 @@ fn reload() -> Result<()> {
     let enforce = Path::new(LOCK).try_exists()?;
     let strict = !removing && fs::read_to_string(MODE)? == "strict";
     if removing {
-        if live()? != "absent" {
-            parser(&source(false, false), "-R")?;
+        // A profile cleanup may already have removed part of the set.
+        let list = fs::read_to_string(PROFILES)?;
+        for name in NAMES {
+            if mode(&list, name).is_some() {
+                parser(&format!("profile {name} {{\n}}\n"), "-R")?;
+            }
         }
     } else {
         parser(&source(strict, enforce), "-r")?;
@@ -151,6 +188,23 @@ fn reload() -> Result<()> {
     };
     ensure!(live()? == expected, "Unexpected kernel profile mode");
     Ok(())
+}
+
+fn state(kernel: &str, drop_in: bool, enforcing: bool, files_ok: bool) -> &str {
+    let expected = if !drop_in {
+        "absent"
+    } else if enforcing {
+        "enforce"
+    } else {
+        "complain"
+    };
+    if files_ok && kernel == expected {
+        kernel
+    } else if !drop_in && kernel == "unknown" && files_ok {
+        "unknown"
+    } else {
+        "degraded"
+    }
 }
 
 pub fn status() -> Value {
@@ -177,10 +231,11 @@ pub fn status() -> Value {
                 unknown += 1;
                 continue;
             };
-            if NAMES
-                .iter()
-                .any(|name| label.split_whitespace().next() == Some(name))
-            {
+            if NAMES.iter().any(|name| {
+                label
+                    .split("//&")
+                    .any(|part| part.split_whitespace().next() == Some(name))
+            }) {
                 if labelled.len() < 64 {
                     labelled.push(pid);
                 }
@@ -191,7 +246,17 @@ pub fn status() -> Value {
     } else {
         unknown += 1;
     }
-    json!({"kernel":live().unwrap_or_else(|_|"unknown".into()),"labelled_sample":labelled,"other_labels_sample":uncovered,"unreadable":unknown})
+    let kernel = live().unwrap_or_else(|_| "unknown".into());
+    let drop_in = Path::new(UNIT).try_exists().unwrap_or(true);
+    let enforcing = Path::new(LOCK).try_exists().unwrap_or(true);
+    let files_ok = if drop_in {
+        fs::read_to_string(UNIT).is_ok_and(|s| s == DROP)
+            && fs::read_to_string(MODE).is_ok_and(|s| matches!(s.as_str(), "general" | "strict"))
+    } else {
+        !enforcing && !Path::new(MODE).exists()
+    };
+    json!({"state":state(&kernel, drop_in, enforcing, files_ok), "kernel":kernel,
+           "user_manager_drop_in":drop_in,"labelled_sample":labelled,"other_labels_sample":uncovered,"unreadable":unknown})
 }
 
 pub fn run(args: Args) -> Result<()> {
@@ -212,6 +277,11 @@ pub fn run(args: Args) -> Result<()> {
             .into());
     }
     ensure!(args.command.is_empty(), "Only desktop accepts a command");
+    if matches!(args.action.as_str(), "complain" | "enforce") {
+        eprintln!(
+            "This affects every new user manager. Keep a separate console. Inherited NoNewPrivileges can prevent profile transitions and privileged tools such as sudo, su and fusermount3."
+        );
+    }
     if args.action == "status" {
         ensure!(!args.commit, "Status is read only");
     } else if !args.commit {
@@ -270,12 +340,27 @@ pub fn run(args: Args) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn missing_profiles_with_a_drop_in_are_degraded() {
+        for kernel in ["absent", "partial", "unknown", "complain"] {
+            assert_eq!(state(kernel, true, true, true), "degraded");
+        }
+        assert_eq!(state("absent", false, false, true), "absent");
+        assert_eq!(state("enforce", true, true, true), "enforce");
+        assert_eq!(state("complain", true, false, true), "complain");
+    }
+    #[test]
     fn trial_has_no_explicit_denials() {
         for strict in [true, false] {
             let trial = source(strict, false);
             assert!(!trial.contains(" deny "));
             let enforce = source(strict, true);
-            assert!(enforce.contains("deny mount,") && enforce.contains("deny ptrace"));
+            let manager = enforce.split("profile tungral-desktop").next().unwrap();
+            assert!(manager.contains("mount fstype=fuse") && !manager.contains("    mount,"));
+            assert!(
+                manager.contains("deny ptrace")
+                    && manager.contains("tungral-manager//&tungral-pipewire")
+            );
+            assert_eq!(enforce.matches("pivot_root,").count(), 2);
             assert_eq!(enforce.contains("/** mrwklpix"), !strict);
         }
     }

@@ -46,6 +46,9 @@ require() {
 # Every change that was made after installation is undone here, while its tools still exist.
 undo_managed() {
     local cli=/usr/local/bin/tungral uid
+    if [[ -e /run/tungral-mounts.json ]]; then
+        require "$cli" mount-policy --rollback
+    fi
     if [[ -x /usr/sbin/nft ]] && /usr/sbin/nft list table inet tungral_egress &>/dev/null; then
         require "$cli" egress rollback --commit
     fi
@@ -56,7 +59,7 @@ undo_managed() {
         done < /etc/tungral/offline
     fi
     if [[ -e /run/systemd/system/user@.service.d/65-tungral-armor.conf ]]; then
-        attempt "$cli" session-armor rollback --commit
+        require "$cli" session-armor rollback --commit
     fi
     if compgen -G '/usr/local/share/applications/tungral-*.desktop' >/dev/null; then
         attempt "$cli" wrappers remove --commit

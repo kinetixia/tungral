@@ -256,11 +256,17 @@ fn running(
     (result, complete)
 }
 
-fn confined(label: &str) -> bool {
-    label
-        .rsplit_once(" (")
-        .and_then(|(_, mode)| mode.strip_suffix(')'))
-        .is_some_and(enforcing)
+fn confined(current: &str, expected: &str, loaded_mode: &str) -> bool {
+    let Some((names, mode)) = current.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) else {
+        return false;
+    };
+    // A complain-mode manager and enforcing service produce a mixed label.
+    // Require evidence for the service component itself.
+    enforcing(mode)
+        || (mode == "mixed"
+            && enforcing(loaded_mode)
+            && names.contains("//&")
+            && names.split("//&").any(|part| part == expected))
 }
 
 /// A profile other than ours that attaches to a program.
@@ -455,7 +461,7 @@ fn inspect(root: &Path) -> Vec<Value> {
                         .any(|a| a.mode.as_deref().is_some_and(enforcing)));
             let unconfined: Vec<_> = found
                 .iter()
-                .filter(|(_, label)| !confined(label))
+                .filter(|(_, current)| !confined(current, &label, ours))
                 .map(|(pid, _)| *pid)
                 .collect();
             let state = if !unconfined.is_empty() {
@@ -697,6 +703,15 @@ mod tests {
         fn passed(&self) -> bool {
             passed(&Value::Array(inspect(self.0.path())))
         }
+    }
+
+    #[test]
+    fn mixed_label_requires_the_enforcing_service() {
+        let current = "tungral-manager//&tungral-pipewire (mixed)";
+        assert!(confined(current, "tungral-pipewire", "enforce"));
+        assert!(!confined(current, "tungral-pipewire", "complain"));
+        assert!(!confined(current, "tungral-pipewire", "unloaded"));
+        assert!(!confined(current, "tungral-other", "enforce"));
     }
 
     #[test]

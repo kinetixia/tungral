@@ -186,6 +186,7 @@ disk() {
     install -Dm644 "$here/sandbox.py" "$stage/usr/libexec/tgtest/sandbox.py"
     cc -O1 -static -Wall -Wextra -Werror "$here/guest-probe.c" -o "$stage/usr/bin/guest-probe"
     cc -O1 -static -Wall -Wextra -Werror "$here/lsm.c" -o "$stage/usr/bin/probe"
+    cc -O1 -shared -fPIC -Wall -Wextra -Werror -DCHECK_CALLER "$here/lsm.c" -o "$stage/usr/libexec/tgtest/caller.so"
     runsc=none
     if [[ ${RUNSC:-} != none ]]; then
         read -r _ version sum url < <(grep '^@runsc ' "$packages/guest.lock") || die 'guest.lock pins no runsc'

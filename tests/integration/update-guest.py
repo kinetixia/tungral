@@ -2,7 +2,10 @@
 """Fault injection for the installed update helper inside the disposable swtpm guest."""
 import importlib.util
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import uuid
 
 
 def refused(operation, message):
@@ -17,7 +20,9 @@ def refused(operation, message):
 def build_sequence(update, work):
     calls = []
 
-    def external(command, *args, step=None):
+    listing = "Listing..."
+
+    def external(command, *args, step=None, capture=False):
         calls.append(Path(command).name)
         if command == "cp":
             boot = args[-1] / "boot"
@@ -26,7 +31,10 @@ def build_sequence(update, work):
         elif command == "systemd-nspawn":
             assert "--private-network" in args and "--settings=no" in args
             if "/usr/bin/apt-get" in args:
-                assert "--no-download" in args and "--no-remove" in args
+                assert "--no-download" in args and "--no-remove" in args and "--with-new-pkgs" in args
+            elif "/usr/bin/apt" in args:
+                assert capture and args[-2:] == ("list", "--upgradable") and "--setenv=LC_ALL=C" in args
+                return listing
             else:
                 assert "/usr/bin/dracut" in args and "systemd-veritysetup lvm" in args
                 (work / "tree" / args[-2].lstrip("/")).write_bytes(b"initrd")
@@ -49,14 +57,64 @@ def build_sequence(update, work):
     update.run = external
     refused(lambda: update.build(work, "example", (None, None, ["--signed-pcr", None, None])),
             "signature refused")
-    assert calls == ["cp", "systemd-nspawn", "systemd-nspawn", "mksquashfs",
-                     "build-verity.sh", "build-uki.sh"]
+    assert calls == ["cp", "systemd-nspawn", "systemd-nspawn", "systemd-nspawn",
+                     "mksquashfs", "build-verity.sh", "build-uki.sh"]
+    calls.clear()
+    listing += "\nlinux-image-amd64/stable 2 amd64\nkmeta/stable 2 amd64"
+    refused(lambda: update.build(work / "held", "example", ()), "Pending upgrades: kmeta, linux-image-amd64")
+    assert calls == ["cp", "systemd-nspawn", "systemd-nspawn"]
+    listing = "invalid output"
+    refused(lambda: update.upgrade(["systemd-nspawn", "--private-network", "--settings=no", "--setenv=LC_ALL=C"]),
+            "Unexpected pending upgrade list")
+
+
+def reuse_extents(update, root):
+    """Two real provisioning attempts on a new loop device in a disposable guest."""
+    if "tungral.test=1" not in Path("/proc/cmdline").read_text().split():
+        raise RuntimeError("The LVM test requires the disposable guest kernel flag")
+    update.VG = "tgtest" + uuid.uuid4().hex
+    source = root / "source"
+    source.mkdir()
+    (source / "data").write_bytes(b"test" * 8192)
+    image = root / "system.raw"
+    meta = root / "verity"
+    subprocess.run(["mksquashfs", source, image, "-noappend", "-no-progress", "-processors", "1",
+                    "-noD", "-no-duplicates"], check=True)
+    subprocess.run([update.TOOLS / "build-verity.sh", image, meta], check=True)
+    disk = root / "disk"
+    with disk.open("xb") as f:
+        f.truncate(96 * 1024 * 1024)
+    loop = subprocess.check_output(["losetup", "--find", "--show", disk], text=True).strip()
+    try:
+        subprocess.run(["vgcreate", update.VG, loop], check=True)
+        try:
+            previous = None
+            for _ in range(2):
+                name = "tg" + uuid.uuid4().hex
+                update.provision(name, image, meta)
+                current = update.run("lvs", "--noheadings", "-o", "devices", update.VG)
+                assert current and (previous is None or previous == current)
+                previous = current
+                for target in update.volumes(name).values():
+                    update.run("lvremove", "-f", target)
+                assert not update.volumes(name)
+        finally:
+            subprocess.run(["vgremove", "-f", update.VG], check=True)
+    finally:
+        subprocess.run(["losetup", "-d", loop], check=True)
+    print("TG| UPDATE_LVM_REUSE_OK")
 
 
 def exercise(root):
     spec = importlib.util.spec_from_file_location("update", "/usr/local/libexec/tungral/update.py")
     update = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(update)
+    if sys.argv[1:] == ["--lvm"]:
+        original_vg = update.VG
+        reuse_extents(update, root)
+        update.VG = original_vg
+    elif sys.argv[1:]:
+        raise ValueError("Expected --lvm or no arguments")
     update.STATE = root
     update.KEYS = root / "no-keys"
     update.RECORD = root / "trial.json"

@@ -168,8 +168,11 @@ pub struct Desktop {
     commit: bool,
 }
 
-fn entries(root: &Path) -> Vec<(PathBuf, String)> {
-    WRAPPERS.iter().flat_map(|(wrapper,tools)|tools.iter().map(move |tool|{
+const TERMINAL: &str = "tungral-wrap-agent";
+
+// Keep the previous GUI templates only to identify unchanged files on removal.
+fn entries(root: &Path, legacy: bool) -> Vec<(PathBuf, String)> {
+    WRAPPERS.iter().filter(|(wrapper,_)| (*wrapper != TERMINAL) == legacy).flat_map(|(wrapper,tools)|tools.iter().map(move |tool|{
         let path=root.join(ENTRIES[0]).join(format!("tungral-{tool}.desktop"));
         let text=format!("[Desktop Entry]\nType=Application\nName={tool} (Tungral offline)\nExec=/usr/local/bin/{wrapper} {tool}\nTryExec=/usr/local/bin/{wrapper}\nTerminal=true\nCategories=Utility;\nStartupNotify=false\n");
         (path,text)
@@ -198,7 +201,7 @@ fn inventory(files: &[(PathBuf, String)]) -> Value {
 }
 
 pub fn menu_status() -> Value {
-    let list = inventory(&entries(Path::new("/")));
+    let list = inventory(&entries(Path::new("/"), false));
     let states: Vec<_> = list
         .as_object()
         .into_iter()
@@ -217,7 +220,8 @@ pub fn menu_status() -> Value {
 }
 
 pub fn desktop(options: Desktop) -> anyhow::Result<()> {
-    let all = entries(Path::new("/"));
+    let all = entries(Path::new("/"), false);
+    let old = entries(Path::new("/"), true);
     let mut files = all.clone();
     let install = options.action == "install";
     if options.action == "status" {
@@ -225,15 +229,18 @@ pub fn desktop(options: Desktop) -> anyhow::Result<()> {
         let probe = tungral_sandbox::check(None);
         println!(
             "{}",
-            json!({"entries":inventory(&files),"sandbox":report(&probe)})
+            json!({"entries":inventory(&files),"legacy":inventory(&old),"sandbox":report(&probe)})
         );
         return Ok(());
+    }
+    if !install {
+        files.extend(old.clone());
     }
     let before = inventory(&files);
     if !options.commit {
         println!(
             "{}",
-            json!({"preview":options.action,"entries":before,"scope":"system menu only, offline, no file or URL association"})
+            json!({"preview":options.action,"entries":before,"scope":"offline terminal commands only, no file or URL association"})
         );
         return Ok(());
     }
@@ -246,12 +253,14 @@ pub fn desktop(options: Desktop) -> anyhow::Result<()> {
             keep
         });
     } else {
-        for (name, _) in WRAPPERS {
-            anyhow::ensure!(
-                Path::new("/usr/local/bin").join(name).is_file(),
-                "Install {name} first"
-            );
-        }
+        anyhow::ensure!(
+            Path::new("/usr/local/bin").join(TERMINAL).is_file(),
+            "Install {TERMINAL} first"
+        );
+        anyhow::ensure!(
+            !old.iter().any(|(p, t)| inspect_entry(p, t) == "installed"),
+            "Remove legacy shortcuts first with tungral wrappers remove --commit"
+        );
     }
     let before = inventory(&files);
     tungral_kernel::deployment::managed::exact("wrappers", &files, install, || {
@@ -274,8 +283,10 @@ mod menu_tests {
     #[test]
     fn fixed_commands_and_edited_entries() {
         let temp = tempfile::tempdir().unwrap();
-        let files = entries(temp.path());
-        assert_eq!(files.len(), 7);
+        let files = entries(temp.path(), false);
+        assert_eq!(files.len(), 3);
+        assert_eq!(entries(temp.path(), true).len(), 4);
+        assert!(files.iter().all(|(_, t)| t.contains(TERMINAL)));
         for (p, t) in files {
             assert!(t.contains("Exec=/usr/local/bin/tungral-wrap-"));
             assert!(!t.contains('%') && !t.contains("MimeType="));

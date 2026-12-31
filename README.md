@@ -84,11 +84,11 @@ Read the [hardening and recovery guide](docs/hardening-guide.md) before installa
 
 Preview `tungral mount-policy` for temporary directories. Use `sudo tungral autostart baseline --commit` from the account to monitor, then `sudo tungral autostart verify`.
 
-`tungral exec-policy --status` checks the pinned execution policy as root. The default counts execution attempts. `sudo tungral exec-policy --commit` opts into blocking them for this boot.
+`tungral exec-policy --status` checks the pinned execution policy as root. The default counts execution attempts. `sudo tungral exec-policy --commit` opts into blocking them and unresolved executable paths for this boot.
 
-`tungral wrappers install` previews additional offline menu entries. Check `tungral wrappers status` as the desktop user. The sandbox has no display bridge or host downloads.
+`tungral wrappers install` previews offline menu entries for terminal clients only. Check `tungral wrappers status` as the desktop user. The sandbox has no display bridge or host downloads.
 
-`tungral session-armor complain` previews an AppArmor trial for new user managers and an explicitly launched desktop. Keep a second administrative console available before switching modes.
+`tungral session-armor complain` previews an AppArmor trial covering every new user manager, including desktop components it starts during ordinary logins. Keep a second administrative console available before switching modes.
 
 `tungral root-guard` previews a runtime restriction on privileged BPF loads and ptrace attach. Keep a recovery console. Use `--status` as root to verify the pinned flag.
 

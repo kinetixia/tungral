@@ -11,6 +11,19 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef CHECK_CALLER
+// No instructions. Distinguish an LSM refusal from invalid input.
+// Terminate before the test executable can start any services.
+__attribute__((constructor)) static void check_caller(void)
+{
+    union bpf_attr request = {
+        .prog_type = BPF_PROG_TYPE_SOCKET_FILTER,
+        .license = (uintptr_t)"MPL-2.0"
+    };
+    syscall(SYS_bpf, BPF_PROG_LOAD, &request, sizeof(request));
+    _exit(errno == EPERM ? 77 : errno == E2BIG || errno == EINVAL ? 78 : 100 + errno);
+}
+#else
 int main(int argc, char **argv)
 {
     if (argc != 2 || (strcmp(argv[1], "monitor") && strcmp(argv[1], "enforce") && strcmp(argv[1], "root"))) {
@@ -59,3 +72,4 @@ int main(int argc, char **argv)
         return !(denied && result == -1 && bpf_error == EPERM);
     return !attached;
 }
+#endif

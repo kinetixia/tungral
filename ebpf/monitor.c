@@ -80,20 +80,28 @@ static int system_manager(void)
 static int refresh_loaders(void)
 {
     const char *names[TRUSTED_COUNT] = {
-        "/usr/lib/systemd/systemd", "/usr/local/libexec/tungral/tungral-monitor",
-        "/proc/1/exe"
+        [SYSTEMD_SLOT] = "/usr/lib/systemd/systemd",
+        [MONITOR_SLOT] = "/usr/local/libexec/tungral/tungral-monitor",
+        [RUNNING_MANAGER_SLOT] = "/proc/1/exe"
     };
     int ok = 1;
     for (__u32 i = 0; i < TRUSTED_COUNT; ++i) {
-        int fd = open(names[i], O_PATH | O_CLOEXEC | (i == 2 ? 0 : O_NOFOLLOW));
+        int fd = open(names[i], O_PATH | O_CLOEXEC | (i == RUNNING_MANAGER_SLOT ? 0 : O_NOFOLLOW));
         struct stat st;
         struct identity id = {0};
-        if (fd >= 0 && (i != 2 || system_manager()) && !fstat(fd, &st) &&
+        struct statfs fs;
+        // A Btrfs subvolume's stat device need not match the superblock seen by the hook.
+        int have_fs = fd >= 0 && !fstatfs(fd, &fs);
+        if (have_fs && fs.f_type == BTRFS_SUPER_MAGIC) {
+            fputs("Root guard does not support Btrfs loader identities\n", stderr);
+            ok = 0;
+        } else if (have_fs && (i != RUNNING_MANAGER_SLOT || system_manager()) &&
+            !fstat(fd, &st) &&
             S_ISREG(st.st_mode) && !st.st_uid &&
             (st.st_mode & 0111) && !(st.st_mode & 0022)) {
             id.inode = st.st_ino;
             id.device = (major(st.st_dev) << 20) | minor(st.st_dev);
-        } else if (i != 2) {
+        } else if (i != RUNNING_MANAGER_SLOT) {
             ok = 0;
         }
         if (bpf_map_update_elem(trust_fd, &i, &id, BPF_ANY)) {
@@ -578,7 +586,7 @@ int main(int argc, char **argv)
     }
     const char *root = getenv("TUNGRAL_ROOT_GUARD");
     if (root && strcmp(root, "off")) {
-        if (strcmp(root, "on") || !(selected & ENFORCE) || handover) {
+        if (strcmp(root, "on") || !(selected & ENFORCE) || handover || getppid() != 1) {
             fputs("Root restrictions require a supervised enforcing loader\n", stderr);
             return EX_CONFIG;
         }

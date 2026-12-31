@@ -281,6 +281,41 @@ struct Unit<'a> {
     seconds: Option<u32>,
 }
 
+// The session manager cannot enter an independent mount profile once
+// NoNewPrivileges is set. Only this fixed helper runs before the filter.
+pub fn enter_namespace() -> Result<()> {
+    let program: BpfProgram = SeccompFilter::new(
+        BTreeMap::from([(libc::SYS_personality, vec![])]),
+        SeccompAction::Allow,
+        SeccompAction::Errno(libc::EPERM as u32),
+        "x86_64".try_into()?,
+    )?
+    .try_into()?;
+    // apply_filter sets PR_SET_NO_NEW_PRIVS before installing seccomp.
+    seccompiler::apply_filter(&program)?;
+    Err(private_namespace(std::env::current_exe()?)
+        .args(std::env::args_os().skip(2))
+        .exec()
+        .into())
+}
+
+fn private_namespace(helper: PathBuf) -> Command {
+    // Prevent later host mounts from propagating into the sandbox.
+    let mut command = Command::new("/usr/bin/unshare");
+    command
+        .args([
+            "--user",
+            "--map-current-user",
+            "--mount",
+            "--propagation",
+            "private",
+            "--",
+        ])
+        .arg(helper)
+        .arg("supervise");
+    command
+}
+
 // The arguments of `tungral-sandbox supervise` that both backends share.
 fn unit_command(
     p: &Profile,
@@ -299,16 +334,12 @@ fn unit_command(
         "--unit",
         unit.name,
         "-p",
-        "NoNewPrivileges=yes",
-        "-p",
         "MemorySwapMax=0",
         // The supervisor outlives an out of memory kill, ends the sandbox and says why.
         "-p",
         "OOMPolicy=continue",
         "-p",
         "LimitCORE=0",
-        "-p",
-        "SystemCallFilter=~personality",
         // A program that ignores SIGTERM is killed shortly after the unit stops.
         "-p",
         "TimeoutStopSec=2s",
@@ -320,22 +351,19 @@ fn unit_command(
     if let Some(seconds) = unit.seconds {
         c.args(["-p", &format!("RuntimeMaxSec={seconds}s")]);
     }
-    c.args([
-        "--",
-        // A mount made later under the project or /usr would propagate into the sandbox,
-        // without its read-only flag. The unit starts from a private copy of the mount tree.
-        "/usr/bin/unshare",
-        "--user",
-        "--map-current-user",
-        "--mount",
-        "--propagation",
-        "private",
-        "--",
-    ])
-    .arg(std::env::current_exe()?.with_file_name("tungral-sandbox"))
-    .args(["supervise", &p.name, "--tasks", &p.tasks.to_string()])
-    .arg("--launcher")
-    .arg(supervise::Process::current()?.to_string());
+    if !Path::new("/run/systemd/system/user@.service.d/65-tungral-armor.conf").try_exists()? {
+        c.args([
+            "-p",
+            "NoNewPrivileges=yes",
+            "-p",
+            "SystemCallFilter=~personality",
+        ]);
+    }
+    c.arg("--")
+        .arg(std::env::current_exe()?.with_file_name("tungral-sandbox"))
+        .args(["enter-namespace", &p.name, "--tasks", &p.tasks.to_string()])
+        .arg("--launcher")
+        .arg(supervise::Process::current()?.to_string());
     if let Some(project) = project {
         c.arg("--project")
             .arg(&project.path)
@@ -622,19 +650,19 @@ mod tests {
         .unwrap();
         let a: Vec<_> = c.get_args().map(|s| s.to_str().unwrap()).collect();
         assert!(a.windows(2).any(|w| w == ["--unit", &unit]));
-        assert!(a.windows(2).any(|w| w == ["supervise", "balanced"]));
-        // Both backends are built on this command, inside a private mount namespace.
-        let private = a.iter().position(|w| *w == "/usr/bin/unshare").unwrap();
-        assert!(a[private..].starts_with(&[
-            "/usr/bin/unshare",
+        assert!(a.windows(2).any(|w| w == ["enter-namespace", "balanced"]));
+        let private = private_namespace("/usr/local/bin/tungral-sandbox".into());
+        assert_eq!(private.get_program(), "/usr/bin/unshare");
+        assert!(private.get_args().eq([
             "--user",
             "--map-current-user",
             "--mount",
             "--propagation",
             "private",
-            "--"
+            "--",
+            "/usr/local/bin/tungral-sandbox",
+            "supervise"
         ]));
-        assert!(private < a.iter().position(|w| *w == "supervise").unwrap());
         assert!(a.ends_with(&["--", "--share-net"]));
         assert!(filter(true).unwrap().len() > filter(false).unwrap().len());
     }

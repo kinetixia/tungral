@@ -33,10 +33,10 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
-def run(*args, step=None):
+def run(*args, step=None, capture=False):
     """Keep package output, certificate details and helper arguments out of logs."""
     name = step or Path(args[0]).name
-    output = subprocess.PIPE if args[0] in ("findmnt", "vgs", "lvs") else subprocess.DEVNULL
+    output = subprocess.PIPE if capture or args[0] in ("findmnt", "vgs", "lvs") else subprocess.DEVNULL
     result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL)
     require(result.returncode == 0, f"{name} failed (exit {result.returncode})")
     return (result.stdout or b"").decode("utf-8").strip()
@@ -150,14 +150,31 @@ def prepare():
     return keys, default
 
 
+def upgrade(guest):
+    run(*guest, "/usr/bin/apt-get", "--no-download", "--no-remove", "--with-new-pkgs",
+        "-y", "upgrade", step="Offline apt upgrade")
+    # apt-get can exit successfully with held or unsatisfied upgrades. Inspect
+    # candidates independently before running dracut or accessing signing keys.
+    listing = run(*guest, "/usr/bin/apt", "list", "--upgradable", capture=True,
+                  step="Check pending upgrades")
+    pending_packages = set()
+    for line in listing.splitlines():
+        if line == "Listing...":
+            continue
+        match = re.match(r"^([a-z0-9][a-z0-9+.-]*(?::[a-z0-9-]+)?)/", line)
+        require(match, "Unexpected pending upgrade list")
+        pending_packages.add(match[1])
+    require(not pending_packages, "Pending upgrades: " + ", ".join(sorted(pending_packages)))
+
+
 def build(work, name, keys):
     root, image, meta = work / "tree", work / "system.raw", work / "verity"
     run("cp", "-ax", "--reflink=auto", BASE, root, step="Copy offline Debian tree")
     # Keep package scripts away from host boot files, sockets and signing keys.
     guest = ["systemd-nspawn", "--quiet", "--settings=no", "--register=no", "--private-network",
-             "--resolv-conf=off", "--setenv=DEBIAN_FRONTEND=noninteractive", "-D", root, "--"]
-    run(*guest, "/usr/bin/apt-get", "--no-download", "--no-remove", "-y", "upgrade",
-        step="Offline apt upgrade")
+             "--resolv-conf=off", "--setenv=DEBIAN_FRONTEND=noninteractive", "--setenv=LC_ALL=C",
+             "-D", root, "--"]
+    upgrade(guest)
     require(not os.path.lexists(root / "etc/tungral/update"),
             "The updated tree contains a signing directory")
     boot = trusted(root / "boot", directory=True)
@@ -213,7 +230,8 @@ def provision(name, image, meta):
     require(not volumes(name), "Trial volume already exists")
     for suffix, source in (("d", image), ("h", meta / "root.verity")):
         size = (source.stat().st_size + 511) // 512
-        run("lvcreate", "--addtag", name, "--size", f"{size}s", "--name", name + suffix, VG)
+        run("lvcreate", "--yes", "--wipesignatures", "y", "--addtag", name, "--size", f"{size}s",
+            "--name", name + suffix, VG)
         run("udevadm", "settle", "--timeout=15")
         target = volumes(name)[suffix]
         require(target.is_block_device(), "Missing trial block device")

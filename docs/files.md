@@ -66,9 +66,13 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-attest/src/lib.rs`](../crates/tungral-attest/src/lib.rs) | Attestation library |
 | [`crates/tungral-attest/src/tpm.rs`](../crates/tungral-attest/src/tpm.rs) | Hardware quote and isolated simulator verification |
 | [`crates/tungral-cli/Cargo.toml`](../crates/tungral-cli/Cargo.toml) | Workspace or package manifest |
+| [`crates/tungral-cli/src/armor.rs`](../crates/tungral-cli/src/armor.rs) | Runtime session profiles and user manager diagnostics |
 | [`crates/tungral-cli/src/audit.rs`](../crates/tungral-cli/src/audit.rs) | Evidence, statuses and topic mappings |
 | [`crates/tungral-cli/src/audit/files.rs`](../crates/tungral-cli/src/audit/files.rs) | Account database modes and ACLs |
 | [`crates/tungral-cli/src/audit/ssh.rs`](../crates/tungral-cli/src/audit/ssh.rs) | Effective SSH server settings |
+| [`crates/tungral-cli/src/execution.rs`](../crates/tungral-cli/src/execution.rs) | LSM runtime policy changes and readback |
+| [`crates/tungral-cli/src/local.rs`](../crates/tungral-cli/src/local.rs) | Temporary mount controls and startup file inventories |
+| [`crates/tungral-cli/src/platform.rs`](../crates/tungral-cli/src/platform.rs) | Debian release and boot requirements |
 | [`crates/tungral-cli/src/launchers.rs`](../crates/tungral-cli/src/launchers.rs) | Launcher coverage in `doctor` |
 | [`crates/tungral-cli/src/banner.txt`](../crates/tungral-cli/src/banner.txt) | Terminal wordmark |
 | [`crates/tungral-cli/src/boot.rs`](../crates/tungral-cli/src/boot.rs) | Boot evidence for `doctor` |
@@ -102,6 +106,7 @@ Rust workspace. Each crate has a manifest and one or more targets.
 | [`crates/tungral-net/src/bin/tungral-wids.rs`](../crates/tungral-net/src/bin/tungral-wids.rs) | Frame reader and aggregate status |
 | [`crates/tungral-net/src/apt.rs`](../crates/tungral-net/src/apt.rs) | Apt sources that the firewall would block |
 | [`crates/tungral-net/src/bluetooth.rs`](../crates/tungral-net/src/bluetooth.rs) | BlueZ controls and idle monitoring |
+| [`crates/tungral-net/src/firewall/egress.rs`](../crates/tungral-net/src/firewall/egress.rs) | Account egress trials and cgroup binding |
 | [`crates/tungral-net/src/firewall.rs`](../crates/tungral-net/src/firewall.rs) | Firewall load, persistence and portal exception |
 | [`crates/tungral-net/src/firewall/remote.rs`](../crates/tungral-net/src/firewall/remote.rs) | Detection of a login from the network |
 | [`crates/tungral-net/src/firewall/trial.rs`](../crates/tungral-net/src/firewall/trial.rs) | Time-limited load with automatic restore |
@@ -192,6 +197,7 @@ Local build, deployment and maintenance utilities.
 | [`scripts/tungral-amnesia-generator.sh`](../scripts/tungral-amnesia-generator.sh) | Volatile mount units at boot and on reload |
 | [`scripts/tungral-isolated.sh`](../scripts/tungral-isolated.sh) | Managed offline launcher |
 | [`scripts/tungral-wrap.sh`](../scripts/tungral-wrap.sh) | Browser and agent wrappers |
+| [`scripts/update.py`](../scripts/update.py) | Offline package updates and signed boot trials |
 | [`scripts/user-runtime.sh`](../scripts/user-runtime.sh) | Per-user runtime directory without swap |
 | [`scripts/wids.sh`](../scripts/wids.sh) | Passive capture and decoding pipeline |
 
@@ -232,6 +238,10 @@ Fuzz targets and local integration checks.
 | [`tests/fuzz/fuzz_targets/policy.rs`](../tests/fuzz/fuzz_targets/policy.rs) | Profile and seccomp fuzzing |
 | [`tests/fuzz/fuzz_targets/attachments.rs`](../tests/fuzz/fuzz_targets/attachments.rs) | AppArmor attachment parser fuzz target |
 | [`tests/fuzz/fuzz_targets/visible.rs`](../tests/fuzz/fuzz_targets/visible.rs) | Terminal escaping fuzz target |
+| [`tests/fuzz/checks/attachments.rs`](../tests/fuzz/checks/attachments.rs) | AppArmor attachment properties |
+| [`tests/fuzz/checks/observations.rs`](../tests/fuzz/checks/observations.rs) | Frame and modem parser properties |
+| [`tests/fuzz/checks/policy.rs`](../tests/fuzz/checks/policy.rs) | Profile and seccomp properties |
+| [`tests/fuzz/checks/visible.rs`](../tests/fuzz/checks/visible.rs) | Terminal escaping properties |
 | [`tests/fuzz/checks`](../tests/fuzz/checks) | Properties that the fuzz targets and the seed tests share |
 | [`tests/fuzz/seeds`](../tests/fuzz/seeds) | Synthetic inputs for each fuzz target |
 | [`tests/hardware/README.md`](../tests/hardware/README.md) | Physical validation checklist |
@@ -265,6 +275,7 @@ Fuzz targets and local integration checks.
 | [`tests/integration/reproducible.sh`](../tests/integration/reproducible.sh) | Comparison of two release builds |
 | [`tests/integration/sandbox.py`](../tests/integration/sandbox.py) | Sandbox paths, terminal, signal and gVisor checks in a user session |
 | [`tests/integration/swtpm.sh`](../tests/integration/swtpm.sh) | Disposable simulated TPM and negative tests |
+| [`tests/integration/update-guest.py`](../tests/integration/update-guest.py) | Trial failure tests and optional LVM extent reuse check |
 | [`tests/integration/wids.py`](../tests/integration/wids.py) | Synthetic frames and reader timing for the wireless monitor |
 
 ## ui

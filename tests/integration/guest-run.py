@@ -144,15 +144,19 @@ class Guest:
         except TimeoutError:
             pass
 
-    def prints(self, text, seconds=600):
+    def prints(self, text, seconds=600, *, repeated_letters=False):
         """Wait for a text on the console after the last one that was found."""
         deadline = time.monotonic() + seconds
-        while (at := self.serial().find(text.encode(), self.read)) < 0:
+        # The emulated early console can repeat letters. Keep every expected
+        # character mandatory and retain exact digits, punctuation and order.
+        pattern = re.compile(b"".join(re.escape(bytes([c])) + (b"+" if bytes([c]).isalpha() else b"")
+                                      for c in text.encode()) if repeated_letters else re.escape(text.encode()))
+        while (match := pattern.search(self.serial(), self.read)) is None:
             self.drain()
             self.alive(f"the wait for {text!r}")
             if time.monotonic() > deadline:
                 raise Failed(f"the console does not print {text!r} within {seconds} s, see {self.log_path}")
-        self.read = at + len(text)
+        self.read = match.end()
 
     def types(self, text):
         time.sleep(1)
@@ -367,7 +371,10 @@ def scenario(name, command, marker, seconds=900, user_manager=False, needs=None,
 scenario("temporary", "guest.sh temporary maintenance", "TEMPORARY_OK")
 scenario("execution", "guest.sh execution", "EXECUTION_OK")
 scenario("wrappers", "guest.sh wrappers", "WRAPPERS_OK")
-scenario("session-armor", "guest.sh session-armor", "SESSION_ARMOR_OK")
+# Exercise systrap on TCG with AppArmor enforcement independent of the
+# system ptrace hook. The enforcing BPF refusal has its own gvisor-refused case.
+scenario("session-armor", "guest.sh session-armor", "SESSION_ARMOR_OK", seconds=1800,
+         memory=3072, needs={"runsc": True}, lsm=LSM.removesuffix(",bpf"))
 scenario("root-guard", "guest.sh root-guard", "ROOT_GUARD_OK")
 scenario("egress", "guest.sh egress", "EGRESS_OK")
 scenario("platform", "guest.sh platform", "PLATFORM_OK")
@@ -436,15 +443,14 @@ def home_locked(run):
     guest.poweroff()
     guest.boot("init_on_free=1", typed=True)
     for _ in range(3):
-        guest.prints(STOPPED)
-        guest.prints("was not written by Tungral")
-        guest.prints("restart with the recovery entry, or with tungral.recovery=1")
-        guest.prints("sudo tungral amnesia off --set-aside")
-        guest.prints("the root account is locked")
+        for message in (STOPPED, "was not written by Tungral",
+                        "restart with the recovery entry, or with tungral.recovery=1",
+                        "sudo tungral amnesia off --set-aside", "the root account is locked"):
+            guest.prints(message, repeated_letters=True)
         guest.closed(10)
         # sulogin offers Enter to continue, which starts the normal boot again.
         guest.types("")
-    guest.prints(STOPPED)
+    guest.prints(STOPPED, repeated_letters=True)
     guest.closed(20)
     guest.boot(RECOVERY)
     guest.expect("tungral amnesia status", '"state":"recovery"')
@@ -515,7 +521,9 @@ def live(run):
     guest.sh("timeout 300 systemctl is-system-running --wait || true")
     guest.sh("systemctl is-active tungral-lsm.service tungral-scrub-record.service")
     guest.sh("tungral doctor > /dev/null && tungral status --json > /dev/null")
+    guest.sh("findmnt -no ID,OPTIONS -T /tmp >/run/original-mount && tungral mount-policy --commit")
     guest.sh("/usr/local/libexec/tungral/uninstall.sh", 900)
+    guest.sh("test ! -e /run/tungral-mounts.json && findmnt -no ID,OPTIONS -T /tmp | cmp - /run/original-mount")
     guest.sh("while read -r kind _ path; do if [ $kind != u ] && [ $kind != d ] && { [ -e $path ] || [ -L $path ]; }; "
              "then echo left: $path; exit 1; fi; done < /var/lib/tgtest-manifest")
     guest.poweroff()
