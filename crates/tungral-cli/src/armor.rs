@@ -106,6 +106,12 @@ fn source(strict: bool, enforce: bool) -> String {
     priority=10 /usr/bin/{sudo,pkexec,su,passwd,chsh,crontab,fusermount3} rPUx,
 "#,
         );
+        if name == "tungral-manager" {
+            // The session bus writes a permission query here before forwarding
+            // messages on kernels with AppArmor D-Bus mediation. This interface
+            // cannot load, replace or remove profiles.
+            text.push_str("    priority=10 /sys/kernel/security/apparmor/.access rw,\n");
+        }
         // A service with NoNewPrivileges can add a label, but cannot
         // discard its existing one. Keep PipeWire enforcing during trials.
         text.push_str(&format!(
@@ -381,6 +387,23 @@ mod tests {
         assert_eq!(state("enforce", true, true, true), "enforce");
         assert_eq!(state("complain", true, false, true), "complain");
     }
+    #[test]
+    fn only_the_manager_gets_the_session_bus_query_exception() {
+        for strict in [false, true] {
+            let policy = source(strict, true);
+            let (manager, others) = policy.split_once("profile tungral-desktop").unwrap();
+            let query = "priority=10 /sys/kernel/security/apparmor/.access rw,";
+            assert!(manager.contains(query));
+            assert!(!others.contains("/sys/kernel/security/apparmor/"));
+            assert_eq!(
+                policy
+                    .matches("audit deny /{etc,usr,boot,opt,sys/kernel,proc/sys}/** wkl,")
+                    .count(),
+                NAMES.len()
+            );
+        }
+    }
+
     #[test]
     fn trial_has_no_explicit_denials() {
         for strict in [true, false] {

@@ -178,6 +178,36 @@ case ${1:-} in
         managed_user() {
             as_user systemd-run --user --pipe --collect --wait --quiet "$@"
         }
+        check_session() {
+            local manager
+            grep -Fx "$1" /run/tungral-session-mode
+            manager=$(systemctl show -p MainPID --value user@1000.service)
+            grep -Fx 'tungral-manager (enforce)' "/proc/$manager/attr/current"
+            # Exercise the session bus after each restart, including kernels
+            # that mediate D-Bus messages through AppArmor.
+            managed_user /usr/bin/cat /proc/self/attr/current | grep -Fx 'tungral-manager (enforce)'
+            managed_user /usr/bin/bwrap --ro-bind / / /usr/bin/true
+            managed_user /usr/local/bin/tungral sandbox check | grep -F '"result":"ok"'
+            managed_user /usr/local/bin/tungral sandbox run --profile balanced -- /usr/bin/true
+            # Expand both paths inside the managed session.
+            # shellcheck disable=SC2016
+            managed_user /usr/bin/bash -ec '
+                cd "$HOME"
+                mkdir source
+                echo visible >source/item
+                [[ $XDG_RUNTIME_DIR == /run/user/1000 ]]
+                for path in "$HOME/mounted" "$XDG_RUNTIME_DIR/mounted"; do
+                    mkdir "$path"
+                    bindfs --no-allow-other source "$path"
+                    grep -F " $path " /proc/self/mountinfo | grep -E " - fuse([.][^ ]+)? "
+                    grep -Fx visible "$path/item"
+                    fusermount3 -u "$path"
+                    rmdir "$path"
+                done
+                rm source/item
+                rmdir source
+            '
+        }
         check_audio() {
             local unit pid
             grep -Fx 'tungral-pipewire (enforce)' /sys/kernel/security/apparmor/profiles
@@ -199,12 +229,8 @@ case ${1:-} in
         tungral session-armor enforce --commit
         as_user tungral session-armor desktop -- /usr/bin/cat /proc/self/attr/current | grep -Fx 'tungral-desktop (enforce)'
         if as_user tungral session-armor desktop -- /tmp/armor-probe; then fail 'unrestricted temporary execution'; fi
-        manager=$(systemctl show -p MainPID --value user@1000.service)
-        grep -Fx 'tungral-manager (enforce)' "/proc/$manager/attr/current"
+        check_session general
         check_audio enforce
-        managed_user /usr/bin/bwrap --ro-bind / / /usr/bin/true
-        managed_user /usr/local/bin/tungral sandbox check | grep -F '"result":"ok"'
-        managed_user /usr/local/bin/tungral sandbox run --profile balanced -- /usr/bin/true
 
         # Grant only id in this disposable guest. Use a throwaway account for passwd.
         account=$(id -nu 1000)
@@ -230,21 +256,6 @@ RULE
         aa-exec -i -p tungral-manager -- /usr/bin/passwd -e tg-password-test
         grep -Eq '^tg-password-test:[^:]*:0:' /etc/shadow
         userdel tg-password-test
-        # Use the home directory of the managed account.
-        # shellcheck disable=SC2016
-        managed_user /usr/bin/bash -ec '
-            cd "$HOME"
-            mkdir source mounted
-            echo visible >source/item
-            bindfs --no-allow-other source mounted
-            grep -Fx visible mounted/item
-            fusermount3 -u mounted
-            # Desktop services such as gvfs and the document portal mount here.
-            mkdir "$XDG_RUNTIME_DIR/mounted"
-            bindfs --no-allow-other source "$XDG_RUNTIME_DIR/mounted"
-            grep -Fx visible "$XDG_RUNTIME_DIR/mounted/item"
-            fusermount3 -u "$XDG_RUNTIME_DIR/mounted"
-        '
         page='data:text/html,<p>rendered</p>'
         managed_user /usr/bin/timeout 300 /usr/bin/firefox-esr --headless --screenshot "/home/$account/shot.png" "$page"
         [[ $(head -c 4 "/home/$account/shot.png" | od -An -c | tr -d ' ') == 211PNG ]]
@@ -262,12 +273,12 @@ RULE
         [[ ! -e /etc/tungral/active ]] || fail 'unexpected preset'
         echo tinfoil-max >/etc/tungral/active
         systemctl stop user@1000.service
+        # A stop job can complete even if the manager timed out and was killed.
+        systemctl show -p Result --value user@1000.service | grep -Fx success
         tungral session-armor complain --commit
         tungral session-armor enforce --commit
         systemctl start user@1000.service
-        managed_user /usr/bin/bwrap --ro-bind / / /usr/bin/true
-        managed_user /usr/local/bin/tungral sandbox check | grep -F '"result":"ok"'
-        managed_user /usr/local/bin/tungral sandbox run --profile balanced -- /usr/bin/true
+        check_session strict
         tungral session-armor rollback --commit
         rm /etc/tungral/active
         echo SESSION_ARMOR_OK ;;
