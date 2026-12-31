@@ -44,16 +44,46 @@ const STRICT: &str = r#"
     /{usr,etc,sys,proc,opt,boot}/** mr,
     /usr/{bin,sbin,lib,libexec,local/bin,local/libexec}/** pix,
     /{dev,run,var,tmp,home}/ r,
-    /dev/{dri/**,snd/**,tty*,pts/*,shm/**,null,zero,urandom,random,fuse} rw,
+    /dev/{dri/**,snd/**,tty*,pts/*,shm/**,null,zero,urandom,random,fuse,kvm} rw,
     /run/** r,
     /run/user/[0-9]*/** rwkl,
     /sys/fs/cgroup/user.slice/** rw,
+    owner /home/*/ r,
     owner /home/*/** mrwkl,
+    owner /run/user/[0-9]*/ r,
+    owner /proc/*/{oom_score_adj,comm,task/*/comm} rw,
     owner /{tmp,var/tmp}/** mrwkl,
     ptrace (read, readby, tracedby),
     capability setuid,
     capability setgid,
     capability sys_resource,
+"#;
+
+// Namespace setup under the file allowlist. The capabilities count only inside
+// the user namespace, because the account holds none outside it.
+const NAMESPACE: &str = r#"
+    capability sys_admin,
+    capability sys_chroot,
+    capability setpcap,
+    capability setfcap,
+    capability net_admin,
+    capability sys_ptrace,
+    owner /proc/*/{uid_map,gid_map,setgroups} rw,
+    /{newroot,oldroot}/{,**} rwkl,
+    /* rwl,
+    /*/ rw,
+    /dev/{pts/,shm/,stdin,stdout,stderr,fd,core,ptmx,console,full} rwl,
+"#;
+
+// The program and the project of the native backend, and the root directory
+// that runsc builds. File permissions still protect the root account's own /root.
+const RUNTIME: &str = r#"
+    /runner rix,
+    /work/ r,
+    /work/** rwkl,
+    /work/** ix,
+    /proc/fs/{,**} rwkl,
+    /root/{,**} mrwkl,
 "#;
 
 fn source(strict: bool, enforce: bool) -> String {
@@ -84,11 +114,14 @@ fn source(strict: bool, enforce: bool) -> String {
         if matches!(name, "tungral-builder" | "tungral-sandbox") {
             text.push_str("    mount,\n    umount,\n    pivot_root,\n");
             if strict {
-                text.push_str("    capability sys_admin,\n    capability sys_chroot,\n");
+                text.push_str(NAMESPACE);
             }
             if name == "tungral-sandbox" {
                 // bubblewrap --disable-userns lowers this namespace-local limit.
                 text.push_str("    priority=20 /proc/sys/user/max_user_namespaces w,\n");
+                if strict {
+                    text.push_str(RUNTIME);
+                }
             }
             text.push_str("    priority=10 /usr/bin/{bwrap,unshare} rix,\n");
             text.push_str("    priority=10 /usr/local/bin/{tungral-sandbox,runsc} rix,\n");
@@ -101,7 +134,7 @@ fn source(strict: bool, enforce: bool) -> String {
                 // libfuse first tries mount(2) itself. The kernel's capability
                 // check must be able to return EPERM so it can invoke fusermount3.
                 // Other mounts stay denied by default.
-                text.push_str("    audit mount fstype=fuse options=(rw,nosuid,nodev) -> /home/*/**,\n    audit deny umount,\n");
+                text.push_str("    audit mount fstype=fuse options=(rw,nosuid,nodev) -> /{home/*,run/user/[0-9]*}/**,\n    audit deny umount,\n");
             } else {
                 text.push_str("    audit mount,\n    audit umount,\n");
             }
@@ -355,7 +388,11 @@ mod tests {
             assert!(!trial.contains(" deny "));
             let enforce = source(strict, true);
             let manager = enforce.split("profile tungral-desktop").next().unwrap();
-            assert!(manager.contains("mount fstype=fuse") && !manager.contains("    mount,"));
+            assert!(
+                manager.contains(
+                    "mount fstype=fuse options=(rw,nosuid,nodev) -> /{home/*,run/user/[0-9]*}/**,"
+                ) && !manager.contains("    mount,")
+            );
             assert!(
                 manager.contains("deny ptrace")
                     && manager.contains("tungral-manager//&tungral-pipewire")

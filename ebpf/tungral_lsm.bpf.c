@@ -42,6 +42,8 @@ struct path { void *mnt; void *dentry; } __attribute__((preserve_access_index));
 struct file { struct path f_path; struct inode *f_inode; } __attribute__((preserve_access_index));
 struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
 struct kernfs_node { struct kernfs_node *parent; const char *name; } __attribute__((preserve_access_index));
+// Linux 6.15 renamed the parent field. CO-RE ignores the suffix and matches the running kernel.
+struct kernfs_node___renamed { struct kernfs_node *__parent; } __attribute__((preserve_access_index));
 struct cgroup { int level; struct kernfs_node *kn; } __attribute__((preserve_access_index));
 struct css_set { struct cgroup *dfl_cgrp; } __attribute__((preserve_access_index));
 struct task_struct {
@@ -50,6 +52,14 @@ struct task_struct {
     struct task_struct *real_parent;
     struct css_set *cgroups;
 } __attribute__((preserve_access_index));
+
+static __always_inline struct kernfs_node *parent_node(struct kernfs_node *kn)
+{
+    struct kernfs_node___renamed *renamed = (void *)kn;
+    if (bpf_core_field_exists(renamed->__parent))
+        return BPF_CORE_READ(renamed, __parent);
+    return BPF_CORE_READ(kn, parent);
+}
 
 static __always_inline int monitor_service(struct task_struct *task)
 {
@@ -63,7 +73,7 @@ static __always_inline int monitor_service(struct task_struct *task)
     if (bpf_probe_read_kernel_str(name, sizeof(name), BPF_CORE_READ(kn, name)) <= 0 ||
         bpf_strncmp(name, sizeof("tungral-lsm.service"), "tungral-lsm.service"))
         return 0;
-    return bpf_probe_read_kernel_str(name, sizeof(name), BPF_CORE_READ(kn, parent, name)) > 0 &&
+    return bpf_probe_read_kernel_str(name, sizeof(name), BPF_CORE_READ(parent_node(kn), name)) > 0 &&
            bpf_strncmp(name, sizeof("system.slice"), "system.slice") == 0;
 }
 

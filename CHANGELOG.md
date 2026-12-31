@@ -111,6 +111,9 @@
 - Limit offline menu entries to terminal clients. Remove unchanged legacy browser and mail shortcuts on request.
 - Restore temporary mount policy before uninstall and check additional login and environment files.
 - Keep PipeWire confined during session trials, separate sandbox construction from the manager and diagnose missing session profiles.
+- Load the LSM policy on Linux 6.15 and later, where the parent field of a kernfs node has another name.
+- Permit private FUSE mounts below the user runtime directory under session labels.
+- Let bubblewrap and gVisor set up their namespaces under the session file allowlist of tinfoil-max.
 - Restrict privileged loader exceptions by process context and deny unresolved executable paths in block mode.
 - Include new kernel dependencies in offline upgrades, stop for pending upgrades and handle stale filesystem signatures on new trial volumes.
 

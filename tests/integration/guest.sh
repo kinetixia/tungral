@@ -239,6 +239,11 @@ RULE
             bindfs --no-allow-other source mounted
             grep -Fx visible mounted/item
             fusermount3 -u mounted
+            # Desktop services such as gvfs and the document portal mount here.
+            mkdir "$XDG_RUNTIME_DIR/mounted"
+            bindfs --no-allow-other source "$XDG_RUNTIME_DIR/mounted"
+            grep -Fx visible "$XDG_RUNTIME_DIR/mounted/item"
+            fusermount3 -u "$XDG_RUNTIME_DIR/mounted"
         '
         page='data:text/html,<p>rendered</p>'
         managed_user /usr/bin/timeout 300 /usr/bin/firefox-esr --headless --screenshot "/home/$account/shot.png" "$page"
@@ -253,6 +258,18 @@ RULE
         tungral session-armor rollback --commit
         [[ ! -e /run/systemd/system/user@.service.d/65-tungral-armor.conf ]]
         if grep -q '^tungral-desktop (' /sys/kernel/security/apparmor/profiles; then fail 'profile still loaded'; fi
+        # The file allowlist of the strictest profile must still let both sandboxes start.
+        [[ ! -e /etc/tungral/active ]] || fail 'unexpected preset'
+        echo tinfoil-max >/etc/tungral/active
+        systemctl stop user@1000.service
+        tungral session-armor complain --commit
+        tungral session-armor enforce --commit
+        systemctl start user@1000.service
+        managed_user /usr/bin/bwrap --ro-bind / / /usr/bin/true
+        managed_user /usr/local/bin/tungral sandbox check | grep -F '"result":"ok"'
+        managed_user /usr/local/bin/tungral sandbox run --profile balanced -- /usr/bin/true
+        tungral session-armor rollback --commit
+        rm /etc/tungral/active
         echo SESSION_ARMOR_OK ;;
     wrappers)
         menu=/usr/local/share/applications
