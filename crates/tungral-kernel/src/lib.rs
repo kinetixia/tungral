@@ -46,7 +46,7 @@ pub fn parse(input: &str) -> Result<Profile> {
     ensure!(
         matches!(
             p.name.as_str(),
-            "balanced" | "developer" | "tinfoil-max" | "amnesia"
+            "balanced" | "developer" | "strict" | "amnesia"
         ),
         "Unknown profile name"
     );
@@ -70,7 +70,7 @@ pub fn profile(name: &str) -> Result<Profile> {
         "amnesia" => include_str!("../../../profiles/amnesia.toml"),
         "balanced" => include_str!("../../../profiles/balanced.toml"),
         "developer" => include_str!("../../../profiles/developer.toml"),
-        "tinfoil-max" => include_str!("../../../profiles/tinfoil-max.toml"),
+        "strict" => include_str!("../../../profiles/strict.toml"),
         _ => bail!("Unknown profile"),
     };
     let p = parse(source)?;
@@ -422,7 +422,7 @@ mod tests {
     }
     #[test]
     fn builtin_profiles() {
-        for n in ["balanced", "tinfoil-max", "developer", "amnesia"] {
+        for n in ["balanced", "strict", "developer", "amnesia"] {
             assert_eq!(profile(n).unwrap().name, n);
         }
         assert!(profile("../../etc/passwd").is_err());

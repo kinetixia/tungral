@@ -145,9 +145,9 @@ Operations, limitations and verification procedures.
 | [`docs/comparison.md`](../docs/comparison.md) | Scope of platform comparisons |
 | [`docs/files.md`](../docs/files.md) | Repository map |
 | [`docs/hardening-guide.md`](../docs/hardening-guide.md) | Installation, refusal conditions and recovery |
+| [`docs/hardening-score.md`](../docs/hardening-score.md) | Kernel and boot score calculation |
 | [`docs/images/banner-still.webp`](../docs/images/banner-still.webp) | Static terminal example for readers who prefer reduced motion |
 | [`docs/images/banner.webp`](../docs/images/banner.webp) | Animated wordmark and command descriptions |
-| [`docs/opsec-score.md`](../docs/opsec-score.md) | Kernel and boot score calculation |
 | [`docs/release.md`](../docs/release.md) | Release checklist |
 | [`docs/threat-model.md`](../docs/threat-model.md) | Controls and residual risks |
 
@@ -171,7 +171,7 @@ Policies embedded at compile time.
 | [`profiles/amnesia.toml`](../profiles/amnesia.toml) | Offline workload profile for volatile sessions |
 | [`profiles/balanced.toml`](../profiles/balanced.toml) | Default native sandbox |
 | [`profiles/developer.toml`](../profiles/developer.toml) | Larger gVisor sandbox |
-| [`profiles/tinfoil-max.toml`](../profiles/tinfoil-max.toml) | Smaller gVisor sandbox and stricter alert thresholds |
+| [`profiles/strict.toml`](../profiles/strict.toml) | Smaller gVisor sandbox and stricter alert thresholds |
 
 ## scripts
 

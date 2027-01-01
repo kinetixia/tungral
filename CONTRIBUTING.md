@@ -88,7 +88,7 @@ RUNSC=none tests/integration/guest-test.sh WORK          # without gVisor
 | `scrub` | Each outcome of the shutdown scrub with a failing, hanging and missing sdmem, low memory and a read-only record directory, then a completed scrub after a reboot. |
 | `gvisor`, `gvisor-kvm` | gVisor on the KVM platform under the enforcing LSM, with one CPU. `check` succeeds and a program status of 128 is reported as the program's own. |
 | `gvisor-refused` | Without `/dev/kvm` the check fails with `attach_denied`, without runsc it reads `not_tested`, the run is refused and nothing remains. |
-| `browsers` | Chromium and Firefox render a page through `tungral-wrap-browser` with the `tinfoil-max` profile. |
+| `browsers` | Chromium and Firefox render a page through `tungral-wrap-browser` with the `strict` profile. |
 | `sandbox` | `sandbox.py` as an ordinary user. Its skipped checks are listed as skipped. |
 | `firewall-net` | `firewall.sh`, which runs `firewall-net.sh`: the rule sets against packets between network namespaces. |
 | `rollback` | A profile load that fails during an upgrade leaves the earlier profiles and files in place. |

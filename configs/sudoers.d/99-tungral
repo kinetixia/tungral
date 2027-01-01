@@ -1,5 +1,5 @@
 # Delegate only the listed profile selections. Additional kernel options require separate authorization.
 Cmnd_Alias TUNGRAL_PROFILES = /usr/local/bin/tungral apply --profile balanced --commit, \
-    /usr/local/bin/tungral apply --profile tinfoil-max --commit, \
+    /usr/local/bin/tungral apply --profile strict --commit, \
     /usr/local/bin/tungral apply --profile developer --commit
 %tungral-admin ALL=(root) PASSWD: TUNGRAL_PROFILES

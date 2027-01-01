@@ -604,8 +604,7 @@ mod tests {
     fn reason_and_reset() {
         let d = tempfile::tempdir().unwrap();
         let s = fixture(d.path());
-        s.execute(Action::Apply("tinfoil-max", None), "select")
-            .unwrap();
+        s.execute(Action::Apply("strict", None), "select").unwrap();
         assert!(s.execute(Action::Reset, " \n").is_err());
         s.execute(Action::Reset, "local repair").unwrap();
         assert_eq!(super::super::read(&s.active).unwrap(), "balanced");

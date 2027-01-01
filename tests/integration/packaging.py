@@ -215,6 +215,20 @@ class Packaging(unittest.TestCase):
             stage.install()
             self.assertEqual(stale.read_text(), (PROFILES / "NetworkManager").read_text())
 
+    def test_upgrade_renames_the_saved_strict_profile(self):
+        for saved, expected in (("tinfoil-max", "strict"), ("developer", "developer")):
+            with tempfile.TemporaryDirectory() as work:
+                stage = Stage(work)
+                active = stage.dest / "etc/tungral/active"
+                old = stage.dest / "usr/local/share/tungral/profiles/tinfoil-max.toml"
+                for path, text in ((active, saved + "\n"), (old, "")):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(text)
+                stage.install()
+                self.assertEqual(active.read_text(), expected + "\n")
+                self.assertFalse(old.exists())
+                self.assertTrue(old.with_name("strict.toml").is_file())
+
     def test_only_the_unchanged_xorg_package_profile_is_disabled(self):
         stock = "abi <abi/4.0>,\nprofile Xorg /usr/lib/xorg/Xorg flags=(complain) {\n}\n"
         for case in ("stock", "edited", "enforced"):

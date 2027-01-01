@@ -1,5 +1,5 @@
 # Require gVisor and report a burst of four deauthentication or disassociation frames.
-name = "tinfoil-max"
+name = "strict"
 backend = "gvisor"
 memory_mib = 1024
 tasks = 64

@@ -331,7 +331,7 @@ pub fn run(args: Args) -> Result<()> {
     } else {
         crate::local::admin()?;
         let current = live()?;
-        let strict = args.action != "rollback" && selected(None)?.name == "tinfoil-max";
+        let strict = args.action != "rollback" && selected(None)?.name == "strict";
         let preset = if strict { "strict" } else { "general" };
         let mut files = vec![(UNIT.into(), DROP.into()), (MODE.into(), preset.into())];
         let flag = (LOCK.into(), "enforce".into());

@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/banner-still.webp">
-    <img src="docs/images/banner.webp" width="100%" alt="Tungral, Functional Paranoia Engine for Linux x86_64. A terminal prints the wordmark and the descriptions of the audit, firewall, sandbox and attest commands">
+    <img src="docs/images/banner.webp" width="100%" alt="Tungral, Linux workstation hardening. A terminal prints the wordmark and the descriptions of the audit, firewall, sandbox and attest commands">
   </picture>
 </p>
 
@@ -82,7 +82,7 @@ sudo scripts/install.sh --no-system-profiles
 | --- | --- | ---: | ---: | ---: |
 | `balanced` (default) | Bubblewrap, Landlock ABI 6, seccomp | 2048 MiB / 128 | 60 s | 10 |
 | `developer` | gVisor | 4096 MiB / 256 | 60 s | 10 |
-| `tinfoil-max` | gVisor | 1024 MiB / 64 | 20 s | 4 |
+| `strict` | gVisor | 1024 MiB / 64 | 20 s | 4 |
 | `amnesia` | gVisor | 1024 MiB / 64 | 20 s | 4 |
 
 Every profile cuts applications off from external networks. gVisor needs `runsc` and working cgroup limits. If it cannot start, the launch fails. Tungral does not fall back to weaker isolation.
@@ -146,7 +146,7 @@ Tungral 0.2.0 has no stable release yet.
 | Topic | Documents |
 | --- | --- |
 | **Use** | [Hardening guide](docs/hardening-guide.md) · [Command notes](docs/commands.md) · [Changelog](CHANGELOG.md) |
-| **Design** | [Architecture](docs/architecture.md) · [Threat model](docs/threat-model.md) · [Score calculation](docs/opsec-score.md) |
+| **Design** | [Architecture](docs/architecture.md) · [Threat model](docs/threat-model.md) · [Score calculation](docs/hardening-score.md) |
 | **Development** | [Local checks](CONTRIBUTING.md) · [Release procedure](docs/release.md) · [Repository map](docs/files.md) |
 | **Security** | [Private vulnerability reports](SECURITY.md) |
 

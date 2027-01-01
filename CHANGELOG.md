@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Rename the `tinfoil-max` profile to `strict`. The old name is no longer accepted. The installer updates a saved selection and removes the old reference copy. Adjust scripts and local sudoers rules that name the profile.
 - Report volatile storage as `off`, `pending_reboot`, `active`, `degraded` or `recovery` after checking mount flags, size limits, owners, persistent submounts and the shutdown unit. `amnesia status` exits nonzero when requested storage is degraded.
 - Stop a boot before anyone can log in when the requested volatile home is missing, and print the reason and the way to repair it on the console. An account that no longer matches `/etc/passwd`, an unsafe or malformed request, a failed mount and a missing boot generator count. With `tungral.recovery=1` on the kernel command line the check is skipped.
 - Apply a saved storage request at the next boot only. A daemon reload no longer mounts volatile storage over a running session or discards the shutdown order after `amnesia off`.
@@ -73,7 +74,7 @@
 - Show the TPM driver and firmware description in `doctor` instead of guessing a simulator from the process list.
 - Check the cgroup limits of sandbox and Grid workload units in the same way. Without a swap controller the host must have no active swap.
 - End a sandbox when one of its limits is raised, and end all of it when the memory limit is reached. The launcher names the reason, and the program when a launch fails.
-- Add `sandbox run --tasks N`. `tungral-wrap-browser` uses 256 instead of the 64 tasks of `tinfoil-max`, with which Firefox ESR and Chromium could not start their threads, and starts Chromium without Debian's start script, which cannot run in the sandbox.
+- Add `sandbox run --tasks N`. `tungral-wrap-browser` uses 256 instead of the 64 tasks of the `strict` profile, with which Firefox ESR and Chromium could not start their threads, and starts Chromium without Debian's start script, which cannot run in the sandbox.
 - List the installed launchers, their backend and the applications that run without them in `doctor`.
 - Report missing readings as `unknown` in the audit. `--strict` fails on them.
 - Check `/etc`, `/etc/gshadow` and POSIX access control lists in the audit. The SSH rows cover `Match` blocks, `SSHD_OPTS` and running servers with older settings.
@@ -115,7 +116,7 @@
 - Report an unused temporary mount policy as `off`. `incomplete` now means that only some directories are protected.
 - Permit private FUSE mounts below the user runtime directory under session labels.
 - Allow the user session bus to query AppArmor permissions when the kernel mediates D-Bus messages.
-- Let bubblewrap and gVisor set up their namespaces under the session file allowlist of tinfoil-max.
+- Let bubblewrap and gVisor set up their namespaces under the session file allowlist of the `strict` profile.
 - Restrict privileged loader exceptions by process context and deny unresolved executable paths in block mode.
 - Include new kernel dependencies in offline upgrades, stop for pending upgrades and handle stale filesystem signatures on new trial volumes.
 

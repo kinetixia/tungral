@@ -501,7 +501,7 @@ mod tests {
     #[test]
     fn refuses_missing_or_weak_limits() {
         let dir = tempfile::tempdir().unwrap();
-        let p = selected(Some("tinfoil-max")).unwrap();
+        let p = selected(Some("strict")).unwrap();
         assert!(verify_limits(dir.path(), &p).is_err());
         for (f, v) in [
             ("memory.max", "67108864"),

@@ -16,4 +16,4 @@ Choose an isolation boundary based on what a compromised application could reach
 
 A separate guest kernel can contain failures below a userspace sandbox. Qubes also separates long-lived domains and mediates interactions between them. Tungral launches selected commands with gVisor, which supplies its own userspace kernel. Access to KVM changes how the sentry runs. It does not create separate Linux desktop VMs. Firecracker detection is informational. Use separate machines or a suitable hypervisor when device ownership, separate kernels or isolation of the whole desktop is required.
 
-Compare two deployments by recording the image, firmware, kernel, privileges, tool version, enabled policies and unknown readings. Include negative tests of the exact paths that should be denied. A successful launch or a high [score](opsec-score.md) alone gives no such evidence.
+Compare two deployments by recording the image, firmware, kernel, privileges, tool version, enabled policies and unknown readings. Include negative tests of the exact paths that should be denied. A successful launch or a high [score](hardening-score.md) alone gives no such evidence.

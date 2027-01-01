@@ -341,7 +341,7 @@ mod tests {
             "proc/8/cgroup",
             "0::/u/tungral-sandbox-1.service/sandbox\n",
         );
-        put(root, "etc/tungral/active", "tinfoil-max\n");
+        put(root, "etc/tungral/active", "strict\n");
         let report = inspect(root, None, &check);
         assert_eq!(report["launchers"][1]["backend"], "gvisor");
         assert_eq!(report["launchers"][1]["can_start"], "failed");

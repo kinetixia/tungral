@@ -76,7 +76,7 @@ pub fn boot_requirements(profile: &str, tpm: &Value, secure: Option<bool>) -> Va
     if secure != Some(true) {
         missing.push("Secure Boot");
     }
-    let required = profile == "tinfoil-max";
+    let required = profile == "strict";
     let level = match profile {
         "invalid" | "" => "unknown",
         _ if required && !missing.is_empty() => "degraded",
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn missing_hardware_only_degrades_the_strict_profile() {
         let info = json!({"major_version":"2","devices":[{"present":false}]});
-        let strict = boot_requirements("tinfoil-max", &info, None);
+        let strict = boot_requirements("strict", &info, None);
         assert_eq!(strict["state"], "degraded");
         assert_eq!(strict["missing_or_unverified"].as_array().unwrap().len(), 2);
         let balanced = boot_requirements("balanced", &info, None);
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(balanced["boot_assurance"], "degraded");
         let present = json!({"major_version":"2","devices":[{"present":true}]});
         assert_eq!(
-            boot_requirements("tinfoil-max", &present, Some(true))["state"],
+            boot_requirements("strict", &present, Some(true))["state"],
             "requirements_met"
         );
     }

@@ -6,11 +6,11 @@ Effects, limits and conditions of the commands that change a host. Read the [har
 
 **Installation changes security policy.** Build with `make -C ebpf` as well as Cargo. A live `sudo scripts/install.sh` enables and starts the BPF LSM service in enforce mode on a supported systemd host. It installs AppArmor policies for the three Tungral programs and for NetworkManager, Xorg, bluetoothd, PipeWire and Weston, and loads them when the parser is available. The last five can interrupt networking, graphics, audio and Bluetooth. `--no-system-profiles` installs only the first three. Services that already run stay unconfined until they restart. `sudo tungral apparmor activate` restarts NetworkManager and bluetoothd and withdraws a profile under which its service does not work. The profiles are changed in one step, and `/usr/local/libexec/tungral/profile-set.sh restore` [undoes the last change](hardening-guide.md#profile-changes-and-the-way-back). Review the [rollback instructions](hardening-guide.md#apparmor-profiles) first. Use `DESTDIR` for staging. `/usr/local/libexec/tungral/uninstall.sh` [removes an installation](hardening-guide.md#removal).
 
-`tungral platform-check` requires Debian 13 and Linux 6.12 or later. The installer checks the running host before writing files. `sudo tungral doctor --account NAME` adds evidence and next steps for each control under `protections`. Missing boot hardware degrades `tinfoil-max`. It is optional in `balanced`.
+`tungral platform-check` requires Debian 13 and Linux 6.12 or later. The installer checks the running host before writing files. `sudo tungral doctor --account NAME` adds evidence and next steps for each control under `protections`. Missing boot hardware degrades `strict`. It is optional in `balanced`.
 
 ## Audit and evidence
 
-The JSON audit lists each expected value, observation and result. A missing measurement appears as `null`. With `--strict` the command fails if any scored control lacks confirmation. The [score](opsec-score.md) covers kernel and boot settings. Check the TPM, network and monitoring fields separately.
+The JSON audit lists each expected value, observation and result. A missing measurement appears as `null`. With `--strict` the command fails if any scored control lacks confirmation. The [score](hardening-score.md) covers kernel and boot settings. Check the TPM, network and monitoring fields separately.
 
 `tungral doctor` reports boot, TPM, logind, AppArmor, LSM and isolation evidence. `tungral audit --strict --cis --stig` adds selected checks with local IDs to JSON. These checks do not certify compliance. Generate a CycloneDX inventory with `scripts/sbom.sh /tmp/tungral.cdx.json` and follow the [release procedure](release.md) to sign checksums.
 
@@ -26,7 +26,7 @@ Both backends isolate applications from external networks. The native backend su
 tungral sandbox run --project ./docs -- /usr/bin/ls /work
 tungral sandbox runtimes
 tungral sandbox check --profile developer
-tungral sandbox run --profile tinfoil-max --vm auto -- /usr/bin/id
+tungral sandbox run --profile strict --vm auto -- /usr/bin/id
 ```
 
 `tungral wrappers install` previews offline menu entries for terminal clients only. Check `tungral wrappers status` as the desktop user. The sandbox has no display bridge or host downloads.

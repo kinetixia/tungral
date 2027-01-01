@@ -251,7 +251,7 @@ def memory_limit(backend=(), mebibytes=2048, marker="86417"):
 
 
 def gvisor_memory_limit():
-    memory_limit(["--profile", "tinfoil-max", "--vm", "gvisor"], 1024, "86418")
+    memory_limit(["--profile", "strict", "--vm", "gvisor"], 1024, "86418")
 
 
 def program_outcome():
@@ -439,7 +439,7 @@ def gvisor_task_limit():
         "import threading\nhold, made = threading.Event(), 0\ntry:\n    for _ in range(300):\n"
         "        threading.Thread(target=hold.wait, daemon=True).start()\n        made += 1\n"
         "except RuntimeError:\n    pass\nprint(made, flush=True)\nimport os\nos._exit(0)\n")
-    done = run(["--profile", "tinfoil-max", "--vm", "gvisor", "--project", str(WORK / "sibling")],
+    done = run(["--profile", "strict", "--vm", "gvisor", "--project", str(WORK / "sibling")],
                ["/usr/bin/python3", "/work/threads.py"])
     assert done.returncode == 0 and done.stdout == b"63\n", done
 

@@ -703,7 +703,7 @@ mod tests {
     #[test]
     fn isolated_bundle() {
         let dir = tempfile::tempdir().unwrap();
-        let mut p = selected(Some("tinfoil-max")).unwrap();
+        let mut p = selected(Some("strict")).unwrap();
         p.tasks = 256;
         let c = gvisor(
             &p,

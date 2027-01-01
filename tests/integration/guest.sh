@@ -91,7 +91,7 @@ case ${1:-} in
         grep -F '"egress": {' /run/diagnostics
         active=/etc/tungral/active
         if [[ -e $active ]]; then cp -a "$active" /run/previous-profile; fi
-        for profile in balanced tinfoil-max; do
+        for profile in balanced strict; do
             printf '%s\n' "$profile" >"$active"
             tungral doctor >/run/diagnostics || [[ $? == 3 ]]
             grep -F "\"profile\": \"$profile\"" /run/diagnostics
@@ -271,7 +271,7 @@ RULE
         if grep -q '^tungral-desktop (' /sys/kernel/security/apparmor/profiles; then fail 'profile still loaded'; fi
         # The file allowlist of the strictest profile must still let both sandboxes start.
         [[ ! -e /etc/tungral/active ]] || fail 'unexpected preset'
-        echo tinfoil-max >/etc/tungral/active
+        echo strict >/etc/tungral/active
         systemctl stop user@1000.service
         # A stop job can complete even if the manager timed out and was killed.
         systemctl show -p Result --value user@1000.service | grep -Fx success
@@ -769,7 +769,7 @@ RULE
         echo SCRUB_OK ;;
     gvisor)
         tungral sandbox runtimes
-        tungral sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/guest-probe
+        tungral sandbox run --profile strict --vm gvisor -- /usr/bin/guest-probe
         tungral-isolated /usr/bin/echo AUTO_OK ;;
     browsers)
         # Each installed browser through its wrapper, as the test user with access to /dev/kvm.

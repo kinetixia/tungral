@@ -134,7 +134,7 @@ enum Action {
     Doctor(diagnostics::Doctor),
     /// Preview or select the default profile. Kernel settings are opt-in.
     Apply {
-        /// Select balanced, developer, tinfoil-max or amnesia.
+        /// Select balanced, developer, strict or amnesia.
         #[arg(long)]
         profile: String,
         /// Confirm profile selection and any requested sysctl writes.
@@ -870,7 +870,7 @@ mod tests {
             "apparmor reload",
             "apparmor conflicts --root /tmp/stage",
             "sandbox run --vm auto -- /usr/bin/true",
-            "sandbox run --profile tinfoil-max --vm gvisor -- /usr/bin/true",
+            "sandbox run --profile strict --vm gvisor -- /usr/bin/true",
             "session-harden --commit",
             "session-harden --rollback",
             "session-harden --status",
