@@ -74,14 +74,20 @@ pub fn mounts() -> Value {
     for dir in DIRS {
         paths.insert(dir, mount(dir).ok().map(|(_, secure)| secure));
     }
-    let state = if paths.values().any(Option::is_none) {
-        "unknown"
-    } else if paths.values().all(|v| *v == Some(true)) {
-        "active"
-    } else {
-        "incomplete"
-    };
+    let state = mount_state(&paths.values().copied().collect::<Vec<_>>());
     json!({"state":state,"protected":paths,"scope":"current mount namespace"})
+}
+
+fn mount_state(protected: &[Option<bool>]) -> &'static str {
+    if protected.contains(&None) {
+        "unknown"
+    } else if !protected.contains(&Some(false)) {
+        "active"
+    } else if protected.contains(&Some(true)) {
+        "incomplete"
+    } else {
+        "off"
+    }
 }
 
 fn undo(layers: &mut Layers, path: &Path) -> Result<()> {
@@ -449,6 +455,16 @@ mod tests {
             assert_ne!(current, initial);
         }
         Ok(())
+    }
+
+    #[test]
+    fn an_unused_mount_policy_is_not_incomplete() {
+        let (on, off) = (Some(true), Some(false));
+        assert_eq!(mount_state(&[on, on, on]), "active");
+        assert_eq!(mount_state(&[on, off, on]), "incomplete");
+        assert_eq!(mount_state(&[off, off, off]), "off");
+        assert_eq!(mount_state(&[off, None, off]), "unknown");
+        assert_eq!(mount_state(&[on, None, on]), "unknown");
     }
 
     #[test]

@@ -112,6 +112,7 @@
 - Restore temporary mount policy before uninstall and check additional login and environment files.
 - Keep PipeWire confined during session trials, separate sandbox construction from the manager and diagnose missing session profiles.
 - Load the LSM policy on Linux 6.15 and later, where the parent field of a kernfs node has another name.
+- Report an unused temporary mount policy as `off`. `incomplete` now means that only some directories are protected.
 - Permit private FUSE mounts below the user runtime directory under session labels.
 - Allow the user session bus to query AppArmor permissions when the kernel mediates D-Bus messages.
 - Let bubblewrap and gVisor set up their namespaces under the session file allowlist of tinfoil-max.

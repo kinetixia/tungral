@@ -557,7 +557,7 @@ Use an administrative console for full visibility. The absence of sshd is inappl
 
 ## Temporary directories and startup files
 
-Run `sudo tungral mount-policy --commit` from a local console. The command keeps Debian's existing tmp.mount and overlays each directory with a restricted bind mount for this boot. Check `--status` and use `--rollback` to remove only recorded mount IDs. Close busy files first. A reboot clears all layers. Run before starting user sessions. Review nested mounts first.
+Run `sudo tungral mount-policy --commit` from a local console. The command keeps Debian's existing tmp.mount and overlays each directory with a restricted bind mount for this boot. Check `--status` and use `--rollback` to remove only recorded mount IDs. The state is `active` when all three directories are restricted, `incomplete` when only some are and `off` when none is. Close busy files first. A reboot clears all layers. Run before starting user sessions. Review nested mounts first.
 
 Package hooks may need executable scratch space. For trusted maintenance use a private mount namespace, for example `sudo systemd-run --wait --pipe --collect -p TemporaryFileSystem=/var/tmp:rw,nosuid,nodev,mode=1777 -E TMPDIR=/var/tmp /usr/sbin/update-initramfs -u`. Check free RAM first. The same arrangement can run apt-get upgrade or dkms autoinstall. Review hooks that use a fixed /tmp path separately.
 

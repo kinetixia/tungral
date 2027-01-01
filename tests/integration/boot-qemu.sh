@@ -21,13 +21,22 @@ tree=$(realpath "$1") target=$(realpath "$2")
 shift 2
 cases=("$@")
 (( ${#cases[@]} )) || cases=(attest unsigned modified recovery locked root-mismatch)
+for tool in gpg mke2fs openssl python3 qemu-system-x86_64 veritysetup; do
+    command -v "$tool" >/dev/null || { echo "Missing host command: $tool" >&2; exit 2; }
+done
 if [[ -n ${KEEP:-} ]]; then work=$KEEP; mkdir -p "$work"; else work=$(mktemp -d); fi
 work=$(realpath "$work")
 pids=()
+preparing=1
 export GNUPGHOME=$work/gnupg
 # shellcheck disable=SC2317
 cleanup() {
-    local pid
+    local rc=$? pid log
+    if (( rc && preparing )); then
+        log=$(find "$work/logs" -type f -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2-)
+        echo "Preparing the boot images failed with exit $rc${log:+, end of ${log##*/}:}" >&2
+        [[ -z $log ]] || tail -n 5 "$log" >&2
+    fi
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     gpgconf --kill gpg-agent || true
     [[ -n ${KEEP:-} ]] || rm -rf -- "${work:?}"
@@ -44,7 +53,8 @@ chmod 1777 "$root/tmp"
 # Commands of the tree run with its own /dev and /proc in a private mount namespace.
 # shellcheck disable=SC2016
 tree_run=(unshare -m --propagation private bash -c 'set -e; mount -t proc proc "$0/proc"; mount --rbind /dev "$0/dev"
-    mount --bind "$1" "$0/mnt"; mount -o remount,bind,ro "$0/mnt"; shift; exec chroot "$0" "$@"' "$root" "$src")
+    mount --bind "$1" "$0/mnt"; mount -o remount,bind,ro "$0/mnt"; shift
+    exec env -u TMPDIR chroot "$0" "$@"' "$root" "$src")
 in_tree() { "${tree_run[@]}" "$@"; }
 kernel=$(basename "$root"/boot/vmlinuz-*)
 version=${kernel#vmlinuz-}
@@ -192,7 +202,7 @@ expect() { # case, fixed strings that its console log must hold
     done
 }
 state_file() { in_tree debugfs -R "cat $1" /tmp/out/state.img; }
-failed=0
+failed=0 preparing=0
 for case in "${cases[@]}"; do
     case $case in
         attest)

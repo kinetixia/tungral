@@ -108,4 +108,4 @@ sudo tests/integration/guest-image.sh tree boot WORK
 sudo tests/integration/boot-qemu.sh WORK/boot "$PWD/target"
 ```
 
-`boot-qemu.sh` needs the release build in `target`, and on the host `veritysetup` (package `cryptsetup-bin`) and `mke2fs` to build the images.
+`boot-qemu.sh` needs the release build in `target`, and on the host `veritysetup` (package `cryptsetup-bin`), `mke2fs`, `gpg`, `openssl` and `python3`. It names a missing command before it starts and prints the end of the last log if the images cannot be built.
