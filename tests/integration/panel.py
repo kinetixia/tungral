@@ -1,6 +1,5 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0
-"""Run GTK4 on a private Xvfb display."""
 from concurrent.futures import Future
 import importlib.util
 import json
@@ -76,7 +75,6 @@ base = {**window.report, "sample_boot_seconds": float(Path("/proc/uptime").read_
         "lsm": {"denied_bpf_load": 4, "denied_ptrace_attach": 0}}
 rows = shown(base)
 assert rows["BPF LSM"] == "enforce, sample 2 s old", rows
-# A state that is not enforced reads as such, with its reasons.
 degraded = shown({**base, "lsm": None, "lsm_mode": None, "lsm_sample_age_seconds": None,
                   "lsm_state": "degraded", "lsm_issues": ["HIGH: bpf is not in the active LSM list"]})
 assert degraded["BPF LSM"] == "Degraded: not enforced\nHIGH: bpf is not in the active LSM list", degraded
@@ -95,7 +93,6 @@ assert window.profile.get_text() == "Profile invalid"
 rows = shown({**base, "sample_boot_seconds": base["sample_boot_seconds"] - 60})
 assert "(stale, 6" in rows["Interface wg0"] and window.notice.get_text().startswith("Stale:"), rows
 assert not any(button.get_sensitive() for button in window.radios.values())
-# A report that failed as a whole, and a single missing key.
 rows = shown({"schema": 1, "error": "status-unavailable", "source": "daemon", "workload": base["workload"]})
 assert rows["Interface wg0"] == "Unknown: status-unavailable", rows
 assert rows["Synthetic workload"].startswith(base["workload"]["state"]), rows
@@ -119,7 +116,6 @@ for confirmed, said in ((True, "Confirmed by the desktop."), (False, "Not confir
                             "unconfirmed": [], "grid_search": "no_prompt_found"})
     assert text == f"Lock requested. Accepted by logind. {said} No Grid prompt found.", text
 
-# The emergency request starts while every worker is busy, and closing the window keeps it.
 with tempfile.TemporaryDirectory() as directory:
     calls, stub = Path(directory, "calls"), Path(directory, "cli")
     report = json.dumps({"lock_accepted": True, "lock_confirmed": None, "confirmed": [],
@@ -141,6 +137,5 @@ with tempfile.TemporaryDirectory() as directory:
     window.close()
     follower.join(10)
     release.set()
-    # Three presses during one run: that run and one more.
     assert calls.read_text().splitlines() == ["panic --wipe", "end"] * 2, calls.read_text()
 print("GTK OK")

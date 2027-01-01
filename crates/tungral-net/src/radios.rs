@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! What the kernel, NetworkManager and BlueZ say about each kind of radio.
 use crate::cached::Cache;
 use anyhow::{Result, ensure};
 use rustix::time::{ClockId, clock_gettime};
@@ -7,8 +6,6 @@ use serde_json::{Map, Value, json};
 use std::{fs, io::ErrorKind, path::Path, process::Command};
 use tungral_kernel::probe;
 
-/// The rfkill types that are reported, each with the kernel class that lists its devices.
-/// UWB has no class, so only a switch shows it.
 const KINDS: [(&str, Option<&str>); 6] = [
     ("wlan", Some("ieee80211")),
     ("bluetooth", Some("bluetooth")),
@@ -22,14 +19,11 @@ pub fn known(kind: &str) -> bool {
     KINDS.iter().any(|(name, _)| *name == kind)
 }
 
-/// Soft and hard block of one switch, or what kept them from being read.
 type Switch = std::result::Result<(bool, bool), &'static str>;
 
 const GONE: &str = "an rfkill switch has no attributes";
 const HIDDEN: &str = "a Wi-Fi device of another network namespace cannot be read";
 
-/// sysfs hides the attributes of a phy in another network namespace but keeps the class link.
-/// None when the switch was removed meanwhile.
 fn hidden(entry: &Path) -> Option<&'static str> {
     match fs::read_link(entry) {
         Ok(target) if target.components().any(|c| c.as_os_str() == "ieee80211") => Some(HIDDEN),
@@ -40,7 +34,6 @@ fn hidden(entry: &Path) -> Option<&'static str> {
 
 struct Switches {
     of_kind: Vec<Switch>,
-    /// A switch of unknown kind, or an unlisted directory, may belong to any kind.
     missed: Option<&'static str>,
 }
 
@@ -61,7 +54,6 @@ fn switches(class: &Path, kind: &str) -> Switches {
     };
     let entries = match fs::read_dir(class) {
         Ok(entries) => entries,
-        // Without rfkill in the kernel there is no switch.
         Err(e) if e.kind() == ErrorKind::NotFound => return found,
         Err(_) => {
             found.missed = Some("the rfkill switches cannot be listed");
@@ -96,7 +88,6 @@ fn switches(class: &Path, kind: &str) -> Switches {
     found
 }
 
-/// Device names in a kernel class, empty when the kernel has no such class.
 fn devices(class: &Path) -> std::result::Result<Vec<String>, &'static str> {
     match fs::read_dir(class) {
         Ok(entries) => entries
@@ -108,7 +99,6 @@ fn devices(class: &Path) -> std::result::Result<Vec<String>, &'static str> {
     }
 }
 
-/// `off` only when every switch of the kind is blocked. `on` when one is known to be unblocked.
 fn judge(sys: &Path, kind: &str, class: Option<&str>) -> Value {
     let Switches { of_kind, missed } = switches(&sys.join("rfkill"), kind);
     let mut reason = missed.or_else(|| of_kind.iter().find_map(|s| s.err()));
@@ -150,7 +140,6 @@ fn judge(sys: &Path, kind: &str, class: Option<&str>) -> Value {
     })
 }
 
-/// A property of a service that already runs. The call never starts one.
 fn property(service: &str, path: &str, interface: &str, name: &str) -> Option<bool> {
     let out = probe::output(
         Command::new("/usr/bin/busctl")
@@ -166,7 +155,6 @@ fn property(service: &str, path: &str, interface: &str, name: &str) -> Option<bo
     }
 }
 
-/// Whether NetworkManager has the radio enabled, or BlueZ an adapter powered.
 fn powered(kind: &str) -> Option<std::result::Result<bool, &'static str>> {
     let manager = |name| {
         property(
@@ -183,7 +171,6 @@ fn powered(kind: &str) -> Option<std::result::Result<bool, &'static str>> {
         "bluetooth" => {
             let adapters = devices(Path::new("/sys/class/bluetooth")).ok()?;
             let mut any = None;
-            // Connections are listed as hci0:N, adapters as hciN.
             for adapter in adapters.iter().filter(|name| !name.contains(':')) {
                 let path = format!("/org/bluez/{adapter}");
                 match property("org.bluez", &path, "org.bluez.Adapter1", "Powered") {
@@ -197,7 +184,6 @@ fn powered(kind: &str) -> Option<std::result::Result<bool, &'static str>> {
     }
 }
 
-/// What a change of a radio shows in without asking a service: the switches and the adapters.
 fn signature(sys: &Path) -> String {
     let mut parts: Vec<String> = devices(&sys.join("rfkill"))
         .unwrap_or_default()
@@ -214,8 +200,6 @@ fn signature(sys: &Path) -> String {
 
 type Powered = Option<std::result::Result<bool, &'static str>>;
 
-/// NetworkManager answers for both Wi-Fi and mobile radios. One that did not answer is not
-/// asked again in the same report, as every call would wait for its limit.
 fn once(kind: &str, silent: &mut Option<&'static str>, ask: impl FnOnce() -> Powered) -> Powered {
     let manager = matches!(kind, "wlan" | "wwan");
     if manager && let Some(why) = *silent {
@@ -250,7 +234,6 @@ pub fn report() -> Value {
                     || once(kind, &mut silent, || powered(kind)),
                 );
                 radio["powered_sample_boot_seconds"] = json!(asked / 1000);
-                // A cached answer counts too.
                 once(kind, &mut silent, || answer)
             });
             match answer {
@@ -266,7 +249,6 @@ pub fn report() -> Value {
 
 fn allowed(class: &Path, kind: &str, on: bool) -> Result<()> {
     let found = switches(class, kind);
-    // NetworkManager and BlueZ can switch their radios off without an rfkill switch.
     let service = !on && matches!(kind, "wlan" | "wwan" | "bluetooth");
     ensure!(
         !found.of_kind.is_empty() || found.missed.is_some() || service,
@@ -279,7 +261,6 @@ fn allowed(class: &Path, kind: &str, on: bool) -> Result<()> {
     Ok(())
 }
 
-/// Refuse a request that cannot succeed before anything is changed.
 pub fn check(kind: &str, on: bool) -> Result<()> {
     allowed(Path::new("/sys/class/rfkill"), kind, on)
 }
@@ -338,7 +319,6 @@ mod tests {
         let refused = allowed(&sys.join("rfkill"), "nfc", true).unwrap_err();
         assert!(refused.to_string().contains("hard blocked"));
         assert!(allowed(&sys.join("rfkill"), "nfc", false).is_ok());
-        // A switch that cannot be read is never taken for a blocked one.
         switch(sys, "rfkill1", "nfc", "what", "0");
         assert_eq!(nfc()["state"], "unknown");
         assert!(nfc()["reason"].is_string() && nfc()["soft_blocked"].is_null());

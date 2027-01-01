@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Check Grid entry, terminal handling and GPG decryption in private terminals.
-
-All keys and data are synthetic and live in a temporary directory."""
 import os
 import re
 import shutil
@@ -30,7 +27,6 @@ def spawn(command, args, env):
 
 
 def prompt(process):
-    """Wait for a prompt and return the layout that goes with it."""
     process.expect_exact("Row and column")
     rows = ROW.findall(process.before)
     cells = "".join(row[::2] for row in rows[-10:])
@@ -87,7 +83,6 @@ def check_cancel(env):
 
 
 def check_screen(env):
-    """The layouts stay on the alternate screen and history is never erased."""
     process = spawn(BIN, ["grid", "setup"], env)
     output = []
     for _ in range(2):
@@ -164,7 +159,6 @@ def check_input(env):
     assert "Code not accepted" not in process.before
     for code in ("95", "99", "7", "123", "1x", "ab"):
         rejected(code, 1)
-    # Arrows, function keys, keypad, modifiers, Alt and a bracketed paste with an Enter inside.
     for sequence in ("\x1b[A", "\x1b[D", "\x1bOP", "\x1b[15~", "\x1b[1;5C", "\x1b[[A", "\x1bf",
                      "\x1b\x1b[B", "\x1b[200~42\r\x0300\r\x1b[201~"):
         process.send(sequence)
@@ -186,7 +180,6 @@ def check_input(env):
 
 
 def signalled(env, number, args, redirect=""):
-    """Send one signal to a waiting prompt and compare the terminal settings around it."""
     script = f'stty -g; "$@" {redirect}; echo "rc=$?"; stty -g'
     process = spawn("sh", ["-c", script, "sh", BIN, *args], env)
     settings = r"([0-9a-f]+(?::[0-9a-f]*){10,})\r\n"
@@ -211,7 +204,6 @@ def check_signals(env):
 
 
 class Gpg:
-    """A synthetic key pair in its own GnuPG home."""
 
     def __init__(self, root, env):
         self.root = root
@@ -235,7 +227,6 @@ class Gpg:
         return str(sealed)
 
     def unlocked(self, sealed):
-        """True when the file opens without a passphrase."""
         return self.run("--pinentry-mode", "error", "--decrypt", sealed, ok=False).returncode == 0
 
     def warm(self, sealed):
@@ -263,7 +254,6 @@ def check_cache(gpg):
     plain = (gpg.root / "secret").read_bytes()
     out = gpg.root / "out"
 
-    # A redirected stdout receives the exact bytes and no key stays unlocked.
     assert finish(decrypt(gpg, secret, PASSPHRASE, f'>"{out}"')) == (0, None)
     assert out.read_bytes() == plain
     assert not gpg.unlocked(secret), "the passphrase stayed cached after decryption"
@@ -292,7 +282,6 @@ def check_cache(gpg):
 
 
 def check_terminal_output(gpg):
-    # Long runs of three and four byte characters are split across pipe reads.
     wide = "a" + "\u6f22" * 3000 + "\U0001f642" * 2000 + "\n"
     hostile = (b"BEGIN\nosc \x1b]52;c;eHl6\x07\x1b]0;title\x07\n"
                b"csi \x1b[2J del\x7f nul\x00 bs\x08 cr\rX crlf\r\n"
@@ -303,7 +292,6 @@ def check_terminal_output(gpg):
                 + "tab\tc1 \\u{9b} bidi \\u{202e}\\u{2066}\\u{200f}\\u{61c} ok \u017c\u00f3\u0142\u0107\n".encode()
                 + b"bad \\x9b\\xff\\xc3 end\n" + wide.encode() + b"END\\x0d")
     sealed = gpg.encrypt("hostile", hostile)
-    # Without a running agent GPG starts one, which must not hold the output pipe open.
     gpg.kill()
     process = decrypt(gpg, sealed, PASSPHRASE)
     process.expect(pexpect.EOF)
@@ -315,7 +303,6 @@ def check_terminal_output(gpg):
 
 
 def running(path):
-    """GPG processes that still work on the given file."""
     found = []
     for entry in Path("/proc").glob("[0-9]*"):
         try:
@@ -328,7 +315,6 @@ def running(path):
 
 
 def check_interrupted_output(gpg):
-    """Act while GPG still has plaintext for a terminal that is not being read."""
     large = gpg.encrypt("large", b"BEGIN\n" + (b"x" * 79 + b"\n") * 20000)
 
     process = decrypt(gpg, large, PASSPHRASE)
@@ -344,7 +330,6 @@ def check_interrupted_output(gpg):
     assert not running(large), "GPG outlived Grid"
     assert not gpg.unlocked(large), "the passphrase stayed cached after SIGTERM"
 
-    # An agent that stops answering after decryption makes the whole command fail.
     process = decrypt(gpg, large, PASSPHRASE)
     process.expect_exact("BEGIN")
     agent = gpg.agent_pid()
@@ -387,7 +372,6 @@ def cooked(process):
     return flags & termios.ECHO and flags & termios.ICANON
 
 
-# A child of Grid, or a service of the user manager where one runs.
 def guards():
     found = set()
     for entry in Path("/proc").glob("[0-9]*"):
@@ -402,10 +386,8 @@ def guards():
 
 def check_killed(gpg):
     secret = gpg.encrypt("killed", b"synthetic\n" * 100000)
-    # The shell stays the session leader, as at a real prompt.
     command = ["-c", '"$0" grid decrypt "$1" >"$2"; sleep 20', BIN, secret]
 
-    # During entry. Another program unlocks the key while it is typed.
     process = spawn("sh", [*command, "/dev/null"], gpg.env)
     enter(process, "x7")
     gpg.warm(secret)
@@ -416,7 +398,6 @@ def check_killed(gpg):
     for stale in (Path(gpg.env["XDG_RUNTIME_DIR"]) / "tungral").glob("grid-*.sock"):
         stale.unlink()
 
-    # The terminal is gone together with Grid, as after a logout or a killed scope.
     before = guards()
     process = spawn("sh", [*command, "/dev/null"], gpg.env)
     enter(process, "x7")
@@ -432,7 +413,6 @@ def check_killed(gpg):
     for stale in (Path(gpg.env["XDG_RUNTIME_DIR"]) / "tungral").glob("grid-*.sock"):
         stale.unlink()
 
-    # During GPG, which blocks on an output nobody reads and holds an unlocked key.
     fifo = gpg.root / "fifo"
     os.mkfifo(fifo)
     reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
@@ -456,7 +436,6 @@ def check_killed(gpg):
 
 
 def ask_to_stop(directory, pid):
-    """Send the request that panic sends to one prompt and return its answer."""
     with socket.socket(socket.AF_UNIX) as peer:
         peer.settimeout(10)
         peer.connect(str(Path(directory) / "tungral" / f"grid-{pid}.sock"))
@@ -466,7 +445,6 @@ def ask_to_stop(directory, pid):
 def check_two_prompts(env):
     other = Path(env["XDG_RUNTIME_DIR"]) / "other"
     other.mkdir(mode=0o700)
-    # Two prompts share a runtime directory, the third one has its own.
     runtimes = [env["XDG_RUNTIME_DIR"], env["XDG_RUNTIME_DIR"], str(other)]
     prompts = []
     for directory in runtimes:
@@ -481,7 +459,6 @@ def check_two_prompts(env):
 
 def check_cancel_during_gpg(gpg):
     secret = gpg.encrypt("cancelled", b"synthetic\n" * 100000)
-    # GPG has the passphrase and blocks on an output that nobody reads.
     fifo = gpg.root / "fifo"
     os.mkfifo(fifo)
     reader = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)
@@ -495,7 +472,6 @@ def check_cancel_during_gpg(gpg):
         decrypting = [c for c in children if Path(f"/proc/{c}/comm").read_text() == "gpg\n"]
         assert decrypting, children
         assert ask_to_stop(gpg.env["XDG_RUNTIME_DIR"], process.pid) == b"\x01"
-        # The answer follows the end of GPG and the flush.
         assert not Path(f"/proc/{decrypting[0]}").exists()
         assert not gpg.unlocked(secret)
         process.expect_exact("GPG was ended")
@@ -509,7 +485,6 @@ CHECKS = [check_entry, check_cancel, check_screen, check_scrollback, check_input
 GPG_CHECKS = [check_cache, check_terminal_output, check_interrupted_output, check_stuck_agent,
               check_killed, check_cancel_during_gpg]
 
-# Optional check names after the binary select a subset.
 names = [check.__name__ for check in CHECKS + GPG_CHECKS]
 selected = sys.argv[2:] or names
 if unknown := sorted(set(selected) - set(names)):

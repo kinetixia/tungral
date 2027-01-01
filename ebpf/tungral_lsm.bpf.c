@@ -5,7 +5,6 @@
 #include <bpf/bpf_core_read.h>
 #include "policy.h"
 
-// Linux internal access mode from include/linux/ptrace.h, distinct from READ.
 #define PTRACE_MODE_ATTACH 0x02
 
 struct {
@@ -30,7 +29,6 @@ static __always_inline void count(__u32 key)
         __sync_fetch_and_add(value, 1);
 }
 
-// Check both the executable and the system service context in the initial namespaces.
 struct super_block { __u32 s_dev; } __attribute__((preserve_access_index));
 struct inode {
     unsigned long i_ino;
@@ -42,7 +40,6 @@ struct path { void *mnt; void *dentry; } __attribute__((preserve_access_index));
 struct file { struct path f_path; struct inode *f_inode; } __attribute__((preserve_access_index));
 struct mm_struct { struct file *exe_file; } __attribute__((preserve_access_index));
 struct kernfs_node { struct kernfs_node *parent; const char *name; } __attribute__((preserve_access_index));
-// Linux 6.15 renamed the parent field. CO-RE ignores the suffix and matches the running kernel.
 struct kernfs_node___renamed { struct kernfs_node *__parent; } __attribute__((preserve_access_index));
 struct cgroup { int level; struct kernfs_node *kn; } __attribute__((preserve_access_index));
 struct css_set { struct cgroup *dfl_cgrp; } __attribute__((preserve_access_index));
@@ -102,7 +99,6 @@ static __always_inline int trusted(void)
         __u32 key = i;
         struct identity *id = bpf_map_lookup_elem(&loaders, &key);
         if (id && id->device == dev && id->inode == ino) {
-            // The helper reports the global tgid, including inside nested PID namespaces.
             if (i == MONITOR_SLOT)
                 return monitor_service(task);
             return (bpf_get_current_pid_tgid() >> 32) == 1;
@@ -111,7 +107,6 @@ static __always_inline int trusted(void)
     return 0;
 }
 
-// Only the low 32 bits identify the caller's real UID. Never override a denial.
 static __always_inline int restrict_operation(int prior, __u32 denied)
 {
     if (prior)
@@ -150,7 +145,6 @@ static __always_inline int check_bpf(int cmd, int prior)
     return cmd == BPF_PROG_LOAD ? restrict_operation(prior, CNT_DENIED_LOAD) : prior;
 }
 
-// The loader selects the variant matching the kernel's BTF argument count.
 SEC("lsm/bpf")
 int bpf3(__u64 *ctx) { return check_bpf(ctx[0], ctx[3]); }
 
@@ -179,8 +173,6 @@ int kernel_files(__u64 *ctx)
     return ctx[3];
 }
 
-// Resolve the file in the task's mount namespace. A Tungral workload sees
-// the pinned project as /work, never as the original host directory.
 struct linux_binprm { struct file *file; } __attribute__((preserve_access_index));
 
 #define STARTS(p, s) (bpf_strncmp((p), sizeof(s) - 1, (s)) == 0)

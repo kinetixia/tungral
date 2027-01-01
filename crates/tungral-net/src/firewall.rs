@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Load the nftables policy, keep it across reboots on request and open timed portal exceptions.
 use crate::apt;
 
 pub mod egress;
@@ -27,7 +26,6 @@ use tungral_kernel::{
 const NFT: &str = "/usr/sbin/nft";
 const NFT_LIMIT: u32 = 30;
 const TIME_ACCOUNTS: [&str; 3] = ["systemd-timesync", "_chrony", "ntpsec"];
-/// Sets whose contents the saved policy carries. Portal exceptions are never saved.
 const SAVED_SETS: [&str; 4] = [
     "offline_uids",
     "forward_from",
@@ -44,10 +42,8 @@ pub enum Request<'a> {
         persist: bool,
         allow_blocked_sources: bool,
         allow_remote: bool,
-        /// Minutes after which the previous rules return unless the caller confirms.
         trial: Option<u8>,
     },
-    /// What the timer of a trial runs.
     TrialRestore,
     NoPersist,
     Offline {
@@ -60,14 +56,12 @@ pub enum Request<'a> {
     },
 }
 
-/// A program that `timeout` ends after `seconds`, and kills five seconds later if it stays.
 pub(crate) fn limited(program: &str, seconds: u32) -> Command {
     let mut command = Command::new("/usr/bin/timeout");
     command.args(["--kill-after=5", &seconds.to_string(), program]);
     command
 }
 
-/// Fails with the reason when the limit ended the program.
 pub(crate) fn in_time(status: ExitStatus, program: &str, seconds: u32) -> Result<()> {
     ensure!(
         !matches!(status.code(), Some(124 | 137)) && status.signal() != Some(9),
@@ -76,8 +70,6 @@ pub(crate) fn in_time(status: ExitStatus, program: &str, seconds: u32) -> Result
     Ok(())
 }
 
-/// The output of a program under a time limit, with untranslated messages. Within a report the
-/// limit is that of the report.
 pub(crate) fn output(program: &str, seconds: u32, args: &[&str]) -> Result<Output> {
     let mut command = Command::new(program);
     command.args(args).env("LC_ALL", "C");
@@ -133,7 +125,6 @@ fn valid_interface(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
 }
 
-/// The elements of one set as nft input.
 pub(crate) fn elements(set: &str, listing: &Value) -> Result<Vec<String>> {
     let found = listing["nftables"]
         .as_array()
@@ -168,7 +159,6 @@ pub(crate) fn add(set: &str, members: &[String]) -> String {
     )
 }
 
-/// The members of the time sets: the service accounts that exist here, and root for ntpsec.
 fn time_accounts() -> Result<(Vec<String>, Vec<String>)> {
     let mut uids = Vec::new();
     let mut port_uids = Vec::new();
@@ -204,7 +194,6 @@ fn with_time(text: &str, (uids, port_uids): &(Vec<String>, Vec<String>)) -> Stri
     )
 }
 
-/// Container and virtual machine networking stops under a forward policy of drop.
 fn forwarding_notice() -> Option<String> {
     let mut found = Vec::new();
     for (path, name) in [
@@ -235,8 +224,6 @@ fn forwarding_notice() -> Option<String> {
     })
 }
 
-/// A table loaded by an earlier version has `offline_uids` without ranges, and nft cannot
-/// change the type of a set in place. It is replaced in the same transaction with its members.
 fn upgraded(policy: String) -> Result<String> {
     let Ok(listed) = listing(&["list", "set", "inet", "tungral", "offline_uids"]) else {
         return Ok(policy);
@@ -289,7 +276,6 @@ fn commit(tunnel: bool, persist: bool, allow_blocked_sources: bool) -> Result<()
     Ok(())
 }
 
-/// Whether the loaded table is the committed policy. None when nft cannot tell.
 fn committed(tunnel: bool) -> Option<bool> {
     committed_state(table_loaded(), tunnel, output_chain)
 }
@@ -323,7 +309,6 @@ fn portal(interface: &str, minutes: u8) -> Result<()> {
     );
     let tunnel =
         is_tunnel(&output_chain().context("The Tungral firewall is not loaded or cannot be read")?);
-    // Delete before adding: an existing element keeps its old timeout.
     let element = format!("element inet tungral portal_ifs {{ \"{interface}\"");
     nft(
         &format!("add {element} }}\ndelete {element} }}\nadd {element} timeout {minutes}m }}\n"),
@@ -337,14 +322,12 @@ fn portal(interface: &str, minutes: u8) -> Result<()> {
     Ok(())
 }
 
-/// The unit name behind a portal timer of this interface.
 fn portal_unit<'a>(timer: &'a str, interface: &str) -> Option<&'a str> {
     let unit = timer.strip_suffix(".timer")?;
     let (_, rest) = unit.strip_prefix("tungral-portal-")?.split_once('-')?;
     (rest == interface).then_some(unit)
 }
 
-/// The quoted string that `busctl` prints for a string property or an object path.
 fn quoted(args: &[&str]) -> Result<String> {
     let output = Command::new("/usr/bin/busctl").args(args).output()?;
     ensure!(
@@ -357,8 +340,6 @@ fn quoted(args: &[&str]) -> Result<String> {
     Ok(value.context("Unexpected output of busctl")?.to_owned())
 }
 
-/// What to set on the link to get back its DNSOverTLS and DNSSEC. resolved reports the value in
-/// effect, so one that equals the global setting is restored as the default.
 fn link_modes(interface: &str) -> Result<[String; 2]> {
     const NAME: &str = "org.freedesktop.resolve1";
     const ROOT: &str = "/org/freedesktop/resolve1";
@@ -379,9 +360,6 @@ fn link_modes(interface: &str) -> Result<[String; 2]> {
     Ok([mode("DNSOverTLS")?, mode("DNSSEC")?])
 }
 
-/// Let the link's DHCP server answer names in clear text for as long as the exception lasts.
-/// The restore job is scheduled first, so it runs even when this command is killed. A reboot
-/// drops the settings themselves, which resolved keeps for the running system only.
 fn portal_resolver(interface: &str, minutes: u8) -> Result<()> {
     let succeeds = |program: &str, args: &[&str]| -> Result<bool> {
         Ok(Command::new(program).args(args).status()?.success())
@@ -391,8 +369,6 @@ fn portal_resolver(interface: &str, minutes: u8) -> Result<()> {
         println!("systemd-resolved is not running, so no resolver setting was changed.");
         return Ok(());
     }
-    // An earlier exception is ended first, so that the settings read below are not its own.
-    // Every run has its own unit name, because a finished transient unit can linger.
     let timers = Command::new("/usr/bin/systemctl")
         .args([
             "list-units",
@@ -530,8 +506,6 @@ pub fn run(request: Request) -> Result<()> {
     }
 }
 
-/// The objects of one table listing by kind and name, without handles and set members.
-/// The rules of a chain keep their order.
 fn canonical(listing: &Value) -> Option<BTreeMap<String, Vec<Value>>> {
     let mut objects = BTreeMap::<String, Vec<Value>>::new();
     for item in listing["nftables"].as_array()? {
@@ -554,7 +528,6 @@ fn canonical(listing: &Value) -> Option<BTreeMap<String, Vec<Value>>> {
     Some(objects)
 }
 
-/// What the loaded table has beyond a shipped policy and what it lacks.
 fn differences(live: &Value, expected: &Value) -> Option<Vec<String>> {
     let (live, expected) = (canonical(live)?, canonical(expected)?);
     let mut found = Vec::new();
@@ -572,7 +545,6 @@ fn differences(live: &Value, expected: &Value) -> Option<Vec<String>> {
     Some(found)
 }
 
-/// The listing that a policy file gives in an empty network namespace of its own.
 fn expected(path: &str) -> Option<Value> {
     let script = r#""$0" -f "$1" && exec "$0" -j -n list table inet tungral"#;
     let output = probe::bounded(
@@ -625,8 +597,6 @@ fn compare(live: &Value, shipped: &[(&str, Option<Value>)]) -> Value {
     report
 }
 
-/// The chain policies of the loaded table and whether its rules are exactly those of a shipped
-/// policy. `state` is `match`, `differs`, `absent` or `unknown`. Needs root.
 pub fn evidence() -> Value {
     let unread = |reason: &str| json!({"input":null,"forward":null,"output":null,"state":"unknown","reason":reason});
     match table_loaded() {
@@ -646,7 +616,6 @@ pub fn evidence() -> Value {
     compare(&live, &shipped)
 }
 
-/// None for a part means that it could not be read.
 fn state_warnings(
     saved: Option<bool>,
     loaded: Result<bool, &'static str>,
@@ -670,7 +639,6 @@ fn state_warnings(
     warnings
 }
 
-/// Whether the saved text still describes the loaded table: same tunnel rule, same set members.
 fn saved_is_current() -> Option<bool> {
     let saved = fs::read_to_string(FIREWALL).ok()?;
     if is_tunnel(&saved) != is_tunnel(&output_chain()?) {
@@ -688,7 +656,6 @@ fn saved_is_current() -> Option<bool> {
     Some(true)
 }
 
-/// The members of one set in a saved policy. A repeated element counts once, as in the kernel.
 fn saved_elements(saved: &str, set: &str) -> Vec<String> {
     let prefix = format!("add element inet tungral {set} {{ ");
     let mut members: Vec<String> = saved
@@ -705,7 +672,6 @@ fn is_tunnel(rules: &str) -> bool {
     rules.contains("oifname != \"wg0\" drop")
 }
 
-/// Whether the table is there, or the warning that says why this cannot be told.
 fn table_loaded() -> Result<bool, &'static str> {
     if !Path::new(NFT).exists() {
         return Err("Loaded firewall policy: state unknown: /usr/sbin/nft is not installed");
@@ -740,7 +706,6 @@ pub fn warnings() -> Vec<&'static str> {
     ]))
     .is_ok_and(|out| out.status.success());
     let mut warnings = state_warnings(saved, loaded, failed);
-    // After a failed load the closed fallback is in place, which has nothing to compare.
     if saved == Some(true) && loaded == Ok(true) && !failed {
         match saved_is_current() {
             Some(true) => {}
@@ -799,7 +764,6 @@ mod tests {
             Some(table(&[lo.clone(), drop.clone()], 1, json!([]))),
         )];
         let judge = |live: &Value| compare(live, &shipped)["state"].clone();
-        // Handles and set members are not part of the policy.
         let live = table(&[lo.clone(), drop.clone()], 40, json!([1000]));
         assert_eq!(judge(&live), "match");
         assert_eq!(compare(&live, &shipped)["input"], "drop");
@@ -854,7 +818,6 @@ mod tests {
     fn saved_members_are_read_back() {
         let saved = add("forward_from", &["\"a\"".into(), "\"b\"".into()]);
         assert_eq!(saved_elements(&saved, "forward_from"), ["\"a\"", "\"b\""]);
-        // commit writes the recorded accounts and then the live set, which holds them too.
         assert_eq!(
             saved_elements(&saved.repeat(2), "forward_from"),
             ["\"a\"", "\"b\""]

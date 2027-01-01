@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""CLI checks that require no administrator privileges."""
 import configparser
 import json
 import os
@@ -25,14 +24,12 @@ def invoke(*args, ok=True):
 
 
 def report(*args):
-    """A report that names failed checks exits 3, a complete one 0."""
     process = subprocess.run([BIN, *args], text=True, capture_output=True, timeout=120)
     result = json.loads(process.stdout)
     assert process.returncode == (3 if result["errors"] else 0), (args, result["errors"], process.stderr)
     return result
 
 
-# A caller that ignores SIGCHLD must not make the exit status of a helper unreadable.
 def ignoring_children():
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)
 
@@ -41,7 +38,6 @@ found = [json.loads(subprocess.run([BIN, "status", "--json"], text=True, capture
                                    preexec_fn=prepare).stdout)["errors"] for prepare in (None, ignoring_children)]
 assert found[0] == found[1], found
 
-# Throwaway /etc and /var/lib in a private namespace. Nothing reaches the host.
 NAMESPACE = ["unshare", "--user", "--map-root-user", "--mount", "--propagation", "private", "sh", "-c"]
 SCRIPT = """mount -t tmpfs tmpfs /etc && mount -t tmpfs tmpfs /var/lib && mkdir /etc/tungral || exit 125
 cat >/etc/tungral/amnesia.conf && chmod 644 /etc/tungral/amnesia.conf || exit 125
@@ -75,7 +71,6 @@ def check_saved_requests():
         code, _, error, after = private(edited, "amnesia", "off")
         assert after == edited, ("local edit deleted", edited)
         assert code != 0 and "/etc/tungral/amnesia.conf" in error, error
-    # A saved request without the mounts it asks for is not protection.
     code, out, error, _ = private(header + "tungral_absent 1000 1000\n" + boot, "amnesia", "status")
     report = json.loads(out)
     assert report.get("state") == "degraded" and report["issues"], ("presence reported", report)
@@ -95,13 +90,10 @@ EDITED = "# local rule\n* hard core 0\n"
 
 
 def template(path):
-    """The installed text of a managed file, without the introductory line of the source."""
-    return (ROOT / "configs" / path).read_text().split("\n", 1)[1]
+    return (ROOT / "configs" / path).read_text()
 
 
 def session_harden(option, setup="", reload=0, pattern="core"):
-    """Run session-harden on an empty /etc with a stub in place of systemctl. The running
-    core_pattern is a private file, so the one of the host is never written."""
     with tempfile.TemporaryDirectory() as work:
         stub = Path(work) / "systemctl"
         stub.write_text(f"#!/bin/sh\nexit {reload}\n")
@@ -151,10 +143,8 @@ def check_session_policy():
     assert result[4:] == ("ABSENT", "core"), result
     for setup in (managed_drop_in + "\n" + managed_limits, managed_drop_in, managed_limits, ""):
         assert session_harden("--rollback", setup)[:3] == (0, "ABSENT", "ABSENT"), setup
-    # An installation from v0.2.0 has only the drop-in.
     assert session_harden("--commit", managed_drop_in)[:3] == (0, drop_in, limits)
 
-    # Both or neither.
     code, a, b, error = session_harden("--commit", reload=1)[:4]
     assert (code != 0, a, b) == (True, "ABSENT", "ABSENT"), (a, b, error)
     code, a, b, error = session_harden("--commit", managed_drop_in, reload=1)[:4]
@@ -189,7 +179,6 @@ def platform_key(subject):
 
 
 def audit_fixture(variables, vulnerabilities, cmdline):
-    """Audit with private firmware variables, CPU vulnerability reports and command line."""
     with tempfile.TemporaryDirectory() as work:
         base = Path(work)
         for folder, files in (("efivars", variables), ("vulnerabilities", vulnerabilities)):
@@ -281,7 +270,6 @@ def check_boot_evidence():
 
 
 def check_partial_reports():
-    """An invalid profile and a stalled systemctl and loginctl leave the other readings."""
     if not (Path("/usr/bin/loginctl").is_file() and Path("/usr/bin/systemctl").is_file()):
         print("SKIP: no loginctl to replace, partial reports not checked", file=sys.stderr)
         return
@@ -357,7 +345,6 @@ def check_attestation_unit():
 
 
 def check_markdown():
-    """Both formats list the same controls with the same mappings and statuses."""
     rows = json.loads(invoke("audit", "--cis", "--stig"))["controls"]
     table = [line.split(" | ") for line in invoke("audit", "--cis", "--stig", "--markdown").splitlines()
              if line.startswith("| TG-")]
@@ -368,7 +355,6 @@ def check_markdown():
 
 
 def audit_rows(setup, namespace):
-    """Audit rows after a setup script, in a private namespace."""
     script = f'{setup}\nexec "$0" audit --cis'
     process = subprocess.run([*namespace, script, BIN], text=True, capture_output=True, timeout=60)
     assert process.returncode == 0, process.stderr
@@ -402,7 +388,6 @@ def check_firewall_row():
 
 
 def check_account_acl():
-    """A read ACL on the password file leaves its mode safe."""
     namespace = ["unshare", "--mount", "--propagation", "private", "sh", "-c"]
     setup = """mount -t tmpfs tmpfs /etc && chmod 755 /etc || exit 125
 for f in passwd group; do echo root:x:0:0:r:/root:/bin/sh > /etc/$f && chmod 644 /etc/$f || exit 125; done

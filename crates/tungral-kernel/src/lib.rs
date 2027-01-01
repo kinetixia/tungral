@@ -93,19 +93,16 @@ pub fn read(path: impl AsRef<Path>) -> Option<String> {
     fs::read_to_string(path).ok().map(|s| s.trim().to_owned())
 }
 
-/// The words that the kernel reads as its own parameters. Everything after `--` goes to init.
 pub(crate) fn kernel_words(cmd: &str) -> impl Iterator<Item = &str> {
     cmd.split_ascii_whitespace()
         .take_while(|&word| word != "--")
 }
 
-/// The kernel treats `-` and `_` in a parameter name as the same character.
 pub(crate) fn parameter(word: &str) -> String {
     let name = word.split_once('=').map_or(word, |(name, _)| name);
     name.replace('-', "_")
 }
 
-/// Linux 6.12 applies the last value it knows of `mitigations=`.
 fn mitigations_off(cmd: &str) -> bool {
     kernel_words(cmd).fold(false, |off, word| match word {
         "mitigations=off" => true,
@@ -114,9 +111,7 @@ fn mitigations_off(cmd: &str) -> bool {
     })
 }
 
-/// True when Linux 6.12 discards the requested mitigation because of another parameter.
 fn overridden(cmd: &str, key: &str) -> bool {
-    // The x86 option search used for these two does not stop at `--`.
     let present = |word| cmd.split_ascii_whitespace().any(|w| w == word);
     match key {
         "pti" => {
@@ -145,13 +140,11 @@ pub(crate) fn boot_matches(cmd: &str, flag: &str) -> bool {
         && !overridden(cmd, &key)
 }
 
-/// The data of a UEFI global variable, without its four attribute bytes.
 fn efi_variable(dir: &Path, name: &str) -> Option<Vec<u8>> {
     let mut value = fs::read(dir.join(format!("{name}-{EFI_GLOBAL}"))).ok()?;
     (value.len() > 4).then(|| value.split_off(4))
 }
 
-/// Subjects of published test keys, as ASCII or UTF-16 certificate strings.
 fn test_subject(key: &[u8]) -> bool {
     ["DO NOT TRUST", "DO NOT SHIP"].iter().any(|subject| {
         let ascii = subject.as_bytes().to_vec();
@@ -164,7 +157,6 @@ fn test_subject(key: &[u8]) -> bool {
     })
 }
 
-/// None while a part cannot be read and no other part has already failed.
 fn secure_boot(dir: &Path) -> Option<String> {
     let flag = |name| match efi_variable(dir, name)?.as_slice() {
         [value] => Some(*value),
@@ -172,7 +164,6 @@ fn secure_boot(dir: &Path) -> Option<String> {
     };
     let enabled = flag("SecureBoot");
     let setup = flag("SetupMode");
-    // An EFI_SIGNATURE_LIST header alone is 28 bytes.
     let test_key = efi_variable(dir, "PK")
         .filter(|key| key.len() > 28)
         .map(|key| test_subject(&key));
@@ -194,8 +185,6 @@ fn secure_boot(dir: &Path) -> Option<String> {
     ))
 }
 
-/// "none", or the files in which the kernel does not report the CPU as safe.
-/// None when the reports cannot be read.
 fn cpu_vulnerabilities(dir: &Path) -> Option<String> {
     let (mut vulnerable, mut unknown) = (Vec::new(), Vec::new());
     let (mut count, mut unread) = (0, false);
@@ -247,7 +236,6 @@ fn root_verity_in(mounts: &str, blocks: &Path) -> Option<bool> {
     let block = blocks.join(fields.get(2)?);
     match fs::read_to_string(block.join("dm/uuid")) {
         Ok(uuid) => Some(verity_mapping(ro, uuid.trim())),
-        // A block device without a dm directory is no device-mapper mapping.
         Err(e) if e.kind() == ErrorKind::NotFound && block.is_dir() => Some(false),
         Err(_) => None,
     }
@@ -273,25 +261,20 @@ fn check(control: &str, expected: &str, actual: Option<String>) -> Check {
     }
 }
 
-/// True when `actual` is at least as strict as the baseline value of `key`.
 pub(crate) fn meets(key: &str, actual: u64, target: u64) -> bool {
     match key {
         "vm.mmap_min_addr" => actual >= target,
-        // 1 enables every SysRq function. Other values are a mask of the enabled ones.
         "kernel.sysrq" => actual != 1 && actual & !target == 0,
         _ => actual == target,
     }
 }
 
-/// Return the percentage of passing kernel and boot checks, rounded down.
-/// Missing observations count toward the total. An empty set scores zero.
 pub fn score(checks: &[Check]) -> usize {
     (100 * checks.iter().filter(|c| c.passed).count())
         .checked_div(checks.len())
         .unwrap_or_default()
 }
 
-/// The number of a path of the form `/dev/tpmrmN` or `/dev/tpmN`.
 pub fn tpm_index(path: &str) -> Option<u8> {
     let name = path.strip_prefix("/dev/tpm")?;
     let number = name.strip_prefix("rm").unwrap_or(name);
@@ -301,8 +284,6 @@ pub fn tpm_index(path: &str) -> Option<u8> {
         .then(|| number.parse().ok())?
 }
 
-/// The kernel gives a TPM that was added again the next free number, because a holder of the
-/// removed one such as IMA keeps the old number. The lowest number with a node is used.
 fn first_tpm(present: impl Fn(&str) -> bool) -> Option<String> {
     (0..16)
         .flat_map(|n| [format!("/dev/tpmrm{n}"), format!("/dev/tpm{n}")])
@@ -368,7 +349,6 @@ pub fn audit() -> Result<Value> {
         "none",
         cpu_vulnerabilities(Path::new(VULNERABILITIES)),
     ));
-    // A measurement does not depend on the profile. Launches refuse an invalid one.
     let profile = selected(None).map_or_else(
         |e| {
             let reason = format!("{e:#}");
@@ -383,7 +363,6 @@ pub fn audit() -> Result<Value> {
     )
 }
 
-/// Suppress conventional core files in the process and its descendants.
 pub fn disable_core_dumps() -> Result<()> {
     use rustix::process::{Resource, Rlimit, setrlimit};
     setrlimit(
@@ -523,7 +502,6 @@ mod tests {
         assert_eq!(cpu_vulnerabilities(path).as_deref(), Some("none"));
         fs::create_dir(path.join("mds")).unwrap();
         assert_eq!(cpu_vulnerabilities(path), None);
-        // A known failure is reported even when another file cannot be read.
         fs::write(path.join("spectre_v1"), "Vulnerable: barriers only\n").unwrap();
         fs::write(
             path.join("srbds"),

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Temporary mount restrictions and read-only inventory of login entry points.
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use serde_json::{Value, json};
@@ -210,7 +209,7 @@ pub fn mount_policy(s: Switch) -> Result<()> {
 pub struct Startup {
     #[arg(value_parser=["baseline","verify","diff","status","rollback"])]
     action: String,
-    /// Local login name. Defaults to the account that invoked sudo.
+    #[arg(help = "Local login name. Defaults to the account that invoked sudo")]
     #[arg(long)]
     user: Option<String>,
     #[arg(long)]

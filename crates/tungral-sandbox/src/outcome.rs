@@ -1,17 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! What the supervisor knows about a launch: whether the program was started, and if not, where
-//! the launch ended. It is written to the runtime directory, which the program cannot reach.
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{fs, os::unix::process::ExitStatusExt, path::Path, process::ExitStatus};
 
 const OUTCOME: &str = "outcome";
-/// bwrap reports an exit code only for a command that it executed.
 pub const BWRAP_STATUS: &str = "bwrap-status";
-/// Bound into the native sandbox for the confinement step alone. Landlock denies it to the program.
 pub const CONFINE_REPORT: &str = "report";
-/// runsc writes here only the errors that end it.
 pub const RUNSC_LOG: &str = "runsc.log";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +15,6 @@ pub enum Stage {
     Cgroup,
     Setup,
     Sandbox,
-    /// The runtime ended without a status of the program, after it had started.
     Runtime,
 }
 
@@ -43,7 +37,6 @@ pub struct Failure {
     pub detail: String,
 }
 
-/// No failure means that the program ran and the status is its own.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub status: i32,
@@ -73,8 +66,6 @@ impl Outcome {
     }
 }
 
-/// runsc exits with 128 for its own errors and also passes a program's 128 through. Only its
-/// error log tells the two apart.
 pub fn runsc_failure(dir: &Path, status: ExitStatus) -> Option<Failure> {
     if let Some(signal) = status.signal() {
         return Some(Failure {
@@ -91,7 +82,6 @@ pub fn runsc_failure(dir: &Path, status: ExitStatus) -> Option<Failure> {
     if status.code() != Some(128) {
         return None;
     }
-    // The sentry and the launcher both append here, without a newline between their entries.
     let errors: Vec<String> = serde_json::Deserializer::from_str(&log)
         .into_iter::<Value>()
         .map_while(Result::ok)
@@ -102,7 +92,6 @@ pub fn runsc_failure(dir: &Path, status: ExitStatus) -> Option<Failure> {
         return None;
     }
     let detail = errors.join("; ");
-    // runsc names the step that failed. Without one of these it failed while waiting.
     let starting = ["creating container", "starting container"]
         .iter()
         .any(|step| detail.contains(step));

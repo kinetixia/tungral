@@ -1,5 +1,4 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-/* The header bar and its buttons belong to the GTK theme, so text and button rules stay inside the page. */
 window { background: linear-gradient(140deg, #16322f, #10171e 50%, #171a28); }
 .page, .audit { color: #eef4f4; }
 .page { padding: 24px; }

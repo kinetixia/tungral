@@ -1,4 +1,3 @@
-# This profile selects the sandbox. Configure volatile mounts separately with tungral amnesia on.
 name = "amnesia"
 backend = "gvisor"
 memory_mib = 1024

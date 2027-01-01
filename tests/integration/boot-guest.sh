@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Runs as a service inside the guest of boot-qemu.sh. Result lines start with "TG|".
 set -u
 exec >/dev/console 2>&1
 say() { echo "TG| $*"; }
@@ -109,7 +108,6 @@ case $phase in
     quote
     readers after-new-quote
     say "nodes $(stat -c '%n %U:%G %a' /dev/tpm* | tr '\n' ' ')"
-    # Without the resource manager node the raw device is used, which has its own instance.
     rm /dev/tpmrm*
     quote
     readers raw-after-quote
@@ -125,7 +123,6 @@ case $phase in
             echo freeze >/sys/power/state || say 'suspend failed'
         fi
     }
-    # Without the timer nothing renews the result, so the readers see what the suspend did to it.
     systemctl stop tungral-attest.timer
     quote
     readers before-suspend
@@ -136,7 +133,6 @@ case $phase in
     quote
     record before-second-suspend
     before=$(cat /run/tungral-attest/status.json)
-    # The resume unit is started by systemd's suspend, not by a write to /sys/power/state.
     mkdir -p /run/systemd/sleep.conf.d /run/systemd/system/suspend.target.wants
     printf '[Sleep]\nSuspendState=freeze\n' >/run/systemd/sleep.conf.d/tgtest.conf
     ln -s "$(systemctl show -p FragmentPath --value tungral-attest-resume.service)" /run/systemd/system/suspend.target.wants/

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Volatile storage: the request for the next boot and the evidence that it holds in this one.
 use super::{Store, history, managed::change};
 use crate::{kernel_words, parameter};
 use anyhow::{Context, Result, bail, ensure};
@@ -28,10 +27,8 @@ const LIMIT: usize = 256;
 const RECOVERY: &str = "tungral.recovery=1";
 const SCRUB: &str = "tungral-memory-wipe.service";
 const MARKER: &str = "tungral-amnesia-degraded.service";
-/// Stops a boot whose volatile home is missing.
 const CHECK: &str = "tungral-volatile-home.service";
 const UNITS: &str = "/etc/systemd/system";
-/// The source name that the boot generator gives its mounts.
 const VOLATILE: &str = "tungral-volatile";
 
 #[derive(Debug, PartialEq)]
@@ -42,7 +39,6 @@ struct Home {
 }
 
 impl Home {
-    /// The boot generator requires exactly one passwd row for the login, spelled like the request.
     fn listed(&self, passwd: &str) -> bool {
         let rows: Vec<Vec<&str>> = passwd
             .lines()
@@ -68,14 +64,12 @@ fn uuid(id: &str) -> bool {
         })
 }
 
-/// The content of the config file. v0.2.0 saved no boot line.
 struct Request {
     home: Option<Home>,
     boot: Option<String>,
 }
 
 impl Request {
-    /// Only text that renders back byte for byte is managed. Anything else belongs to someone else.
     fn parse(text: &str) -> Option<Self> {
         let mut lines = text.strip_prefix(HEADER)?.lines();
         let home = match lines.next()? {
@@ -138,7 +132,6 @@ fn home_spec(uid: u32, passwd: &str) -> Result<Home> {
     bail!("No matching local account")
 }
 
-/// Without tmpfs noswap the next boot would stop in emergency mode. The context is never mounted.
 fn noswap_supported() -> Result<()> {
     let context = fsopen("tmpfs", FsOpenFlags::FSOPEN_CLOEXEC)
         .context("Cannot probe the kernel for tmpfs noswap")?;
@@ -193,8 +186,6 @@ fn remove_request(store: &Store, path: &Path) -> Result<()> {
     change(store, path, "amnesia", None, needed, || Ok(()))
 }
 
-/// Move a file that `remove_request` refuses out of the way. The boot then sees no request.
-/// Returns the new name, or None when the file was an ordinary request and is removed.
 fn set_aside(store: &Store, path: &Path) -> Result<Option<PathBuf>> {
     let ours = saved(path, geteuid().as_raw())
         .is_none_or(|s| s.text.is_some_and(|text| Request::parse(&text).is_some()));
@@ -223,7 +214,6 @@ fn set_aside(store: &Store, path: &Path) -> Result<Option<PathBuf>> {
     history::record(store, "amnesia", &keys, false, rename, || Some(gone())).map(Some)
 }
 
-/// `aside` applies to a removal and returns the new name of a file that Tungral did not write.
 pub fn amnesia(enable: bool, home: bool, aside: bool) -> Result<Option<PathBuf>> {
     ensure!(geteuid().is_root(), "Administrator privileges required");
     let path = Path::new(CONFIG);
@@ -262,7 +252,6 @@ pub fn amnesia(enable: bool, home: bool, aside: bool) -> Result<Option<PathBuf>>
     save_request(&Store::host()?, path, home, noswap_supported).map(|()| None)
 }
 
-/// What exists at the config path. `text` is None when it is not a readable regular file.
 struct Saved {
     text: Option<String>,
     safe: bool,
@@ -290,7 +279,6 @@ fn saved(path: &Path, owner: u32) -> Option<Saved> {
     })
 }
 
-/// Metadata of the directory that a lookup of a path lands on.
 #[derive(Clone, Copy)]
 struct Node {
     device: (u32, u32),
@@ -338,7 +326,6 @@ fn query_units() -> Option<Units> {
     found
 }
 
-/// One mountinfo line.
 struct Entry<'a> {
     id: u64,
     parent: u64,
@@ -355,7 +342,6 @@ fn has(options: &str, flag: &str) -> bool {
     options.split(',').any(|option| option == flag)
 }
 
-/// mountinfo writes space, tab, newline and backslash as three octal digits.
 fn unescape(field: &str) -> String {
     let bytes = field.as_bytes();
     let mut plain = Vec::with_capacity(bytes.len());
@@ -403,7 +389,6 @@ impl<'a> Entry<'a> {
                 ))
     }
 
-    /// An explicit tmpfs size. Zero means unlimited.
     fn limit_kib(&self) -> Option<u64> {
         self.superblock
             .split(',')
@@ -412,8 +397,6 @@ impl<'a> Entry<'a> {
     }
 }
 
-/// The mount that a lookup of `path` lands on. The device number rejects mounts hidden from above
-/// and the parent test picks the top of a stack that shares one device.
 fn visible<'t, 'a>(
     table: &'t [Entry<'a>],
     path: &str,
@@ -426,7 +409,6 @@ fn visible<'t, 'a>(
         .find(|e| !table.iter().any(|o| o.parent == e.id && o.point == path))
 }
 
-/// True when `entry` hangs below the mount `top`. Other mounts under the same name are hidden.
 fn hangs_below(table: &[Entry], entry: &Entry, top: u64) -> bool {
     let mut parent = entry.parent;
     for _ in 0..table.len() {
@@ -472,7 +454,6 @@ fn mounted(found: Option<(&Entry, Node)>, protected: bool) -> Value {
     }))
 }
 
-/// Homes that this boot keeps in memory, from a mount table. None when there is no table to read.
 pub fn temporary_homes(mountinfo: Option<&str>) -> Option<Vec<String>> {
     let table = mountinfo.filter(|text| !text.is_empty())?;
     Some(
@@ -486,10 +467,8 @@ pub fn temporary_homes(mountinfo: Option<&str>) -> Option<Vec<String>> {
     )
 }
 
-/// The block device behind a swap entry.
 struct Device {
     name: String,
-    /// Where zram may write its pages back to.
     backing: Option<String>,
     dm_uuid: String,
     dm_name: String,
@@ -531,7 +510,6 @@ struct Swap {
     persistent: bool,
 }
 
-/// True when every crypttab line of the mapping draws a new key from the kernel at each start.
 fn random_key(crypttab: &str, name: &str) -> bool {
     let rows: Vec<Vec<&str>> = crypttab
         .lines()
@@ -549,7 +527,6 @@ fn random_key(crypttab: &str, name: &str) -> bool {
         })
 }
 
-/// The kernel's reading of a boolean parameter. An unknown word changes nothing.
 fn kernel_bool(value: &str) -> Option<bool> {
     match value.as_bytes() {
         [b'y' | b'Y' | b't' | b'T' | b'1', ..] | [b'o' | b'O', b'n' | b'N', ..] => Some(true),
@@ -558,7 +535,6 @@ fn kernel_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// Memory that can outlive the volatile mounts, judged from the fields of a status report.
 pub fn residue_warnings(report: &Value) -> Vec<String> {
     let mut found: Vec<String> = report["swap"]
         .as_array()
@@ -590,7 +566,6 @@ pub fn residue_warnings(report: &Value) -> Vec<String> {
     found
 }
 
-/// Everything the report is judged from.
 struct Facts {
     config: Option<Saved>,
     boot: String,
@@ -600,7 +575,6 @@ struct Facts {
     passwd: String,
     swaps: String,
     devices: BTreeMap<String, Device>,
-    /// None when the file exists and cannot be read.
     crypttab: Option<String>,
     kernel_config: Option<String>,
     power_state: Option<String>,
@@ -610,7 +584,6 @@ struct Facts {
     units: Option<Units>,
 }
 
-/// Device paths in /proc/swaps use the same octal escapes as mountinfo.
 fn swap_rows(swaps: &str) -> impl Iterator<Item = (String, &str)> {
     swaps.lines().skip(1).filter_map(|line| {
         let mut fields = line.split_ascii_whitespace();
@@ -619,7 +592,6 @@ fn swap_rows(swaps: &str) -> impl Iterator<Item = (String, &str)> {
     })
 }
 
-/// A missing file reads as empty, which counts as missing evidence.
 fn text(path: &str) -> Result<String> {
     match fs::read(path) {
         Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
@@ -714,7 +686,6 @@ impl Facts {
             .collect()
     }
 
-    /// The last value on the command line wins over the default the kernel was built with.
     fn init_on_free(&self) -> Option<bool> {
         let set = kernel_words(&self.cmdline)
             .filter(|word| parameter(word) == "init_on_free")
@@ -730,7 +701,6 @@ impl Facts {
         })
     }
 
-    /// None when the kernel's sleep states cannot be read.
     fn hibernation(&self, swaps: &[Swap]) -> Option<bool> {
         let states = self.power_state.as_deref()?;
         let locked = ["[integrity]", "[confidentiality]"]
@@ -748,14 +718,11 @@ impl Facts {
         self.cmdline.split_ascii_whitespace().any(|t| t == RECOVERY)
     }
 
-    /// The saved request, unless its file is unsafe or is not one that Tungral wrote.
     fn request(&self) -> Option<Request> {
         let config = self.config.as_ref().filter(|config| config.safe)?;
         Request::parse(config.text.as_deref()?)
     }
 
-    /// Why nobody may log in during this boot: a home was to be volatile and writes to it would
-    /// reach the disk. Everything else that is wrong with the storage is left to the report.
     fn login_block(&self) -> Option<String> {
         self.config.as_ref().filter(|_| !self.recovery())?;
         let Some(request) = self.request() else {
@@ -764,7 +731,6 @@ impl Facts {
                  home was to be volatile."
             ));
         };
-        // A request saved during this boot takes effect at the next one.
         let home = request
             .home
             .filter(|_| request.boot.as_ref() != Some(&self.boot))?;
@@ -826,7 +792,6 @@ impl Facts {
             ));
         }
 
-        // Path, size percentage, exact mode (None means private), owner and group.
         let mut volatile = vec![
             ("/tmp".to_owned(), 25, Some(0o1777), 0, 0),
             ("/var/tmp".into(), 15, Some(0o1777), 0, 0),
@@ -878,7 +843,6 @@ impl Facts {
             } else {
                 issues.push(format!("{path} is not a separate mount."));
             }
-            // Direct children of /run/user are judged below as login directories.
             let submounts = table.iter().filter(|e| {
                 path != "/run/user"
                     && e.point
@@ -962,7 +926,6 @@ impl Facts {
         let residue = json!({"swap":swaps,"init_on_free":self.init_on_free()});
         issues.extend(residue_warnings(&residue));
 
-        // After `off` the previous boot policy stays live until the reboot.
         let leftover = scrub == Some("active")
             || ["/tmp", "/var/tmp"].iter().all(|path| {
                 find(path).is_some_and(|(e, _)| e.fstype == "tmpfs" && has(e.superblock, "noswap"))
@@ -994,7 +957,6 @@ pub fn status() -> Result<Value> {
     Ok(Facts::gather()?.report())
 }
 
-/// Whether sulogin lets anyone in with this shadow file. It refuses a locked root account.
 fn root_can_sign_in(shadow: &str) -> bool {
     shadow
         .lines()
@@ -1003,7 +965,6 @@ fn root_can_sign_in(shadow: &str) -> bool {
         .is_some_and(|password| !password.starts_with(['!', '*']))
 }
 
-/// What to know before the next boot can be stopped: a closed emergency console needs another way.
 pub fn console_warning() -> Option<&'static str> {
     let shadow = fs::read_to_string("/etc/shadow").unwrap_or_default();
     (!root_can_sign_in(&shadow)).then_some(
@@ -1021,26 +982,20 @@ fn unit_property(unit: &str, name: &str) -> Option<String> {
     out.status.success().then(|| text.trim().to_owned())
 }
 
-/// Fail before anyone can log in when a home was to be volatile and is not. The unit that runs
-/// this then replaces the boot with the emergency console.
 pub fn check_home() -> Result<()> {
     let (reason, off) = match Facts::gather() {
         Ok(facts) => match facts.login_block() {
-            // A file that Tungral did not write is kept under another name.
             Some(reason) if facts.request().is_none() => {
                 (reason, "tungral amnesia off --set-aside")
             }
             Some(reason) => (reason, "tungral amnesia off"),
             None => return Ok(()),
         },
-        // A boot that cannot be judged does not go on either.
         Err(e) => (
             format!("The storage cannot be inspected: {e:#}."),
             "tungral amnesia off",
         ),
     };
-    // The unit runs before sysinit.target. Afterwards someone may be working, for example when an
-    // upgrade brought the unit, and the emergency console would end their session.
     if unit_property("sysinit.target", "ActiveState").as_deref() == Some("active") {
         eprintln!(
             "{reason} The system is already up, so it is not stopped. The next boot stops unless \
@@ -1048,7 +1003,6 @@ pub fn check_home() -> Result<()> {
         );
         return Ok(());
     }
-    // A splash screen would cover the message.
     let mut splash = Command::new("/usr/bin/plymouth");
     let _ = crate::probe::bounded(splash.args(["--wait", "quit"]), crate::probe::HELPER);
     eprintln!(
@@ -1068,7 +1022,6 @@ pub fn check_home() -> Result<()> {
              After logging in, run\n  sudo {off}\nto use the home on the disk, and restart."
         );
     }
-    // Without an emergency console nothing would replace the boot, so it is held here instead.
     let unavailable = ["emergency.target", "emergency.service"]
         .iter()
         .any(|unit| unit_property(unit, "LoadState").is_some_and(|state| state != "loaded"));
@@ -1122,7 +1075,6 @@ mod tests {
         }
     }
 
-    /// A later boot than the request, with every mount in place.
     fn healthy() -> Facts {
         Facts {
             config: request("alice 1000 1001", EARLIER),
@@ -1167,7 +1119,6 @@ mod tests {
         move |facts| facts.mountinfo = text
     }
 
-    /// Adds mounts and sets the device that a lookup of `path` then reports.
     fn over(lines: &str, path: &str, device: (u32, u32)) -> impl FnOnce(&mut Facts) {
         let (lines, path) = (lines.to_owned(), path.to_owned());
         move |facts| {
@@ -1370,7 +1321,6 @@ mod tests {
         );
         assert_eq!(report["mounts"].as_object().unwrap().len(), 4);
         assert_eq!(report["user_runtime"]["/run/user/1000"]["protected"], true);
-        // v0.2.0 saved no boot line.
         active(&with(|f| {
             f.config.as_mut().unwrap().text = Some(format!("{HEADER}alice 1000 1001\n"));
         }));
@@ -1405,7 +1355,6 @@ mod tests {
         });
         active(&report);
 
-        // `off` in a live boot: the scrub unit or the mounts remain.
         let report = with(|f| f.config = None);
         assert_eq!(report["state"], "pending_reboot");
         assert_eq!(report["configured"], false);
@@ -1441,7 +1390,6 @@ mod tests {
         let report = with(|f| f.config.as_mut().unwrap().safe = false);
         degraded(&report, "root-owned regular file");
         assert_eq!(report["requested"], true);
-        // An unsafe file is not a pending request.
         let report = with(|f| {
             f.config = request("none", BOOT);
             f.config.as_mut().unwrap().safe = false;
@@ -1476,7 +1424,6 @@ mod tests {
         let mount = "/home/alice rw,nosuid,nodev - tmpfs tmpfs rw,size=300000k,noswap";
         assert_eq!(block(&|_| ()), None);
         assert_eq!(block(&|f| f.config = None), None);
-        // Without a requested home nothing is hidden on the disk.
         assert_eq!(
             block(&|f| {
                 f.config = request("none", EARLIER);
@@ -1484,7 +1431,6 @@ mod tests {
             }),
             None
         );
-        // It cannot be told whether a home was requested.
         for text in [Some("alice\n".to_owned()), None] {
             let config = |f: &mut Facts| {
                 f.config = Some(Saved {
@@ -1515,7 +1461,6 @@ mod tests {
             assert_ne!(table, MOUNTS);
             blocked(block(&|f| f.mountinfo = table.clone()), reason);
         }
-        // Another file system on top is what programs see.
         blocked(
             block(&|f| {
                 over(
@@ -1526,7 +1471,6 @@ mod tests {
             }),
             "not a temporary",
         );
-        // A request from this boot, and the way back in.
         for edit in [
             (|f: &mut Facts| f.config = request("alice 1000 1001", BOOT)) as fn(&mut Facts),
             |f| f.cmdline += " tungral.recovery=1",
@@ -1539,7 +1483,6 @@ mod tests {
                 None
             );
         }
-        // Reported, but nothing of the home itself reaches the disk.
         for table in [
             MOUNTS.replacen("size=250000k,", "", 1),
             format!("{MOUNTS}50 34 254:16 / /home/alice/disk rw - ext4 /dev/vdb rw\n"),
@@ -1585,7 +1528,6 @@ mod tests {
         assert_eq!(set_aside(&store, &file).unwrap(), Some(kept(2)));
         assert!(kept(2).symlink_metadata().unwrap().is_symlink());
         assert_eq!(fs::read_to_string(kept(1)).unwrap(), "local setting\n");
-        // A request of ours is removed, whatever its mode, and nothing is no error.
         put(&file, &format!("{HEADER}none\n"), 0o666);
         assert_eq!(set_aside(&store, &file).unwrap(), None);
         assert_eq!(set_aside(&store, &file).unwrap(), None);
@@ -1664,14 +1606,12 @@ mod tests {
             &with(over(bare, "/tmp", (0, 40))),
             "/tmp is mounted without noswap",
         );
-        // A complete mount stacked on a weak one is what programs see.
         active(&with(|f| {
             mounts("size=250000k,noswap", "size=250000k")(f);
             f.mountinfo +=
                 "40 30 0:40 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw,size=250000k,noswap\n";
             f.nodes.get_mut("/tmp").unwrap().device = (0, 40);
         }));
-        // A bind of the same file system on top, listed first, decides the flags.
         let report = with(|f| {
             f.mountinfo = format!(
                 "41 30 0:30 / /tmp rw,nodev - tmpfs tmpfs rw,size=250000k,noswap\n{MOUNTS}"
@@ -1682,7 +1622,6 @@ mod tests {
         let report = with(over(disk, "/tmp", (254, 1)));
         degraded(&report, "/tmp is ext4 instead of tmpfs");
         assert_eq!(report["mounts"]["/tmp"]["fstype"], "ext4");
-        // Something mounted over a parent hides the tmpfs completely.
         let report = with(|f| f.nodes.get_mut("/var/tmp").unwrap().device = (254, 1));
         degraded(&report, "/var/tmp is not a separate mount");
         let disk = "43 33 254:16 / /run/user/1000 rw - ext4 /dev/vdb rw\n";
@@ -1715,7 +1654,6 @@ mod tests {
                 "50 30 254:16 / /tmp/my\\040disk rw - ext4 /dev/vdb rw\n",
                 "/tmp/my disk",
             ),
-            // Below another submount.
             (
                 "50 30 0:50 / /tmp/a rw - tmpfs tmpfs rw\n51 50 254:16 / /tmp/a/b rw - ext4 /dev/vdb rw\n",
                 "/tmp/a/b",
@@ -1732,9 +1670,7 @@ mod tests {
             "50 34 254:16 / /home/alice/disk ro - ext4 /dev/vdb rw\n",
             "50 34 254:16 / /home/alice/disk rw - ext4 /dev/vdb ro\n",
             "50 30 0:50 / /tmp/ram rw - tmpfs tmpfs rw\n",
-            // Mounted before the tmpfs, so the tmpfs hides it.
             "50 21 254:16 / /tmp/old rw - ext4 /dev/vdb rw\n",
-            // A sibling name is not below /tmp.
             "50 21 254:16 / /tmpdata rw - ext4 /dev/vdb rw\n",
         ] {
             active(&with(|f| f.mountinfo += line));
@@ -1750,7 +1686,6 @@ mod tests {
         }
     }
 
-    /// Adds one active swap entry and, for a block device, what sysfs says about it.
     fn swapping(path: &str, found: Option<Device>) -> impl FnOnce(&mut Facts) {
         let path = path.to_owned();
         move |facts| {
@@ -1778,7 +1713,6 @@ mod tests {
         let options = "nosuid,nodev - tmpfs tmpfs rw,size=100000k\n";
         let report = with(mounts(options, "nodev - tmpfs tmpfs rw,size=100000k\n"));
         degraded(&report, "/run/user/1000 is mounted without nosuid");
-        // Deeper mounts such as desktop portals are not login directories.
         let report = with(|f| {
             f.mountinfo += "60 33 0:60 / /run/user/1000/doc rw - fuse.portal portal rw\n";
         });
@@ -1790,7 +1724,6 @@ mod tests {
         degraded(&report, "/run/user/1000 cannot be inspected");
     }
 
-    /// A report with noswap on the login directory, so that only the swap entry itself counts.
     fn swap_report(path: &str, found: Option<Device>, edit: impl FnOnce(&mut Facts)) -> Value {
         with(|f| {
             mounts("size=100000k\n", "size=100000k,noswap\n")(f);
@@ -1991,7 +1924,6 @@ mod tests {
         assert_eq!(unescape(r"a\040b\011c\134d\012"), "a b\tc\\d\n");
         assert_eq!(unescape(r"a\9\04"), r"a\9\04");
         assert_eq!(unescape("\\"), "\\");
-        // A parent loop must end.
         let table = [Entry::parse("5 5 0:5 / /tmp/x rw - tmpfs t rw").unwrap()];
         assert!(!hangs_below(&table, &table[0], 1));
     }

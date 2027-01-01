@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# For testing only. Send every TPM command to a dedicated emulator.
 set -euo pipefail
 bin=$(realpath "${1:?specify the path to tungral}")
 work=$(mktemp -d)
@@ -50,7 +49,6 @@ tpm2_pcrextend "11:sha256=$(printf test | sha256sum | cut -d' ' -f1)"
 reject
 grep -Fq '"verified":false' "$work/test.sock.tungral.json"
 
-# A baseline collected over two boots of the emulator covers PCR 13 and 15.
 reboot() {
     tpm2_shutdown -c
     kill "$pid"
@@ -69,7 +67,6 @@ if collect >/dev/null 2>&1; then echo 'Second step accepted without a reboot' >&
 reboot
 collect | grep -q 'Baseline ready'
 grep -qx 'sha256:0,2,4,7,11,12,13,15' new/pcr.list
-# The attestation service reads the baseline under its own account.
 for name in ak.pem pcr.bin pcr.list manifest; do
     [[ $(stat -c %a "new/$name") == 644 ]] || { echo "new/$name is not readable by the service" >&2; exit 1; }
 done
@@ -78,7 +75,6 @@ gpg --batch --detach-sign new/manifest
 attest_new() { "$bin" attest --swtpm "$work/test.sock" --trust "$work/new" >/dev/null 2>&1; }
 attest_new
 cp new/pcr.list list
-# Narrowing or removing the selection, with or without matching values, breaks the signature binding.
 echo 'sha256:0,2,4,7,11,12' > new/pcr.list
 if attest_new; then echo 'Accepted a narrowed selection' >&2; exit 1; fi
 rm new/pcr.list

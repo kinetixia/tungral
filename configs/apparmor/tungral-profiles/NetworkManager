@@ -8,32 +8,24 @@ profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnect
     unix (connect, send, receive) type=stream peer=(addr=none),
     dbus (send, receive) bus=system,
     dbus bind bus=system name=org.freedesktop.NetworkManager,
-    # Has no effect on a kernel without D-Bus mediation, which includes Debian 13.
     audit deny dbus send bus=system path=/org/freedesktop/systemd1{,/**},
     capability net_admin,
     capability net_raw,
     capability net_bind_service,
     capability dac_override,
     capability audit_write,
-    # The sharing server gives up root, and stopping it then needs this.
     capability kill,
     network inet,
     network inet6,
     network netlink,
     network packet,
-    # Directory watches on the resolver and hosts files.
     /{,etc/} r,
     /etc/{hosts,hostname,machine-id,os-release,passwd,group,nsswitch.conf} r,
     /etc/NetworkManager/{,**} r,
     /etc/NetworkManager/system-connections/{,**} rwk,
-    # A replacement file is written next to the target and renamed over it.
     /etc/resolv.conf{,.*} rw,
-    # Gateway checks of a connection with ip-ping-addresses.
     /usr/bin/ping rix,
-    # Reverse lookups for the transient hostname run in this helper.
     /usr/libexec/nm-daemon-helper rix,
-    # WireGuard peer names are resolved in this process. With systemd-resolved
-    # /etc/resolv.conf is a link into /run.
     /etc/host.conf r,
     /run/systemd/resolve/{stub-resolv,resolv}.conf r,
     /usr/lib/NetworkManager/** mr,
@@ -50,15 +42,12 @@ profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnect
     /sys/{bus,class}/ r,
     /sys/{class,devices}/** r,
 
-    # Connection sharing and hotspots start a DHCP and DNS server and load nftables rules.
     /usr/sbin/nft rix,
-    # NAT helper modules for shared connections are optional. Loading modules stays refused.
     deny /usr/bin/kmod x,
     /usr/sbin/dnsmasq Cx -> dnsmasq,
     signal (send) set=(term, kill) peer=tungral-NetworkManager//dnsmasq,
     /run/nm-dnsmasq-*.pid rw,
 
-    # Reading a caller's /proc/PID/stat also asks for ptrace access, which the start time does not need.
     deny ptrace (read),
     audit deny /dev/{mem,kmem,port,tpm*} rw,
     audit deny /sys/kernel/debug{,/,/**} rw,
@@ -76,7 +65,6 @@ profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnect
         capability net_admin,
         capability net_raw,
         capability net_bind_service,
-        # The server gives up root after it has opened its sockets.
         capability setuid,
         capability setgid,
         network inet,
@@ -85,7 +73,6 @@ profile tungral-NetworkManager /usr/sbin/NetworkManager flags=(attach_disconnect
         network packet,
         signal (receive) peer=tungral-NetworkManager,
         /etc/{passwd,group,nsswitch.conf,hosts,ethers,services,protocols,resolv.conf} r,
-        # Closes inherited descriptors by listing them.
         owner /proc/@{pid}/fd/ r,
         /etc/NetworkManager/dnsmasq-shared.d/{,**} r,
         /run/nm-dnsmasq-*.pid rw,

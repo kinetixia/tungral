@@ -1,23 +1,24 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Debian 13 test trees and guest disks from pinned packages.
-#
-# guest-image.sh lock [SET]...         write guest-packages/SET.lock from the signed Debian indexes
-# guest-image.sh tree SET WORK         download, verify and install SET.lock into WORK/SET
-# guest-image.sh disk WORK TARGET BPF  disks for guest-run.py in WORK/disk, from WORK/guest
-#
-# TARGET is a CARGO_TARGET_DIR with release/ binaries of this source tree, BPF its eBPF build.
-# tree and disk need root, debootstrap and curl, run in a private mount namespace and write only
-# below WORK. The gVisor package is the one guest.lock pins. RUNSC names a local copy of it, or
-# "none" to build disks without gVisor.
-# lock uses KEYRING, default the archive keyring of the host.
 set -euo pipefail
 umask 022
 here=$(cd "$(dirname "$0")" && pwd)
 src=${here%/tests/integration}
 # shellcheck source-path=SCRIPTDIR source=guest-lib.sh
 . "$here/guest-lib.sh"
-usage() { sed -n '3,/^set /{/^set /!p}' "$0" >&2; exit 2; }
+usage() {
+    cat >&2 <<'USAGE'
+Usage: guest-image.sh lock [SET]...         write guest-packages/SET.lock from the signed Debian indexes
+       guest-image.sh tree SET WORK         download, verify and install SET.lock into WORK/SET
+       guest-image.sh disk WORK TARGET BPF  disks for guest-run.py in WORK/disk, from WORK/guest
+
+TARGET is a CARGO_TARGET_DIR with release/ binaries of this source tree, BPF its eBPF build.
+tree and disk need root, debootstrap and curl, run in a private mount namespace and write only
+below WORK. RUNSC names a local copy of the gVisor package, or "none" to build disks without it.
+lock uses KEYRING, default the archive keyring of the host.
+USAGE
+    exit 2
+}
 die() { echo "guest-image: $*" >&2; exit 1; }
 packages=$here/guest-packages
 mirror=https://deb.debian.org
@@ -48,7 +49,6 @@ APT
         printf 'deb [signed-by=%s] %s/%s main\n' "$keyring" "$mirror" 'debian trixie' "$keyring" "$mirror" \
             'debian trixie-updates' "$keyring" "$mirror" 'debian-security trixie-security' > "$work/etc/sources.list"
         export APT_CONFIG=$work/apt.conf
-        # A signature or download failure must end the run, not leave an older index in use.
         apt-get update -qq -o APT::Update::Error-Mode=any
         local wanted required
         required=$(apt-cache dumpavail | awk '/^Package:/ { p = $2 } /^(Priority: required|Essential: yes)$/ { print p }' | sort -u)
@@ -70,7 +70,6 @@ APT
                 }
                 END { for (name in version) { print "no download for " name > "/dev/stderr"; bad = 1 }; exit bad }' \
                 "$work/simulated" "$work/uris" | LC_ALL=C sort
-            # The runsc pin is kept by hand: version, SHA-256 and URL of its Debian package.
             if [[ -f $packages/$set.lock ]]; then grep '^@runsc ' "$packages/$set.lock" || true; fi
         } > "$work/lock"
         mv "$work/lock" "$packages/$set.lock"
@@ -80,8 +79,7 @@ APT
     done
 }
 
-# One pinned package. A version that left the mirror is looked for in the archive of old packages.
-fetch() { # debs name version sha256 url stamp
+fetch() {
     local file=$1/${5##*/} old
     if [[ -f $file ]] && echo "$4  $file" | sha256sum --check --status; then return; fi
     old=${5#"$mirror"/}
@@ -128,7 +126,6 @@ tree() {
             printf ' %s %s %s\n' "$(sha256sum < "$file" | cut -d' ' -f1)" "$(stat -c %s "$file")" "${file#"$repo"/dists/trixie/}"
         done
     } > "$repo/dists/trixie/Release"
-    # The local repository has no signature. Every file in it was checked against the lock above.
     debootstrap --variant=minbase --arch=amd64 --no-check-gpg trixie "$root" "file://$repo" > "$work/$set.debootstrap.log" 2>&1 ||
         die "debootstrap failed, see $work/$set.debootstrap.log"
     tree_mounts "$root"
@@ -191,26 +188,22 @@ disk() {
     if [[ ${RUNSC:-} != none ]]; then
         read -r _ version sum url < <(grep '^@runsc ' "$packages/guest.lock") || die 'guest.lock pins no runsc'
         if [[ -z ${RUNSC:-} ]]; then
-            # Kept by version: every release has the same file name.
             RUNSC=$work/debs/runsc_$version.deb
             if ! echo "$sum  $RUNSC" | sha256sum --check --status 2>/dev/null; then
                 curl -fsSL --retry 3 --max-time 600 -o "$RUNSC" "$url" ||
                     die "runsc $version is not available from $url. Give a copy as RUNSC, or RUNSC=none to skip gVisor"
             fi
         fi
-        # The whole package: runsc starts helper programs from gvisor-bin/ next to it.
         echo "$sum  $RUNSC" | sha256sum --check --status || die "RUNSC is not the pinned runsc $version package"
         dpkg-deb -x "$RUNSC" "$stage"
         runsc=$version
     fi
-    # base: Debian only, for the live installation. test: with a staged installation of this tree.
     truncate -s 8G "$out/base.raw"
     mke2fs -q -F -t ext4 -d "$stage" "$out/base.raw"
     qemu-img convert -c -O qcow2 -o compression_type=zstd "$out/base.raw" "$out/base.qcow2"
     rm -f "$out/base.raw"
     DESTDIR=$stage CARGO_TARGET_DIR=$target BPF_BUILD=$bpf bash "$src/scripts/install.sh" > "$out/install.log" 2>&1 ||
         die "staged installation failed, see $out/install.log"
-    # A staged install creates no accounts.
     chroot "$stage" systemd-sysusers /usr/lib/sysusers.d/tungral.conf >> "$out/install.log" 2>&1
     truncate -s 8G "$out/test.raw"
     mke2fs -q -F -t ext4 -d "$stage" "$out/test.raw"

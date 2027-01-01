@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
-# Keep memory for PID 1 and shutdown helpers. Never access physical devices.
-# The record says what this run allocated and wrote, not that memory is clean. It is read after
-# the next boot. Failing to write it must never stop the scrub.
 record=/var/lib/tungral/scrub.record
 previous=/run/tungral-scrub/previous
 boot=$(< /proc/sys/kernel/random/boot_id)
@@ -12,7 +9,6 @@ if [[ ${1:-} == --keep-previous ]]; then
     [[ -e $record ]] || exit 0
     content=$(head -c 512 "$record")
     [[ $content != *"boot=$boot"* ]] || exit 0
-    # Removed before it is shown: a record that stays could later pass for the previous boot's.
     rm -f "$record"
     printf '%s\n' "$content" > "$previous"
     exit 0
@@ -20,7 +16,6 @@ fi
 
 tool=none
 limit=0
-# State, then the bytes written if they are known.
 note() {
     { printf 'boot=%s\nstate=%s\ntool=%s\nbytes=%s\nlimit=%s\n' \
         "$boot" "$1" "$tool" "${2:-unknown}" "$((limit * 1024))" > "$record.new" &&
@@ -50,7 +45,6 @@ else
     command=(/usr/local/bin/tungral ram-wipe "$((limit - 8192))")
 fi
 note started 0
-# Shorter than TimeoutStopSec, so that a scrub that hangs is still recorded.
 rc=0
 (ulimit -v "$limit" && exec timeout --signal=KILL 30 "${command[@]}") || rc=$?
 trap - EXIT

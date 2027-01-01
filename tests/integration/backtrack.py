@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Exercise undo with a mock nftables set without changing the host."""
 import fcntl
 import importlib.util
 import os
@@ -80,7 +79,6 @@ class Changes(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "earlier boot.*stays 2"):
                 rules.change("kernel.kptr_restrict", True, [earlier])
         self.assertEqual(self.value.read_text().strip(), "2")
-        # A begin without an outcome counts only when the live value shows the change.
         begun = dict(record, boot_id="now", id="1", phase="begin", result="begin")
         self.value.write_text("1\n")
         with self.assertRaisesRegex(ValueError, "No matching"):
@@ -90,7 +88,6 @@ class Changes(unittest.TestCase):
         self.assertEqual(self.value.read_text().strip(), "0")
 
     def test_offline_change_does_not_wait_for_its_own_lock(self):
-        """The firewall command locks the audit log, so it must be free while it runs."""
         base = Path(self.tmp.name)
         command = base / "tungral"
         command.write_text(f"""#!{sys.executable}

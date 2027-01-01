@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Take one account off the network. The firewall drops its own sockets, loopback included, so
-//! what is left are services that would act for it over Unix sockets or as helper programs.
 use crate::firewall::{self, listing};
 use anyhow::{Context, Result, bail, ensure};
 use std::{cell::Cell, fs, io::ErrorKind, path::PathBuf, process::Command};
 use tungral_kernel::deployment::managed::{self, FIREWALL, FIREWALL_MARK};
 
 pub(crate) const RECORD: &str = "/etc/tungral/offline";
-/// No double hyphen: the mark also stands in an XML comment.
 const MARK: &str = "Managed by the offline switch of tungral firewall.";
 const DBUS: &str = "/etc/dbus-1/system.d/tungral-offline.conf";
 const TMPFILES: &str = "/etc/tmpfiles.d/tungral-offline.conf";
 const RELEASE: &str = "/run/tungral-offline-release.conf";
 const APT: &str = "/etc/apt/apt.conf.d/90tungral-offline";
-/// Services on the system bus that resolve or fetch for their caller.
 const DESTINATIONS: [&str; 6] = [
     "org.freedesktop.resolve1",
     "org.freedesktop.Avahi",
@@ -22,9 +18,6 @@ const DESTINATIONS: [&str; 6] = [
     "org.freedesktop.GeoClue2",
     "org.freedesktop.Flatpak.SystemHelper",
 ];
-/// Socket directories and helper programs. All are searchable or executable by everyone, so
-/// `r-x` gives back what the account had before. The id mapping helpers are here because a
-/// process under a subordinate UID would not match the firewall set.
 const PATHS: [&str; 9] = [
     "/run/systemd/resolve",
     "/run/avahi-daemon",
@@ -36,10 +29,8 @@ const PATHS: [&str; 9] = [
     "/usr/sbin/postdrop",
     "/usr/sbin/exim4",
 ];
-/// Restarting one of these ends connections opened before the change and reapplies the rules.
 const SERVICES: [&str; 4] = ["systemd-resolved", "avahi-daemon", "nscd", "cups"];
 
-/// Membership opens a socket to a daemon that reaches the network for its caller.
 fn relaying_group(groups: &str) -> Option<&str> {
     groups.split_whitespace().find(|g| {
         [
@@ -54,7 +45,6 @@ fn relaying_group(groups: &str) -> Option<&str> {
     })
 }
 
-/// An account in the record with its subordinate UID ranges as nft elements.
 #[derive(Debug, PartialEq, Clone)]
 pub(crate) struct Account {
     pub uid: u32,
@@ -71,14 +61,12 @@ pub(crate) fn members(accounts: &[Account]) -> Vec<String> {
     accounts.iter().flat_map(Account::members).collect()
 }
 
-/// `first` or `first-last`, as nft writes it.
 fn bounds(range: &str) -> Option<(u32, u32)> {
     let (first, last) = range.split_once('-').unwrap_or((range, range));
     let (first, last) = (first.parse().ok()?, last.parse().ok()?);
     (0 < first && first <= last).then_some((first, last))
 }
 
-/// One account per line: the UID, then its ranges.
 fn parse(record: &str) -> Result<Vec<Account>> {
     record
         .lines()
@@ -105,7 +93,6 @@ pub(crate) fn recorded() -> Result<Vec<Account>> {
     }
 }
 
-/// `getsubids` prints lines of `index: owner start count`.
 fn subid_ranges(output: &str) -> Result<Vec<String>> {
     output
         .lines()
@@ -128,9 +115,7 @@ fn subid_ranges(output: &str) -> Result<Vec<String>> {
         .collect()
 }
 
-/// The subordinate UIDs of an account, from every source that `getsubids` asks.
 fn subordinate(name: &str, uid: u32) -> Result<Vec<String>> {
-    // Without the package there is no helper that could hand these UIDs to the account.
     if !fs::exists("/usr/bin/getsubids")? {
         return Ok(Vec::new());
     }
@@ -138,7 +123,6 @@ fn subordinate(name: &str, uid: u32) -> Result<Vec<String>> {
     if output.status.success() {
         return subid_ranges(&String::from_utf8(output.stdout)?);
     }
-    // It fails the same way for "none" and for a broken source, so the file has to agree.
     let listed = match fs::read_to_string("/etc/subuid") {
         Ok(text) => text
             .lines()
@@ -182,7 +166,6 @@ fn acl_rules(denied: &[u32], released: Option<u32>) -> String {
     text
 }
 
-/// The saved policy with its `offline_uids` line replaced.
 fn with_members(saved: &str, members: &[String]) -> String {
     let prefix = "add element inet tungral offline_uids ";
     let mut text: String = saved
@@ -194,7 +177,6 @@ fn with_members(saved: &str, members: &[String]) -> String {
     text
 }
 
-/// The `getent` entry of a name or UID, or None when there is no such account.
 fn entry(key: &str) -> Result<Option<(String, u32)>> {
     let output =
         tungral_kernel::probe::output(Command::new("/usr/bin/getent").args(["passwd", "--", key]))?;
@@ -211,7 +193,6 @@ fn entry(key: &str) -> Result<Option<(String, u32)>> {
     Ok(Some((name.to_owned(), uid)))
 }
 
-/// Sockets of the given UIDs in `ss -H -tuane` output, each as an `ss -K` filter.
 fn sockets(listing: &str, members: &[String]) -> Vec<Vec<String>> {
     let ranges: Vec<(u32, u32)> = members.iter().filter_map(|m| bounds(m)).collect();
     listing
@@ -232,7 +213,6 @@ fn sockets(listing: &str, members: &[String]) -> Vec<Vec<String>> {
                 *fields.get(4)?,
                 *fields.get(5)?,
             );
-            // Nothing reaches a listener: the input chain drops new connections.
             if state == "LISTEN" {
                 return None;
             }
@@ -264,10 +244,8 @@ fn socket_listing() -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// The firewall stops what these UIDs send. Destroying the sockets also ends what they receive.
 fn end_connections(members: &[String]) -> Result<()> {
     for filter in sockets(&socket_listing()?, members) {
-        // A socket may close by itself in between, so the listing below is what counts.
         Command::new("/usr/bin/ss")
             .arg("-K")
             .args(&filter)
@@ -283,7 +261,6 @@ fn end_connections(members: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// PID and escaped command name of every process under one of the subordinate UIDs.
 fn subordinate_processes(ranges: &[String]) -> Result<Vec<String>> {
     let ranges: Vec<(u32, u32)> = ranges.iter().filter_map(|m| bounds(m)).collect();
     let mut found = Vec::new();
@@ -299,7 +276,6 @@ fn subordinate_processes(ranges: &[String]) -> Result<Vec<String>> {
         else {
             continue;
         };
-        // A process that ended meanwhile has no status file. Any other failure hides one.
         let status = match fs::read(entry.path().join("status")) {
             Ok(status) => String::from_utf8_lossy(&status).into_owned(),
             Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(3) => continue,
@@ -317,7 +293,6 @@ fn subordinate_processes(ranges: &[String]) -> Result<Vec<String>> {
     Ok(found)
 }
 
-/// Whether one of the real, effective, saved or file system UIDs is in a range.
 fn runs_under(status: &str, ranges: &[(u32, u32)]) -> bool {
     status
         .lines()
@@ -328,7 +303,6 @@ fn runs_under(status: &str, ranges: &[(u32, u32)]) -> bool {
         .any(|uid| ranges.iter().any(|(a, b)| (*a..=*b).contains(&uid)))
 }
 
-/// Such a process would keep Unix sockets that no rule can name, so the account stays as it is.
 fn refusal(name: &str, processes: &[String]) -> Result<()> {
     ensure!(
         processes.is_empty(),
@@ -339,7 +313,6 @@ fn refusal(name: &str, processes: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// Recorded accounts that are gone or whose ranges changed since they went offline.
 pub fn warnings() -> Vec<String> {
     let accounts = match recorded() {
         Ok(accounts) => accounts,
@@ -385,9 +358,7 @@ fn run(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// Restart a unit that is installed and running.
 fn restart(unit: &str) -> Result<()> {
-    // try-restart fails for a unit that is not installed.
     let state = Command::new("/usr/bin/systemctl")
         .args(["show", "--property=LoadState", "--value", unit])
         .output()?;
@@ -398,7 +369,6 @@ fn restart(unit: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether the loaded set and the record agree with the requested state. None when unknown.
 pub(crate) fn holds(name: &str, offline: bool) -> Option<bool> {
     let uid = match entry(name).ok()? {
         Some((_, uid)) => uid,
@@ -408,7 +378,6 @@ pub(crate) fn holds(name: &str, offline: bool) -> Option<bool> {
     holds_state(&listed, &recorded().ok()?, uid, offline)
 }
 
-/// Both the loaded set and the record have to agree with the requested state.
 fn holds_state(
     listed: &serde_json::Value,
     accounts: &[Account],
@@ -424,7 +393,6 @@ fn holds_state(
 
 pub(crate) fn switch(name: &str, offline: bool) -> Result<()> {
     let before = recorded()?;
-    // A deleted account has no entry any more, and its UID is what the record holds.
     let numeric = name
         .parse::<u32>()
         .ok()
@@ -465,10 +433,8 @@ pub(crate) fn switch(name: &str, offline: bool) -> Result<()> {
         }
         account.ranges = subordinate(name, uid)?;
         refusal(name, &subordinate_processes(&account.ranges)?)?;
-        // Needed at the end to close connections, so its absence must show before any change.
         socket_listing()?;
     }
-    // The record keeps the ranges, so that they can be released after the account is gone.
     let mut known: Vec<String> = account.members().collect();
     if let Some(old) = before.iter().find(|a| a.uid == uid) {
         known.extend(old.members());
@@ -509,10 +475,8 @@ pub(crate) fn switch(name: &str, offline: bool) -> Result<()> {
             some.then_some(drop_in),
         ));
     }
-    // Only the change itself is checked again, so that a rollback can always finish.
     let unchecked = Cell::new(offline);
     let apply = || {
-        // The files decide, so the same steps also serve a rollback.
         let current = recorded()?;
         let mut wanted: Vec<String> = current
             .iter()
@@ -536,7 +500,6 @@ pub(crate) fn switch(name: &str, offline: bool) -> Result<()> {
         run("/usr/bin/systemctl", &["daemon-reload"])?;
         run("/usr/bin/systemctl", &["reload", "dbus.service"])?;
         if !current.iter().any(|a| a.uid == uid) {
-            // Also the way back after a failed --offline, when no file names the account.
             fs::write(RELEASE, acl_rules(&[], Some(uid)))?;
             run("/usr/bin/systemd-tmpfiles", &["--create", RELEASE])?;
             fs::remove_file(RELEASE)?;
@@ -544,10 +507,8 @@ pub(crate) fn switch(name: &str, offline: bool) -> Result<()> {
         if fs::exists(TMPFILES)? {
             run("/usr/bin/systemd-tmpfiles", &["--create", TMPFILES])?;
         }
-        // One service that does not restart must not keep the others from getting the rules.
         let restarted = SERVICES.map(|service| restart(&format!("{service}.service")));
         restarted.into_iter().collect::<Result<()>>()?;
-        // The mapping helpers are denied now. One may have started before that.
         if unchecked.replace(false) {
             refusal(name, &subordinate_processes(&account.ranges)?)?;
         }
@@ -592,7 +553,6 @@ mod tests {
         let dbus = dbus_policy(&[1001, 1002]);
         assert_eq!(dbus.matches("org.freedesktop.resolve1").count(), 2);
         assert!(dbus.contains("<policy user=\"1002\">"));
-        // dbus-daemon skips a file that is not valid XML.
         let comment = dbus
             .split_once("<!--")
             .unwrap()

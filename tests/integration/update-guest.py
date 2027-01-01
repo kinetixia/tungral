@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Fault injection for the installed update helper inside the disposable swtpm guest."""
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -49,7 +48,6 @@ def build_sequence(update, work):
             for word in ("root=/dev/mapper/root", "systemd.verity_root_data=/dev/tungral/exampled",
                          "systemd.verity_root_hash=/dev/tungral/exampleh"):
                 assert word in line.split()
-            # Stop before touching credentials or producing any signature.
             raise RuntimeError("signature refused")
         else:
             raise AssertionError(f"Unexpected build step {command}")
@@ -69,7 +67,6 @@ def build_sequence(update, work):
 
 
 def reuse_extents(update, root):
-    """Two real provisioning attempts on a new loop device in a disposable guest."""
     if "tungral.test=1" not in Path("/proc/cmdline").read_text().split():
         raise RuntimeError("The LVM test requires the disposable guest kernel flag")
     update.VG = "tgtest" + uuid.uuid4().hex
@@ -127,8 +124,6 @@ def exercise(root):
     refused(lambda: update.space(1 << 60), "Insufficient free space")
     build_sequence(update, root / "build")
 
-    # Mock only the hardware-facing operations. Exercise journal writes, checksums,
-    # publication without replacement and cleanup on a real guest filesystem.
     firmware = [original.name, original.name, None]
     lvs = {}
     update.prepare = lambda: ((None, None, []), original.name)
@@ -183,7 +178,6 @@ def exercise(root):
     firmware[2] = None
     assert update.trial_status(record)["state"] == "selected"
     refused(lambda: update.cancel(record), "previous pinned boot")
-    # Model a failed boot after the firmware consumed the one-shot variable.
     firmware[1] = original.name
     assert update.trial_status(record)["state"] == "not_selected"
     entry = update.IMAGES / (record["id"] + ".efi")

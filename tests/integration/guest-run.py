@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Runs the guest test cases in QEMU on the disks of guest-image.sh.
-
-usage: guest-run.py [--require-all] [--list] [--self-test] [--logs DIR] WORK [CASE...]
-
-WORK is the directory given to "guest-image.sh disk". Without CASE all cases run. Each case boots
-disposable overlays of the built disks with no network card. A case is ok, failed or skipped with
-a reason. The exit status is 1 when a case failed, also for a skipped case with --require-all.
-The live, rollback and lsm cases read the build of this tree from CARGO_TARGET_DIR and BPF_BUILD.
-"""
-
 import argparse
 import base64
 import json
@@ -27,7 +17,6 @@ SOURCE = Path(__file__).resolve().parents[2]
 LSM = "lsm=landlock,lockdown,yama,integrity,apparmor,bpf"
 PANIC = re.compile(rb"Kernel panic - not syncing[^\r\n]*")
 FAULT = re.compile(rb"(?:\bBUG: (?!soft lockup)|kernel BUG at |\bOops: |general protection fault|corrupted stack end)[^\r\n]*")
-# A slow emulated CPU can report this without a broken kernel. It is reported, not counted as a panic.
 LOCKUP = re.compile(rb"[^\r\n]*\bBUG: soft lockup[^\r\n]*")
 USER = "runuser -u alice -- env XDG_RUNTIME_DIR=/run/user/1000 HOME=/home/alice"
 KVM = os.access("/dev/kvm", os.R_OK | os.W_OK)
@@ -57,7 +46,6 @@ def case(name, **needs):
 
 
 class Guest:
-    """One disposable disk and the boots on it."""
 
     def __init__(self, run, disk="test"):
         base, form = run.disks / f"{disk}.raw", "raw"
@@ -73,7 +61,6 @@ class Guest:
         return self.log_path.read_bytes() if self.log_path.exists() else b""
 
     def scan(self):
-        """Keep soft lockups as findings and fail on a panic or another kernel fault."""
         log = self.serial()
         for line in LOCKUP.findall(log):
             finding = (self.run_.case, f"{line.decode(errors='replace')} ({self.log_path})")
@@ -91,7 +78,6 @@ class Guest:
             raise Failed(f"the guest ended during {what}, see {self.log_path}")
 
     def boot(self, args="", lsm=LSM, cpus=2, memory=2048, drives=(), ready=900, typed=False):
-        """With typed, the serial console takes input and the boot is not expected to complete."""
         self.stop()
         self.boots += 1
         self.log_path = self.directory / f"boot-{self.boots}.serial.log"
@@ -137,7 +123,6 @@ class Guest:
             self.line(lambda line: line == b"ready", ready, "boot")
 
     def drain(self):
-        """QEMU keeps what the console prints in the log. Reading it here keeps the guest from waiting."""
         try:
             if not self.console.recv(65536):
                 time.sleep(1)
@@ -145,10 +130,7 @@ class Guest:
             pass
 
     def prints(self, text, seconds=600, *, repeated_letters=False):
-        """Wait for a text on the console after the last one that was found."""
         deadline = time.monotonic() + seconds
-        # The emulated early console can repeat letters. Keep every expected
-        # character mandatory and retain exact digits, punctuation and order.
         pattern = re.compile(b"".join(re.escape(bytes([c])) + (b"+" if bytes([c]).isalpha() else b"")
                                       for c in text.encode()) if repeated_letters else re.escape(text.encode()))
         while (match := pattern.search(self.serial(), self.read)) is None:
@@ -163,7 +145,6 @@ class Guest:
         self.console.sendall(text.encode() + b"\n")
 
     def closed(self, seconds):
-        """No service of the normal boot starts, which the command channel is one of."""
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             self.drain()
@@ -226,16 +207,10 @@ class Guest:
             raise Failed(f"no {marker} from: {command} (see {self.directory}/commands.log)")
 
     def detached(self, command, stopped=False):
-        """Start a command that takes the machine down. Its output goes to the console log.
-
-        With stopped, the shutdown stops the unit of the command as it stops any caller.
-        """
-        # Without default dependencies the shutdown leaves the unit and its helpers running.
         keep = "" if stopped else "-p DefaultDependencies=no "
         self.sh(f"systemd-run --quiet --collect --unit=tgtest-detached {keep}sh -c '{command} > /dev/console 2>&1'")
 
     def stopped_caller_report(self):
-        """A caller that the shutdown stopped may print no result, but not an untrue one."""
         log = re.sub(rb"\x1b\[[0-9;]*m", b"", self.serial())
         if not re.search(rb"Stopp(ing|ed) tgtest-detached", log):
             raise Failed(f"the shutdown did not stop the caller's unit, see {self.log_path}")
@@ -248,7 +223,6 @@ class Guest:
                 raise Failed(f"untrue report of an accepted shutdown: {line.decode()}")
 
     def down(self, seconds=600, *markers):
-        """Wait for the machine to go down, then look for the markers in the console log."""
         try:
             self.process.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
@@ -305,7 +279,6 @@ class Run:
         return guest
 
     def share(self):
-        """A disk with this source tree and its build, for the cases that install inside a guest."""
         disk = self.logs / "share.img"
         if disk.exists():
             return disk
@@ -371,8 +344,6 @@ def scenario(name, command, marker, seconds=900, user_manager=False, needs=None,
 scenario("temporary", "guest.sh temporary maintenance", "TEMPORARY_OK")
 scenario("execution", "guest.sh execution", "EXECUTION_OK")
 scenario("wrappers", "guest.sh wrappers", "WRAPPERS_OK")
-# Exercise systrap on TCG with AppArmor enforcement independent of the
-# system ptrace hook. The enforcing BPF refusal has its own gvisor-refused case.
 scenario("session-armor", "guest.sh session-armor", "SESSION_ARMOR_OK", seconds=1800,
          memory=3072, needs={"runsc": True}, lsm=LSM.removesuffix(",bpf"))
 scenario("root-guard", "guest.sh root-guard", "ROOT_GUARD_OK")
@@ -386,7 +357,6 @@ scenario("panic", "guest.sh panic", "PANIC_OK")
 
 @case("amnesia")
 def amnesia(run):
-    """guest.sh mounts twice and restored, over three boots of one disk after "amnesia on"."""
     guest = run.booted()
     guest.sh("SUDO_UID=1000 tungral amnesia on --home-tmpfs")
     guest.poweroff()
@@ -405,7 +375,6 @@ RECOVERY = "tungral.recovery=1 init_on_free=1"
 
 
 def emergency(guest, reason):
-    """The boot stops with the reason, and the root password opens the emergency console."""
     guest.boot("init_on_free=1", typed=True)
     guest.prints(STOPPED)
     guest.prints(reason)
@@ -419,7 +388,6 @@ def emergency(guest, reason):
 
 @case("home-account")
 def home_account(run):
-    """The account changes after the request. Root repairs the machine at the emergency console."""
     guest = run.booted("init_on_free=1")
     guest.sh("guest.sh home upgrade")
     guest.sh("echo root:tungral-test | chpasswd && guest.sh home writer")
@@ -435,7 +403,6 @@ def home_account(run):
 
 @case("home-locked")
 def home_locked(run):
-    """Root is locked, so the emergency console stays closed and tungral.recovery=1 is the way in."""
     guest = run.booted("init_on_free=1")
     guest.sh("passwd --lock root && guest.sh home writer")
     guest.expect("SUDO_UID=1000 tungral amnesia on --home-tmpfs 2>&1", "The root account has no usable password")
@@ -448,7 +415,6 @@ def home_locked(run):
                         "sudo tungral amnesia off --set-aside", "the root account is locked"):
             guest.prints(message, repeated_letters=True)
         guest.closed(10)
-        # sulogin offers Enter to continue, which starts the normal boot again.
         guest.types("")
     guest.prints(STOPPED, repeated_letters=True)
     guest.closed(20)
@@ -463,14 +429,12 @@ def home_locked(run):
 
 @case("home-missing")
 def home_missing(run):
-    """Without the boot generator, with a mount that fails and without an emergency console."""
     guest = run.booted("init_on_free=1")
     guest.sh("echo root:tungral-test | chpasswd && guest.sh home writer")
     guest.sh("SUDO_UID=1000 tungral amnesia on --home-tmpfs && rm -f /home/alice/written")
     guest.sh("mv /etc/systemd/system-generators/tungral-amnesia /root/generator")
     guest.poweroff()
     emergency(guest, "/home/alice is not a separate mount.")
-    # A mount point that is a symbolic link is refused, so the mount unit fails.
     guest.types("mv /root/generator /etc/systemd/system-generators/tungral-amnesia; "
                 "mv /home/alice /home/kept; ln -s kept /home/alice; systemctl reboot")
     guest.console_down()
@@ -495,7 +459,6 @@ def home_missing(run):
 
 @case("firewall")
 def firewall(run):
-    """The saved policy, its sets and the offline account are back after a boot of the same disk."""
     guest = run.booted()
     guest.sh("useradd -M tgoff && tungral firewall --commit --allow-blocked-sources && "
              "nft add element inet tungral forward_from '{ \"tgbr0\" }' && "
@@ -510,7 +473,6 @@ def firewall(run):
 
 @case("live")
 def live(run):
-    """install.sh and uninstall.sh on a booted guest that has no installation."""
     guest = run.booted(disk="base", drives=[run.share()])
     guest.sh("mount -o ro /dev/vdb /mnt/share")
     guest.sh("test ! -e /usr/local/bin/tungral")
@@ -579,7 +541,6 @@ def scrub(run):
 
 
 def kvm_guest(run, args=""):
-    """One CPU: with two, emulated KVM under gVisor has panicked the guest kernel."""
     guest = run.booted(args, cpus=1)
     guest.sh("modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null || true")
     if guest.sh("test -c /dev/kvm && echo yes || echo no").strip() != "yes":
@@ -613,8 +574,6 @@ def gvisor_refused(run):
 
 @case("sandbox")
 def sandbox(run):
-    """sandbox.py as the test user. Its skipped checks are reported as skipped."""
-    # The native memory limit of 2048 MiB must be reached before the guest itself runs out.
     guest = run.booted(cpus=1, memory=3072)
     guest.sh("modprobe kvm_amd 2>/dev/null || modprobe kvm_intel 2>/dev/null || true")
     guest.user_manager()
@@ -638,14 +597,12 @@ def rollback(run):
 
 @case("firewall-net")
 def firewall_net(run):
-    """firewall.sh and its firewall-net.sh in network namespaces of a guest: the rules against real packets."""
     guest = run.booted(drives=[run.share()])
     guest.sh("mount -o ro /dev/vdb /mnt/share")
     guest.sh("cd /mnt/share/src && tests/integration/firewall.sh", 900)
 
 
 def announced(guest, times):
-    """The line of a boot without enforcement on the console."""
     found = guest.serial().count(b"tungral: the BPF LSM is not enforced on this boot. Run: tungral doctor")
     if found != times:
         raise Failed(f"the console names the unenforced LSM {found} times, expected {times}, see {guest.log_path}")
@@ -670,7 +627,6 @@ def lsm_mode(mode):
             guest.boot()
             retried(guest)
         guest.expect(f"guest.sh lsm {mode}", f"LSM_OK {mode}", 1200)
-        # The faults that the enforce run injects leave the pinned set in place.
         if mode != "monitor":
             announced(guest, 0 if mode == "enforce" else 1)
     CASES[f"lsm-{mode}"] = (function, {})
@@ -682,7 +638,6 @@ for mode_name in ("monitor", "enforce", "inactive", "failing"):
 
 @case("lsm-missing")
 def lsm_missing(run):
-    """Quiet boots without bpf in lsm= and with a loader that keeps failing, then one that enforces."""
     quiet = "quiet systemd.show_status=auto"
     guest = run.booted(quiet, lsm=LSM.removesuffix(",bpf"))
     guest.sh("timeout 300 systemctl is-system-running --wait || true")
@@ -739,7 +694,6 @@ def desktop_wifi_resume(run):
     return desktop_steps(guest, "wifi_resume", 1800, wake)
 
 
-# Cases that must not pass, with the state and the words their result needs. --self-test runs them.
 def wrong_marker(run):
     run.booted().expect("echo PARTIAL_OK", "COMPLETE_OK")
 
@@ -775,7 +729,7 @@ def self_test(run):
 
 
 def main():
-    parser = argparse.ArgumentParser(usage=__doc__.split("usage: ", 1)[1].split("\n", 1)[0])
+    parser = argparse.ArgumentParser(usage="guest-run.py [--require-all] [--list] [--self-test] [--logs DIR] WORK [CASE...]")
     parser.add_argument("work", nargs="?", type=Path)
     parser.add_argument("cases", nargs="*", metavar="CASE")
     parser.add_argument("--require-all", action="store_true")

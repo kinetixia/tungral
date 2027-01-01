@@ -1,13 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Answers of system services for reports that are sampled every few seconds. A process that
-//! reports once always asks.
 use serde_json::Value;
 use std::sync::Mutex;
 use tungral_kernel::probe;
 
-/// How long an answer stands while nothing that it depends on changes.
 const KEEP_MS: u64 = 30_000;
-/// A change is often still under way, so the next sample asks again.
 const SETTLE_MS: u64 = 2_000;
 
 struct Entry<T> {
@@ -25,8 +21,6 @@ impl<T: Clone> Cache<T> {
         Self(Mutex::new(None))
     }
 
-    /// The answer and when it was given, in milliseconds since boot. An answer that is not
-    /// `settled` is not kept. Failed checks are listed again with a kept answer.
     pub fn get(
         &self,
         key: &str,

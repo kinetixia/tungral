@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Boot evidence for `doctor`: facts about the running system, checks of one UKI file on disk
-//! and the dm-verity tree check are kept apart.
 use crate::{
     diagnostics::{command, passed},
     measured,
@@ -15,7 +13,6 @@ use std::{
 };
 use tungral_kernel::{probe, read};
 
-/// The vendor GUID of the variables that systemd-boot and systemd-stub set.
 const LOADER: &str = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f";
 
 pub struct Inputs<'a> {
@@ -33,7 +30,6 @@ fn signature_present(list: &str) -> bool {
     })
 }
 
-/// A UTF-16 string variable: four attribute bytes, the text and a terminating zero.
 fn efi_text(data: &[u8]) -> Option<String> {
     let units: Vec<u16> = data
         .get(4..)?
@@ -52,8 +48,6 @@ fn variable(name: &str) -> Option<String> {
     efi_text(&fs::read(format!("/sys/firmware/efi/efivars/{name}-{LOADER}")).ok()?)
 }
 
-/// What the loader and stub say about the image that started this system. Without
-/// systemd-boot the stub's own device and path variables may be the only ones set.
 fn loader() -> Value {
     let (stub, loader) = (variable("StubInfo"), variable("LoaderInfo"));
     let fallback = stub.is_some() && loader.is_none();
@@ -66,7 +60,6 @@ fn loader() -> Value {
         "measured_into":variable("StubPcrKernelImage")})
 }
 
-/// Name, size and file offset of each section in `objdump -h` output.
 fn sections(listing: &str) -> Vec<(&str, u64, u64)> {
     listing
         .lines()
@@ -79,7 +72,6 @@ fn sections(listing: &str) -> Vec<(&str, u64, u64)> {
         .collect()
 }
 
-/// The text of every section called `name`.
 fn section_texts(file: &Path, list: &[(&str, u64, u64)], name: &str) -> Option<Vec<String>> {
     let mut input = fs::File::open(file).ok()?;
     list.iter()
@@ -94,7 +86,6 @@ fn section_texts(file: &Path, list: &[(&str, u64, u64)], name: &str) -> Option<V
         .collect()
 }
 
-/// The mount point of `file` and the path below it in the form that the firmware uses.
 fn below_mount(file: &Path) -> Option<(PathBuf, String)> {
     let file = file.canonicalize().ok()?;
     let device = fs::metadata(&file).ok()?.dev();
@@ -107,7 +98,6 @@ fn below_mount(file: &Path) -> Option<(PathBuf, String)> {
     Some((root, format!("\\{below}")))
 }
 
-/// Observations that relate one file to the running system. None is a part that cannot be read.
 #[derive(Default, Clone, Copy)]
 struct Relation {
     partition: Option<bool>,
@@ -115,14 +105,12 @@ struct Relation {
     kernel: Option<bool>,
     cmdline: Option<Cmdline>,
     changed_since_boot: Option<bool>,
-    /// PCR 11 against the sections of the file.
     content: Option<bool>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Cmdline {
     Equal,
-    /// The running line holds the embedded one and more, as add-ons and boot loaders can do.
     Extended,
     Different,
 }
@@ -147,7 +135,6 @@ fn compare_cmdline(embedded: &[String], running: &str) -> Cmdline {
     }
 }
 
-/// Whether the inspected file is the booted image, with the reason unless the answer is yes.
 fn booted(seen: Relation) -> (&'static str, Option<&'static str>) {
     match seen.content {
         Some(true) => return ("yes", None),
@@ -236,8 +223,6 @@ fn root_hash(cmdline: &str) -> Result<&str, &'static str> {
     Ok(hash)
 }
 
-/// The meaning of an exit status of `veritysetup verify` on two readable files. 1 covers a
-/// wrong root hash, a damaged superblock and missing data, 2 covers changed data.
 fn verify_result(status: Option<i32>) -> (&'static str, Option<String>) {
     match status {
         Some(0) => ("verified", None),
@@ -306,7 +291,6 @@ pub fn report(state: &Value, inputs: &Inputs) -> Value {
             probe::failed("uki signature", "sbverify cannot list the signatures");
         }
     }
-    // Up to 30 minutes, apart from the limit of the report.
     let (tree_state, tree_reason) = inputs.image.map_or(("not_requested", None), |image| {
         probe::apart(|| tree_check(image, inputs.verity))
     });

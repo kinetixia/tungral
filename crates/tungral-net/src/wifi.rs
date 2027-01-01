@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Change one saved NetworkManager profile, undo that change and check what a live association
-//! negotiated.
 use crate::firewall::{in_time, limited, output};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -14,13 +12,9 @@ use std::{
 use tungral_kernel::deployment::history;
 
 const NM: &str = "/usr/bin/nmcli";
-/// wpa_supplicant reports what the running association negotiated. Debian's unit opens its control
-/// sockets here also for interfaces that NetworkManager adds over D-Bus.
 const WPA_CLI: &str = "/usr/sbin/wpa_cli";
 const WPA_SOCKETS: &str = "/run/wpa_supplicant";
-/// Longer than the `--wait` given to nmcli, so that its own message comes first.
 const LIMIT: u32 = 20;
-/// One file per profile with the previous values of the changed settings. No key, identity or SSID.
 const RECORDS: &str = "/var/lib/tungral/wifi";
 
 const MAC: &str = "802-11-wireless.cloned-mac-address";
@@ -79,7 +73,6 @@ fn nmcli(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(out.stdout)?)
 }
 
-/// The settings of one saved profile. The implementation for the host runs nmcli.
 trait Profile {
     fn read(&self) -> Result<Values>;
     fn modify(&self, settings: &[(&str, &str)]) -> Result<()>;
@@ -116,7 +109,6 @@ impl Profile for Saved<'_> {
     }
 }
 
-/// `field:value` lines. An enumeration can be followed by its name in parentheses.
 fn parse(text: &str) -> Values {
     text.lines()
         .filter_map(|line| line.split_once(':'))
@@ -139,7 +131,6 @@ fn shown(value: &str) -> &str {
     if value.is_empty() { "(default)" } else { value }
 }
 
-/// Which case the profile is and what it must hold afterwards.
 fn plan(current: &Values) -> Result<(&'static str, &'static Settings)> {
     Ok(match value(current, KEY_MGMT) {
         "wpa-psk" | "sae" => (
@@ -164,7 +155,6 @@ fn plan(current: &Values) -> Result<(&'static str, &'static Settings)> {
                 (GROUP, "ccmp"),
             ],
         ),
-        // NetworkManager takes no GCMP cipher by name; this key management implies GCMP-256.
         "wpa-eap-suite-b-192" => (
             "Enterprise 192-bit profile: the key management and its GCMP-256 ciphers stay. PMF is required, RSN only",
             &[(PMF, "3"), (PROTO, "rsn")],
@@ -232,7 +222,6 @@ fn load(path: &Path) -> Result<Option<Record>> {
     Ok(Some(record))
 }
 
-/// Atomic and readable by the owner only.
 fn store(path: &Path, record: Option<&Record>) -> Result<()> {
     let dir = path.parent().context("Missing parent")?;
     fs::DirBuilder::new()
@@ -253,7 +242,6 @@ fn store(path: &Path, record: Option<&Record>) -> Result<()> {
     Ok(())
 }
 
-/// Record the previous values, change the profile and read it back. A change that fails is undone.
 fn change(profile: &dyn Profile, path: &Path, required: &Settings) -> Result<()> {
     let current = profile.read()?;
     let changes = differing(&current, required);
@@ -264,7 +252,6 @@ fn change(profile: &dyn Profile, path: &Path, required: &Settings) -> Result<()>
     let mut record = earlier.clone().unwrap_or_default();
     for (field, after) in &changes {
         let now = value(&current, field);
-        // A value that is still the one written earlier keeps the previous value of that run.
         let before = match record.get(*field) {
             Some(old) if old.after == now => old.before.clone(),
             _ => now.to_owned(),
@@ -298,8 +285,6 @@ fn change(profile: &dyn Profile, path: &Path, required: &Settings) -> Result<()>
     }
 }
 
-/// Put back the values that are still the written ones. Returns what was restored and what was
-/// changed since, each with its previous value.
 fn revert(profile: &dyn Profile, path: &Path) -> Result<(Vec<String>, Vec<String>)> {
     let record = load(path)?.context("No change of this profile is recorded")?;
     let current = profile.read()?;
@@ -344,7 +329,6 @@ fn record_path(uuid: &str) -> Result<PathBuf> {
     Ok(Path::new(RECORDS).join(format!("{uuid}.json")))
 }
 
-/// Print the case of the profile and what a commit would change.
 pub fn preview(uuid: &str) -> Result<()> {
     record_path(uuid)?;
     let current = Saved(uuid).read()?;
@@ -369,7 +353,6 @@ pub fn harden(uuid: &str) -> Result<()> {
     eprintln!(
         "{case}. This changes only Wi-Fi profile {uuid}. Reconnect to negotiate the new settings."
     );
-    // Names of the connection and its settings only, never a key or a network name.
     let mut keys = vec![format!("connection {uuid}")];
     keys.extend(required.iter().map(|(field, _)| (*field).to_owned()));
     history::recorded(
@@ -415,7 +398,6 @@ pub fn undo(uuid: &str) -> Result<()> {
     Ok(())
 }
 
-/// The interface on which this profile is active.
 fn active_device(uuid: &str) -> Result<Option<String>> {
     let listed = nmcli(&["-t", "-f", "UUID,DEVICE", "connection", "show", "--active"])?;
     Ok(listed
@@ -439,7 +421,6 @@ fn association(interface: &str) -> Result<Values> {
         .collect())
 }
 
-/// What the association lacks, or None when its state does not tell.
 fn shortfalls(enterprise: bool, status: &Values) -> Option<Vec<String>> {
     if value(status, "wpa_state") != "COMPLETED" {
         return None;
@@ -455,7 +436,6 @@ fn shortfalls(enterprise: bool, status: &Values) -> Option<Vec<String>> {
         let wanted = if enterprise { "802.1X" } else { "SAE" };
         found.push(format!("key management is {key_mgmt}, not {wanted}"));
     }
-    // The line is absent when the association does not protect management frames.
     if !matches!(value(status, "pmf"), "1" | "2") {
         found.push("management frames are not protected (no PMF)".into());
     }
@@ -478,7 +458,6 @@ fn reactivate(uuid: &str) -> Result<()> {
     Ok(())
 }
 
-/// Check what the live connection of this profile negotiated. Only a passing check succeeds.
 pub fn verify(uuid: &str, reconnect: bool) -> Result<()> {
     record_path(uuid)?;
     let saved = Saved(uuid).read().context("Live link: unknown")?;
@@ -500,7 +479,6 @@ pub fn verify(uuid: &str, reconnect: bool) -> Result<()> {
         .context("Live link: unknown")?
         .context("Live link: unknown. This profile is not connected")?;
     let status = association(&device).context("Live link: unknown")?;
-    // The device may have moved to another profile while it was asked.
     ensure!(
         active_device(uuid).context("Live link: unknown")? == Some(device.clone()),
         "Live link: unknown. The connection changed during the check"
@@ -529,7 +507,6 @@ mod tests {
             .collect()
     }
 
-    /// A profile in memory. The next `fail` modifications drop `lost` instead of writing it.
     struct Fake {
         values: RefCell<Values>,
         lost: &'static str,
@@ -610,7 +587,6 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        // A second run keeps the first previous values.
         profile.modify(&[(PMF, "2")]).unwrap();
         change(&profile, &path, required).unwrap();
         assert_eq!(load(&path).unwrap().unwrap()[KEY_MGMT].before, "wpa-psk");

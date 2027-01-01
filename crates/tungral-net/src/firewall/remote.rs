@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Whether the calling login came over the network, so that a new policy would cut it off.
 use super::output;
 use std::{collections::HashSet, fs, io::ErrorKind, os::unix::process::parent_id, path::Path};
 
 const LOGINCTL: &str = "/usr/bin/loginctl";
-/// Programs of Debian packages that start a login or a session for a user on the network, as
-/// /proc names them, which cuts a name to 15 characters.
 const SERVERS: [&str; 17] = [
     "sshd",
     "sshd-session",
@@ -25,8 +22,6 @@ const SERVERS: [&str; 17] = [
     "Xvnc",
     "nxagent",
 ];
-/// Programs that carry the connection of a remote viewer of a desktop, which may be the local
-/// one, so that the parents of this command do not show it.
 const VIEWERS: [&str; 11] = [
     "xrdp",
     "Xtigervnc",
@@ -49,10 +44,8 @@ struct Session {
 struct Facts {
     ancestors: Vec<String>,
     ssh_environment: bool,
-    /// Whether a viewer is connected to a desktop sharing program. None when unknown.
     viewer: Option<bool>,
     session: Option<Session>,
-    /// Whether any session came over the network. None when logind cannot be asked.
     any_remote: Option<bool>,
 }
 
@@ -73,7 +66,6 @@ fn judge(facts: &Facts) -> Option<&'static str> {
         if session.remote {
             return Some("logind marks this session as remote");
         }
-        // run0 opens a session of its own, and a multiplexer outlives the login that it serves.
         let multiplexed = facts
             .ancestors
             .iter()
@@ -93,14 +85,12 @@ fn judge(facts: &Facts) -> Option<&'static str> {
     }
 }
 
-/// The command names of the parent processes, nearest first.
 fn ancestors(proc: &Path, mut pid: u32) -> Vec<String> {
     let mut names = Vec::new();
     while pid > 1 && names.len() < 64 {
         let Ok(stat) = fs::read_to_string(proc.join(format!("{pid}/stat"))) else {
             break;
         };
-        // The name is in parentheses and may hold spaces. The parent follows the state.
         let Some((head, tail)) = stat.rsplit_once(')') else {
             break;
         };
@@ -114,7 +104,6 @@ fn ancestors(proc: &Path, mut pid: u32) -> Vec<String> {
     names
 }
 
-/// The socket inodes of the established TCP connections. None when the tables cannot be read.
 fn established(proc: &Path) -> Option<HashSet<String>> {
     let mut inodes = HashSet::new();
     for table in ["net/tcp", "net/tcp6"] {
@@ -133,7 +122,6 @@ fn established(proc: &Path) -> Option<HashSet<String>> {
     Some(inodes)
 }
 
-/// Whether one of the sharing programs holds a TCP connection, over a tunnel on loopback too.
 fn viewer(proc: &Path) -> Option<bool> {
     let connected = established(proc)?;
     if connected.is_empty() {
@@ -141,7 +129,6 @@ fn viewer(proc: &Path) -> Option<bool> {
     }
     for entry in fs::read_dir(proc).ok()? {
         let dir = entry.ok()?.path();
-        // A process that ends while it is read holds no connection.
         let Ok(name) = fs::read_to_string(dir.join("comm")) else {
             continue;
         };
@@ -200,7 +187,6 @@ fn any_remote() -> Option<bool> {
     Some(shown.lines().any(|line| line == "Remote=yes"))
 }
 
-/// The reason why the caller would be cut off, or None for a local one.
 pub(super) fn caller() -> Option<&'static str> {
     let cgroup = fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
     judge(&Facts {
@@ -236,7 +222,6 @@ mod tests {
         let local = |facts: Facts| judge(&facts).is_none();
         assert!(local(facts(&["bash"], Some((false, "login")), Some(true))));
         assert!(local(facts(&["bash"], None, Some(false))));
-        // sudo dropped the environment, the parents still show the server.
         let sudo = ["sudo", "bash", "sshd-session", "sshd"];
         assert!(!local(facts(&sudo, Some((false, "login")), Some(false))));
         assert!(!local(facts(&["bash"], Some((true, "sshd")), Some(true))));

@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Each sandbox has a directory in the user's runtime directory, for gVisor the OCI bundle and
-//! for both backends the record of the outcome. Its name carries the launcher, so a leftover
-//! can be told from one in use.
 
 use crate::supervise::{self, Process};
 use anyhow::{Context, Result, ensure};
@@ -31,7 +28,6 @@ fn runtime_dir() -> Result<PathBuf> {
     Ok(dir)
 }
 
-// Only a launcher that is known to be gone releases its directory.
 fn abandoned(name: &str) -> bool {
     let mut parts = name.split('-');
     let (Some(pid), Some(start)) = (

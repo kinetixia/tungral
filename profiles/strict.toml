@@ -1,4 +1,3 @@
-# Require gVisor and report a burst of four deauthentication or disassociation frames.
 name = "strict"
 backend = "gvisor"
 memory_mib = 1024

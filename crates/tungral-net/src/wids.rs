@@ -6,8 +6,6 @@ use std::{
     time::Duration,
 };
 
-/// Normalize a baseline name or TShark suite number to the one-byte RSN type.
-/// For example, SAE is 8 and FT-SAE is 9. They are distinct authentication methods.
 pub fn akm_type(raw: &str) -> Option<u8> {
     let value = raw.trim();
     if value.bytes().all(|c| c.is_ascii_digit()) {
@@ -27,7 +25,6 @@ pub fn akm_type(raw: &str) -> Option<u8> {
     }
 }
 
-/// The suites of the network: one, or the list an access point in transition mode announces.
 fn deserialize_akm<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeSet<u8>, D::Error> {
@@ -61,7 +58,6 @@ fn deserialize_akm<'de, D: serde::Deserializer<'de>>(
         .collect()
 }
 
-/// One frequency or, for dual band and mesh networks, a list of them.
 fn deserialize_frequencies<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<u16>, D::Error> {
@@ -137,7 +133,6 @@ pub struct Detector {
 }
 
 impl Detector {
-    // TSV fields come from tshark. Discard identifiers and raw frames.
     pub fn observe(
         &mut self,
         base: &Baseline,
@@ -151,12 +146,10 @@ impl Detector {
             return;
         };
         self.frames = self.frames.saturating_add(1);
-        // TShark joins repeated fields with commas. A second value must not hide behind the first.
         let [bssid, freq, sa, da] =
             [bssid, freq, sa, da].map(|field| field.split(',').next().unwrap_or_default());
         let listed = |address: &str| base.bssids.iter().any(|b| b.eq_ignore_ascii_case(address));
         let known = listed(bssid);
-        // TShark 4.4 prints <MISSING> for an empty name. Hidden networks may also send zeros.
         let empty = |name: &str| {
             name == "<MISSING>" || (!name.is_empty() && name.bytes().all(|byte| byte == b'0'))
         };

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-// Disposable guest only. Test a parent's access to its own paused child.
 #include <errno.h>
 #include <linux/bpf.h>
 #include <signal.h>
@@ -12,8 +11,6 @@
 #include <unistd.h>
 
 #ifdef CHECK_CALLER
-// No instructions. Distinguish an LSM refusal from invalid input.
-// Terminate before the test executable can start any services.
 __attribute__((constructor)) static void check_caller(void)
 {
     union bpf_attr request = {
@@ -47,7 +44,6 @@ int main(int argc, char **argv)
     kill(child, SIGKILL);
     waitpid(child, NULL, 0);
 
-    // Load and close a two-instruction socket filter without attaching it.
     const struct bpf_insn program[] = {
         { .code = BPF_ALU64 | BPF_MOV | BPF_K, .dst_reg = BPF_REG_0, .imm = 0 },
         { .code = BPF_JMP | BPF_EXIT }

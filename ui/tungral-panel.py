@@ -1,6 +1,5 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0
-"""Local GTK4 panel. Run D-Bus queries and commands outside the UI thread."""
 from concurrent.futures import ThreadPoolExecutor
 import json
 import resource
@@ -25,9 +24,7 @@ RADIOS = {
     "uwb": ("UWB", "network-transmit-receive-symbolic"),
     "gps": ("GPS", "find-location-symbolic"),
 }
-# The daemon samples every 3 seconds. An older report is no longer the present state.
 STALE = 15
-# tungral status exits with this when a check could not be made. Its report still stands.
 INCOMPLETE = 3
 
 
@@ -59,7 +56,6 @@ def status():
 
 
 def sample_age(report):
-    """Seconds since the report was taken, None when that cannot be told."""
     try:
         uptime = float(Path("/proc/uptime").read_text().split()[0])
         return max(0, int(uptime - report["sample_boot_seconds"]))
@@ -68,7 +64,6 @@ def sample_age(report):
 
 
 def known(report, read):
-    """The value read from the report, or that it is unknown and why."""
     try:
         return read(report)
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):
@@ -76,7 +71,6 @@ def known(report, read):
 
 
 def lsm_mode(report):
-    """The pinned state needs root, so the daemon's report only has the loader's sample."""
     mode, age = report["lsm_mode"], report["lsm_sample_age_seconds"]
     if mode is None:
         text = "Unknown: no sample of the loader"
@@ -98,7 +92,6 @@ def lsm_denials(report):
 
 
 def problems(report):
-    """Every check that the report says could not be made."""
     found = [f"report: {report['error']}"] if report.get("error") else []
     found += [f"{e.get('check')}: {e.get('reason')}" for e in report.get("errors") or []]
     profile = report.get("profile") or {}
@@ -127,7 +120,6 @@ def origin(report):
 
 
 def monitor(report):
-    """One line per monitored interface, or the overall state when there is none."""
     lines = []
     for item in report.get("wids") or []:
         line = f"{item['interface']}: {item['state'].replace('_', ' ')}"
@@ -140,7 +132,6 @@ def monitor(report):
 
 
 def radio_text(radio):
-    """What is known about one kind of radio, and why something is not."""
     if not radio:
         return "Unknown: not reported"
     text = {"on": "Unblocked", "off": "Blocked", "absent": "No device",
@@ -155,7 +146,6 @@ def radio_text(radio):
 
 
 def described(report):
-    """One sentence per claim of the report. A missing confirmation never reads as one."""
     text = ["Lock requested.",
             "Accepted by logind." if report["lock_accepted"] is True else "Not accepted by logind."]
     text.append({True: "Confirmed by the desktop.", False: "Not confirmed by the desktop.",
@@ -173,8 +163,6 @@ def described(report):
 
 
 class Emergency:
-    """The emergency request has its own path: it waits for no other work and outlives the window.
-    Presses during a run are answered by one further run."""
 
     def __init__(self, show):
         self.show = show
@@ -188,13 +176,11 @@ class Emergency:
                 self.again = True
                 return
             started = self.start()
-            # Not a daemon: the interpreter waits for it after the window has closed.
             self.thread = threading.Thread(target=self.follow, args=(started,))
             self.thread.start()
 
     def start(self):
         try:
-            # A session of its own, so that ending the panel does not end the request.
             return subprocess.Popen([CLI, "panic", "--wipe"], stdin=subprocess.DEVNULL, text=True,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     start_new_session=True)
@@ -313,7 +299,6 @@ class Panel(Gtk.ApplicationWindow):
         self.notice.set_wrap(True)
         self.notice.set_max_width_chars(62)
         root.append(self.notice)
-        # Its own line, which refreshes and radio results do not overwrite.
         self.lock_notice = label("", "notice")
         self.lock_notice.set_wrap(True)
         self.lock_notice.set_max_width_chars(62)

@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Begin and outcome records of administrative operations in audit.jsonl, and the operations
-//! that have no outcome, running or interrupted.
 use super::{Store, timestamp};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
@@ -22,8 +20,6 @@ use std::{
 const ACKNOWLEDGE: &str = "history-acknowledge";
 
 thread_local! {
-    /// Logs locked by an enclosing operation of this thread. A second open file description
-    /// would wait for that lock forever, so nested records go through a duplicate.
     static HELD: RefCell<Vec<(PathBuf, File)>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -43,7 +39,6 @@ pub(super) fn id() -> Result<String> {
     ))
 }
 
-/// The fields that every record of one operation carries.
 pub(super) fn event(store: &Store, operation: &str) -> Result<Value> {
     Ok(
         json!({"id":id()?,"boot_id":store.boot,"uid":geteuid().as_raw(),
@@ -52,13 +47,11 @@ pub(super) fn event(store: &Store, operation: &str) -> Result<Value> {
     )
 }
 
-/// One record is one write, so that a full disk cannot interleave parts of two.
 pub(super) fn append(log: &mut File, event: &Value) -> Result<()> {
     log.write_all(format!("{event}\n").as_bytes())?;
     Ok(log.sync_all()?)
 }
 
-/// The result of reading the state back after a change. None means that it cannot be read.
 pub(super) fn readback(found: Option<bool>) -> &'static str {
     match found {
         Some(true) => "confirmed",
@@ -71,9 +64,7 @@ pub(super) fn readback(found: Option<bool>) -> &'static str {
 enum Closing {
     #[default]
     No,
-    /// An operation that only closes something runs. A record that fails does not stop it.
     Recorded,
-    /// The same without any record, so nothing inside may wait for the log.
     Unrecorded,
 }
 
@@ -81,7 +72,6 @@ thread_local! {
     static CLOSING: Cell<Closing> = const { Cell::new(Closing::No) };
 }
 
-/// Whether a nested change has to go on when it cannot be recorded.
 pub(super) fn closing() -> bool {
     CLOSING.get() != Closing::No
 }
@@ -94,7 +84,6 @@ pub(super) fn warn(error: &anyhow::Error) {
     eprintln!("Warning: this change is not recorded in the audit log: {error:#}");
 }
 
-/// The held lock and the mode of one operation, undone on every way out.
 struct Running {
     held: bool,
     before: Closing,
@@ -129,7 +118,6 @@ impl Drop for Running {
 }
 
 fn begin(store: &Store, operation: &str, keys: &[String], closes: bool) -> Result<(File, Value)> {
-    // An operation that only closes something does not wait for one that hangs.
     let mut log = if closes {
         store.open_log_within(Duration::from_secs(10))?
     } else {
@@ -196,24 +184,18 @@ pub(super) fn record<T>(
     Ok(value)
 }
 
-/// Run one change of the system between its begin and outcome records. `keys` names what
-/// changes and must not hold secrets. `verify` reads the result back. Without a record the
-/// change is not started.
 pub fn recorded<T>(
     operation: &str,
     keys: &[String],
     run: impl FnOnce() -> Result<T>,
     verify: impl FnOnce() -> Option<bool>,
 ) -> Result<T> {
-    // Without root the services that are asked decide, and the log cannot be written.
     if !geteuid().is_root() {
         return run();
     }
     record(&Store::host()?, operation, keys, false, run, verify)
 }
 
-/// As `recorded`, for a change that only closes something. It runs also when the log cannot
-/// be written, with a warning.
 pub fn recorded_closing<T>(
     operation: &str,
     keys: &[String],
@@ -235,23 +217,17 @@ pub struct Entry {
     pub uid: Option<u64>,
     pub login_uid: Option<String>,
     pub keys: Vec<String>,
-    /// The recorded result. A begin without an outcome is "running" while its process lives,
-    /// and "interrupted" otherwise.
     pub result: String,
     pub readback: Option<String>,
-    /// An interrupted entry that a later success or an acknowledgement has closed.
     pub settled: bool,
 }
 
 impl Entry {
-    /// Whether this later entry leaves nothing open of `earlier`.
     fn settles(&self, earlier: &Entry) -> bool {
-        // What a key names counts, not the value after "=".
         let named = |key: &String| key.split('=').next().map(str::to_owned);
         let same = self.operation == earlier.operation;
         self.result == "complete"
             && match earlier.operation.as_str() {
-                // A later deployment plans only what is still left to do.
                 "apply" => same || self.operation == "recovery",
                 "recovery" | "bypass" => same,
                 "profile-apply" if self.operation == "profile-restore" => true,
@@ -267,14 +243,11 @@ impl Entry {
 
 #[derive(Debug, Serialize)]
 pub struct History {
-    /// Newest first.
     pub entries: Vec<Entry>,
-    /// Lines that are not a record, such as one cut off by a power loss.
     pub unreadable_lines: usize,
 }
 
 impl History {
-    /// The record ID ends in the process ID. A process that cannot be read counts as ended.
     fn mark_running(&mut self, boot: &str, proc: &Path) {
         for entry in &mut self.entries {
             let pid = entry
@@ -282,7 +255,6 @@ impl History {
                 .as_deref()
                 .and_then(|id| id.rsplit_once('-'))
                 .and_then(|(_, pid)| pid.parse::<u32>().ok());
-            // A later process that reuses the ID started after the record was written.
             if entry.result == "interrupted"
                 && entry.boot_id.as_deref() == Some(boot)
                 && pid
@@ -302,11 +274,8 @@ impl History {
     }
 }
 
-/// When a live process started, in seconds since the epoch and never later than it did.
 fn started(proc: &Path, pid: u32) -> Option<u64> {
     let stat = fs::read_to_string(proc.join(format!("{pid}/stat"))).ok()?;
-    // The command name in parentheses may hold spaces. The state follows it, and the start
-    // time in clock ticks since boot is nineteen fields further.
     let mut fields = stat.rsplit_once(')')?.1.split_ascii_whitespace();
     if matches!(fields.next()?, "Z" | "X") {
         return None;
@@ -322,7 +291,6 @@ fn started(proc: &Path, pid: u32) -> Option<u64> {
     Some(boot + ticks / clock_ticks_per_second())
 }
 
-/// Records written before the operation ID are paired by operation and path.
 fn parse(text: &str) -> History {
     let mut entries: Vec<(String, Entry)> = Vec::new();
     let mut settled: Vec<(usize, String)> = Vec::new();
@@ -410,7 +378,6 @@ fn parse(text: &str) -> History {
     }
 }
 
-/// None while an operation holds the log, because its outcome is still to come.
 fn read(path: &Path) -> Result<Option<History>> {
     let mut file = match OpenOptions::new()
         .read(true)
@@ -453,7 +420,6 @@ pub fn history() -> Result<History> {
 
 fn utc(seconds: u64) -> String {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    // Civil date from the day count, in eras of 400 years that begin in March.
     let z = days + 719_468;
     let day_of_era = z % 146_097;
     let year_of_era =
@@ -566,7 +532,6 @@ fn settle(store: &Store, target: &str) -> Result<()> {
     append(&mut log, &event)
 }
 
-/// Record that the administrator has checked an interrupted operation.
 pub fn acknowledge(target: &str) -> Result<()> {
     ensure!(geteuid().is_root(), "Administrator privileges required");
     ensure!(
@@ -687,7 +652,6 @@ mod tests {
         record(&s, "radio", &[], false, || Ok(()), || Some(true)).unwrap();
         let path = s.state.join("audit.jsonl");
         let mut log = s.open_log().unwrap();
-        // A killed process leaves only the begin record, a power loss a cut line.
         log.write_all(
             b"{\"id\":\"9-9\",\"operation\":\"wifi\",\"result\":\"begin\",\"unix_time\":86461}\n{\"id\":\"cut",
         )
@@ -733,7 +697,6 @@ mod tests {
     #[test]
     fn only_a_closing_operation_runs_without_its_record() {
         let d = tempfile::tempdir().unwrap();
-        // A file in place of the directory cannot be written, also not by root.
         fs::write(d.path().join("state"), "").unwrap();
         let s = store(d.path());
         let ran = std::cell::Cell::new(0);
@@ -745,12 +708,10 @@ mod tests {
         assert_eq!(ran.get(), 0);
         record(&s, "radio", &[], true, run, || Some(true)).unwrap();
         assert_eq!(ran.get(), 1);
-        // The read-back still counts.
         assert!(record(&s, "radio", &[], true, run, || Some(false)).is_err());
         assert!(!closing() && !unrecorded());
     }
 
-    /// One interrupted operation, then a later success, as (operation, keys) pairs.
     fn open_after(first: (&str, &[&str]), then: (&str, &[&str])) -> usize {
         let line = |id: u8, (operation, keys): (&str, &[&str]), result: &str| {
             format!(
@@ -778,7 +739,6 @@ mod tests {
                 "{operation}"
             );
         }
-        // The key names the radio, so the other state of the same radio settles it.
         assert_eq!(
             open_after(("radio", &["wlan=off"]), ("radio", &["wlan=on"])),
             0

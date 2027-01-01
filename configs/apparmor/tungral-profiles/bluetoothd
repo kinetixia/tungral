@@ -8,7 +8,6 @@ profile tungral-bluetoothd /usr/libexec/bluetooth/bluetoothd flags=(attach_disco
     unix (connect, send, receive) type=stream peer=(addr=none),
     dbus (send, receive) bus=system,
     dbus bind bus=system name=org.bluez,
-    # Has no effect on a kernel without D-Bus mediation, which includes Debian 13.
     audit deny dbus send bus=system path=/org/freedesktop/systemd1{,/**},
     capability net_admin,
     capability net_raw,
@@ -24,9 +23,7 @@ profile tungral-bluetoothd /usr/libexec/bluetooth/bluetoothd flags=(attach_disco
     /run/bluetooth/{,**} rwk,
     /run/udev/data/** r,
     /dev/rfkill rw,
-    # Keyboards and mice, and remote control keys from audio devices.
     /dev/{uhid,uinput} rw,
-    # The sixaxis plugin configures game controllers.
     /dev/hidraw[0-9]* rw,
     /proc/sys/kernel/hostname r,
     /sys/{class,devices}/** r,

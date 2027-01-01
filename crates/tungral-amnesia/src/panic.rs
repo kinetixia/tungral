@@ -28,17 +28,14 @@ use std::{
 
 const ACK: u8 = 1;
 const TIMEOUT: Duration = Duration::from_secs(5);
-// LockedHint changes only if a locker handles the request.
 const CONFIRM: Duration = Duration::from_secs(2);
 
-/// Run a short-lived client and kill it at the deadline.
 pub fn bounded(mut command: Command, deadline: Instant) -> Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    // This fails only when the child has already been reaped, so no process is left behind then.
     while child.try_wait()?.is_none() {
         if Instant::now() >= deadline {
             let _ = child.kill();
@@ -56,8 +53,6 @@ pub enum Agent {
     NotRunning,
 }
 
-/// Make this user's local gpg-agent forget every cached passphrase, SSH keys included.
-/// An agent is never started for this.
 pub fn flush_agent(deadline: Instant) -> Result<Agent> {
     if !agent_running(Path::new("/proc")) {
         return Ok(Agent::NotRunning);
@@ -69,7 +64,6 @@ pub fn flush_agent(deadline: Instant) -> Result<Agent> {
     reload(connect, deadline)
 }
 
-// gpgconf and gpg-connect-agent can exit zero after a refusal, so the reply decides.
 fn reload(connect: Command, deadline: Instant) -> Result<Agent> {
     let output = bounded(connect, deadline).context("gpg-agent reload")?;
     let reply = String::from_utf8_lossy(&output.stdout);
@@ -89,8 +83,6 @@ fn reload(connect: Command, deadline: Instant) -> Result<Agent> {
     )
 }
 
-// The service manager can hold the agent socket, and connecting to it would start an agent.
-// Whatever cannot be read counts as running.
 fn agent_running(proc: &Path) -> bool {
     if fs::read_to_string(proc.join("self/status")).is_err() {
         return true;
@@ -147,21 +139,16 @@ pub fn runtime() -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// A private Grid cancellation socket for one process.
-/// A same-user connection requests cancellation. No passphrase crosses the socket.
 pub struct Endpoint {
     listener: UnixListener,
     path: PathBuf,
 }
 
-/// The requests that asked a prompt to stop and wait for its answer.
 #[derive(Debug)]
 pub struct Cancellation(Vec<UnixStream>);
 impl Cancellation {
-    /// Call only after the prompt has cleared what it holds.
     pub fn acknowledge(self) {
         for mut peer in self.0 {
-            // A request without confirmation may have disconnected already.
             let _ = peer.write_all(&[ACK]);
         }
     }
@@ -194,7 +181,6 @@ impl Endpoint {
     }
     fn bind(dir: &Path) -> Result<Self> {
         let path = dir.join(format!("grid-{}.sock", std::process::id()));
-        // This PID now belongs to us. Only remove an orphaned socket in the private directory.
         if fs::symlink_metadata(&path)
             .is_ok_and(|m| m.file_type().is_socket() && m.uid() == geteuid().as_raw())
         {
@@ -215,11 +201,8 @@ impl Endpoint {
         }
     }
 
-    /// Every request that is queued now, without blocking. Another user's connection must not
-    /// cancel an active prompt. Root's may.
     pub fn cancellation(&self) -> io::Result<Option<Cancellation>> {
         let mut peers = Vec::new();
-        // Bounded, so that requests that keep arriving do not hold back the wipe.
         for _ in 0..SOCKETS {
             let Some(peer) = self.try_accept()? else {
                 break;
@@ -231,8 +214,6 @@ impl Endpoint {
         Ok((!peers.is_empty()).then_some(Cancellation(peers)))
     }
 
-    /// Handle cancellation before returning to the prompt. Acknowledge only after wiping.
-    /// A readable `interrupt` also wipes and fails. Returns false if `timeout` passes first.
     pub fn wait_input(
         &self,
         tty: &fs::File,
@@ -298,13 +279,11 @@ fn connecting(stream: UnixStream, result: rustix::io::Result<()>) -> io::Result<
     }
 }
 
-// Never wait on a single peer while other Grid prompts need cancellation.
 fn connected(peer: &UnixStream, pid: u32, uid: u32) -> io::Result<bool> {
     let mut fds = [PollFd::new(peer, PollFlags::OUT)];
     if poll(&mut fds, Some(&Timespec::default()))? == 0 {
         return Ok(false);
     }
-    // Read SO_ERROR before accepting credentials or a queued acknowledgment.
     if let Some(error) = peer.take_error()? {
         return Err(error);
     }
@@ -374,7 +353,6 @@ impl Pending {
     }
 
     fn stale(&self, error: &io::Error) -> bool {
-        // Fail closed on restricted or missing procfs and after dispatch.
         !self.dispatched
             && matches!(
                 error.kind(),
@@ -388,13 +366,8 @@ impl Pending {
     }
 }
 
-// No more sockets are read from one directory or listed for one account, so that one account
-// cannot use up the descriptors.
 const SOCKETS: usize = 64;
-// No more entries are read from one directory, so that one account cannot use up the deadline.
 const ENTRIES: usize = 4096;
-// The pause between two searches and between two lock state queries. It doubles up to the second
-// value, so that concurrent requests do not starve each other with repeated work.
 const AGAIN: Duration = Duration::from_millis(100);
 const AGAIN_MOST: Duration = Duration::from_millis(800);
 
@@ -429,7 +402,6 @@ fn prompts(dir: &Path, uid: u32, pending: &mut Vec<Pending>) -> Result<()> {
 enum Found {
     Prompt(Pending),
     Unreached(String),
-    /// The caller's own runtime directory cannot be used.
     Own(anyhow::Error),
     Done,
 }
@@ -438,17 +410,14 @@ type Search = Arc<dyn Fn(&dyn Fn(Found)) + Send + Sync>;
 
 #[derive(Default)]
 struct Discovery {
-    /// Every prompt that was found, with its account.
     owners: BTreeSet<(u32, u32)>,
     unreached: BTreeSet<String>,
     own: Option<anyhow::Error>,
-    /// At least one pass ran to its end.
     complete: bool,
 }
 
 struct Pass {
     found: mpsc::Receiver<Found>,
-    /// The lock and the agent had ended when it started.
     last: bool,
     new: bool,
 }
@@ -457,8 +426,6 @@ fn cannot_open(pid: u32) -> String {
     format!("Cannot open the Grid socket of PID {pid}")
 }
 
-/// Ask every prompt that `search` reports to stop, and search again until a pass that started
-/// after `settled` finds nothing new, or the deadline ends. A search that hangs is left behind.
 fn request(
     search: Search,
     settled: impl Fn() -> bool,
@@ -471,7 +438,6 @@ fn request(
     let mut pass: Option<Pass> = None;
     let mut next = Instant::now();
     let mut pause = AGAIN;
-    // A pass has started since the lock and the agent ended.
     let mut followed = false;
     let mut done = false;
     loop {
@@ -524,7 +490,6 @@ fn request(
         pending.retain_mut(|peer| {
             match peer.advance(confirm, report) {
                 Ok(true) => return false,
-                // On Linux an AF_UNIX backlog can return EAGAIN from connect.
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
                 Ok(false) => {}
                 Err(e) if peer.stale(&e) => {
@@ -532,7 +497,6 @@ fn request(
                     return false;
                 }
                 Err(e) => {
-                    // A closed stderr must not abort an emergency request.
                     let _ = writeln!(io::stderr(), "Grid {}: {e}", peer.pid);
                     report.failed.push(peer.pid);
                     return false;
@@ -556,7 +520,6 @@ fn request(
             .unreached
             .insert("Grid discovery did not finish before the deadline".into());
     }
-    // A prompt that ends between two passes can leave its listing behind for a moment.
     for (pid, _) in &discovery.owners {
         discovery.unreached.remove(&cannot_open(*pid));
     }
@@ -590,9 +553,6 @@ fn property<'a>(show: &'a str, name: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
 }
 
-/// Sessions with a lock screen, limited to one account if `user` is set. One client, so that
-/// little runs ahead of the lock request. Service manager, greeter and background sessions have
-/// no lock screen.
 fn sessions(login: Login, user: Option<u32>, deadline: Instant) -> Result<Vec<String>> {
     let list = loginctl(login, &["list-sessions", "--json=short"], deadline)?;
     let list: Vec<serde_json::Value> =
@@ -605,8 +565,6 @@ fn sessions(login: Login, user: Option<u32>, deadline: Instant) -> Result<Vec<St
         .collect())
 }
 
-/// None if no session is graphical. An unreadable state is not a confirmation. Every query is
-/// one client for all sessions, and their number is bounded by the growing pause.
 fn confirmation(login: Login, ids: &[String], accepted: bool, deadline: Instant) -> Option<bool> {
     let mut query = vec!["show-session"];
     query.extend(ids.iter().map(String::as_str));
@@ -636,12 +594,10 @@ fn confirmation(login: Login, ids: &[String], accepted: bool, deadline: Instant)
 
 struct Lock {
     accepted: Result<()>,
-    /// None if there is no graphical session. An unreadable state is not a confirmation.
     confirmed: Option<bool>,
 }
 
 fn lock(login: Login, user: Option<u32>, deadline: Instant) -> Lock {
-    // Locking every session needs authorization. Root has it and asks at once.
     let all = user
         .is_none()
         .then(|| loginctl(login, &["lock-sessions"], deadline).map(drop));
@@ -667,19 +623,14 @@ fn lock(login: Login, user: Option<u32>, deadline: Instant) -> Lock {
     }
 }
 
-/// What root needs to reach the prompts and agents of other accounts.
 struct System {
-    /// The caller's account, whose agent is flushed through its own protocol.
     own: u32,
-    /// Holds one directory per logged-in account.
     run_user: PathBuf,
     proc: PathBuf,
-    /// The program a Grid prompt runs.
     grid: PathBuf,
     agent: PathBuf,
 }
 
-/// A process of another account, identified before it is signalled.
 #[derive(Debug, PartialEq)]
 struct Target {
     pid: u32,
@@ -694,7 +645,6 @@ impl Target {
         use std::os::unix::ffi::OsStringExt;
         let dir = proc.join(pid.to_string());
         let exe = fs::read_link(dir.join("exe")).ok()?;
-        // An upgrade replaces the file under a running process.
         let exe = exe
             .to_str()
             .and_then(|p| p.strip_suffix(" (deleted)"))
@@ -731,8 +681,6 @@ impl Target {
     }
 }
 
-/// Signal a process only if it is still the one that was identified. The descriptor pins the
-/// process, so a reused PID cannot be hit. Returns once it has exited.
 fn end(proc: &Path, target: &Target, first: &[Signal]) -> Result<()> {
     let pid = i32::try_from(target.pid)
         .ok()
@@ -780,8 +728,6 @@ struct Account {
     agents_failed: u32,
 }
 
-/// Root reaches the accounts other than its own: agents are told to drop their cache and are
-/// ended, and in wipe mode so is every Grid that did not confirm.
 fn others(
     system: &System,
     wipe: bool,
@@ -817,7 +763,6 @@ fn others(
         let tasks: Vec<_> = targets
             .iter()
             .map(|(target, agent)| {
-                // SIGHUP makes gpg-agent clear its cache. A Grid wipes on SIGTERM.
                 let signals: &[Signal] = if *agent {
                     &[Signal::HUP, Signal::TERM]
                 } else {
@@ -857,7 +802,6 @@ fn others(
     Ok(())
 }
 
-// Every account's runtime directory. One that cannot be read is reported, the others still count.
 fn runtimes(run_user: &Path, send: &dyn Fn(Found)) -> Result<()> {
     let own = geteuid().as_raw();
     let mut failed = Vec::new();
@@ -871,7 +815,6 @@ fn runtimes(run_user: &Path, send: &dyn Fn(Found)) -> Result<()> {
             continue;
         };
         let dir = entry.path().join("tungral");
-        // The caller's own directory is already listed.
         if uid != own && !matches!(dir.try_exists(), Ok(false)) {
             let mut pending = Vec::new();
             if let Err(e) = prompts(&dir, uid, &mut pending) {
@@ -893,8 +836,6 @@ fn missing(error: &anyhow::Error) -> bool {
         .is_some_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
-/// Grid prompts found through the kernel's list of listening sockets, wherever their runtime
-/// directory is. A process of this program can sit in another network namespace with its own list.
 fn listeners(
     proc: &Path,
     only: Option<u32>,
@@ -904,14 +845,11 @@ fn listeners(
 ) -> Result<()> {
     let mut table =
         fs::read_to_string(proc.join("net/unix")).context("Cannot list listening sockets")?;
-    // Each namespace is read once, however many processes share it. An ordinary user cannot see the
-    // namespace of a process without core dumps, so that one is read on its own.
     let mut namespaces: BTreeSet<_> = fs::read_link(proc.join("self/ns/net"))
         .into_iter()
         .collect();
     for entry in fs::read_dir(proc)? {
         let entry = entry?;
-        // Links such as `self` name a process that is listed anyway.
         if entry
             .file_name()
             .to_str()
@@ -930,7 +868,6 @@ fn listeners(
     }
     let mut full = BTreeSet::new();
     for line in table.lines() {
-        // Seven columns, then the path, which may contain spaces.
         let mut rest = line;
         let mut columns = [""; 7];
         for column in &mut columns {
@@ -962,7 +899,6 @@ fn listeners(
         else {
             continue;
         };
-        // A file name in another account's directory can carry any PID.
         if only.is_some_and(|only| only != uid)
             || pending
                 .iter()
@@ -976,7 +912,6 @@ fn listeners(
             }
             continue;
         }
-        // The process may see another file system tree than the caller.
         let through_root = proc
             .join(pid.to_string())
             .join("root")
@@ -985,7 +920,6 @@ fn listeners(
             .into_iter()
             .find_map(|path| Some((fs::symlink_metadata(&path).ok()?, path)));
         match found {
-            // A socket that another account made under this name is not this process's prompt.
             Some((socket, path)) => {
                 if socket.file_type().is_socket()
                     && path.parent().is_some_and(|dir| owned(dir, uid).is_ok())
@@ -1002,12 +936,9 @@ fn listeners(
 
 struct Host<'a> {
     login: Login<'a>,
-    /// None for root.
     user: Option<u32>,
     flush: &'a (dyn Fn(Instant) -> Result<Agent> + Sync),
-    /// Set for root only.
     system: Option<System>,
-    /// The process file system in which listening Grid prompts are looked up.
     listed: Option<PathBuf>,
 }
 
@@ -1021,11 +952,9 @@ fn perform(
     let mut report = Report::default();
     let mut accounts = BTreeMap::<u32, Account>::new();
     let mut unreached = Vec::new();
-    // Evaluated once. The search repeats and can outlive this function.
     let own = (mode != Mode::LockOnly).then(directory);
     let (own, mut own_error) = match own {
         Some(Ok(path)) => (Some(path), None),
-        // Without that directory no prompt is registered in it.
         Some(Err(e)) if missing(&e) && (host.system.is_some() || host.listed.is_some()) => {
             (None, None)
         }
@@ -1038,7 +967,6 @@ fn perform(
         let mut pending = Vec::new();
         if let Some(dir) = &own {
             let read = prompts(dir, geteuid().as_raw(), &mut pending);
-            // What was listed before a failure is still asked.
             for peer in &pending {
                 send(Found::Prompt(Pending::new(
                     peer.pid,
@@ -1068,7 +996,6 @@ fn perform(
         }
     });
     let mut searched = None;
-    // The lock, the agent and the Grid prompts share one deadline and do not wait for each other.
     let (locked, agent) = thread::scope(|scope| {
         let locked = scope.spawn(|| lock(host.login, host.user, deadline));
         let agent = (mode != Mode::LockOnly).then(|| scope.spawn(|| (host.flush)(deadline)));
@@ -1183,7 +1110,6 @@ mod tests {
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
         dir
     }
-    // A shell script stands in for loginctl. `$1` is the verb.
     fn client(script: &str) -> impl Fn() -> Command + Sync {
         move || {
             let mut command = Command::new("/bin/sh");
@@ -1247,7 +1173,6 @@ mod tests {
         assert_eq!(r["confirmed"], serde_json::json!([std::process::id()]));
         thread.join().unwrap();
     }
-    // Serves one prompt the way Grid does, until it is cancelled or the limit passes.
     fn prompt(endpoint: Endpoint, limit: Duration) -> thread::JoinHandle<bool> {
         use std::os::fd::OwnedFd;
         thread::spawn(move || {
@@ -1345,7 +1270,6 @@ mod tests {
         );
     }
 
-    // Sessions 4 and 9 belong to the caller, c2 is their service manager, 7 is someone else.
     fn desk(log: &Path, locked: &str) -> String {
         format!(
             r#"case "$1" in
@@ -1441,7 +1365,6 @@ esac"#,
         assert_eq!(run("echo OK", TIMEOUT).unwrap(), Agent::Flushed);
         let absent = "echo 'gpg-connect-agent: no gpg-agent running in this session' >&2";
         assert_eq!(run(absent, TIMEOUT).unwrap(), Agent::NotRunning);
-        // A refusal still exits zero.
         assert!(run("echo 'ERR 67109139 refused'", TIMEOUT).is_err());
         assert!(run("true", TIMEOUT).is_err());
         assert!(run("echo OK; exit 2", TIMEOUT).is_err());
@@ -1488,15 +1411,12 @@ esac"#,
         );
         assert_eq!(secret, [0; 32]);
     }
-    // A copy of the shell stands for a program of this project, so no other process matches.
     fn blocked(dir: &Path, program: &str, args: &[&str]) -> (std::process::Child, PathBuf) {
         let exe = dir.join(program);
         fs::copy("/bin/sh", &exe).unwrap();
-        // Written once: rewriting it could empty the script under a shell that just opened it.
         if !dir.join("grid").exists() {
             fs::write(dir.join("grid"), "read line\n").unwrap();
         }
-        // A fork in another test can hold the copy open for writing for a moment.
         let child = loop {
             match Command::new(&exe)
                 .args(args)
@@ -1510,7 +1430,6 @@ esac"#,
                 child => break child.unwrap(),
             }
         };
-        // The arguments appear in /proc shortly after spawn has returned.
         let cmdline = format!("/proc/{}/cmdline", child.id());
         while fs::read(&cmdline).unwrap().is_empty() {
             thread::sleep(Duration::from_millis(1));
@@ -1545,7 +1464,6 @@ esac"#,
                 agent: agent_exe,
             }),
         };
-        // Root without a session has no runtime directory of its own.
         let absent = dir.path().join("absent");
         let r = perform(
             Mode::Wipe,
@@ -1665,8 +1583,6 @@ esac"#,
         let unreached = listed(&mut pending);
         assert_eq!(pending.len(), SOCKETS);
         assert_eq!(unreached, [format!("Too many Grid sockets of UID {uid}")]);
-        // Another account that is at its limit, also with one of these PIDs as a file name,
-        // takes nothing from this one.
         let mut pending: Vec<Pending> = (1000..1000 + SOCKETS as u32)
             .map(|pid| Pending {
                 pid,

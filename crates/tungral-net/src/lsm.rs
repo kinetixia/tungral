@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! One judged state of the BPF LSM from the evidence that the caller can read.
 use std::fs;
 
-/// Created by the loader's unit when a failed loader leaves no enforcing set. A later start that
-/// succeeds removes it.
 pub const FAILED: &str = "/run/tungral-lsm/failed";
 
-/// Whom an enforcing set restricts.
 pub const SCOPE: &str = "BPF loads and ptrace attach of nonzero real UIDs. Root restrictions require the optional root guard";
 
 pub fn installed() -> bool {
@@ -15,13 +11,10 @@ pub fn installed() -> bool {
     })
 }
 
-/// None when the list of active LSMs cannot be read.
 pub fn bpf_listed(active_lsms: Option<&str>) -> Option<bool> {
     active_lsms.map(|list| list.split(',').any(|name| name.trim() == "bpf"))
 }
 
-/// `pins` is what the kernel holds, None when that cannot be read. `failing` says that the loader
-/// failed or keeps being restarted.
 pub fn state(
     listed: Option<bool>,
     pins: Option<&str>,
@@ -46,7 +39,6 @@ mod tests {
     fn every_state_from_its_evidence() {
         let yes = Some(true);
         assert_eq!(state(yes, Some("enforce"), false, true), "enforced");
-        // Pinned links enforce without the loader and without its unit file.
         assert_eq!(state(yes, Some("enforce"), true, false), "enforced");
         assert_eq!(state(yes, Some("monitor"), false, true), "monitor");
         for pins in [None, Some("absent")] {

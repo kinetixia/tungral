@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Attach loaded profiles to programs that already run. A service that does not come back confined
-//! and working loses its profile again, also for later boots.
 use super::{PROFILE_SET, PROGRAMS, inspect, label, saved_policy};
 use crate::deployment::history;
 use anyhow::{Context, Result, anyhow, ensure};
@@ -26,7 +24,6 @@ const ATTEMPTS: u32 = 45;
 
 type Run<'a> = dyn FnMut(&[&str]) -> Result<String> + 'a;
 
-/// The overall state and the devices with an active connection.
 struct Network {
     state: u8,
     devices: Vec<String>,
@@ -55,7 +52,6 @@ fn network(run: &mut Run) -> Result<Network> {
     Ok(Network { state, devices })
 }
 
-// Active, confined and, for the network service, no worse connected than before.
 fn check(
     name: &str,
     unit: &str,
@@ -82,7 +78,6 @@ fn check(
     Ok(())
 }
 
-/// Returns where the policy that was loaded is kept.
 fn withdraw(name: &str, unit: &str, run: &mut Run) -> Result<String> {
     let file = format!("/etc/apparmor.d/tungral.{name}");
     let link = format!("/etc/apparmor.d/disable/tungral.{name}");
@@ -189,7 +184,6 @@ fn command(argv: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Restart the services that run unconfined although their profile is loaded.
 pub fn activate() -> Result<Value> {
     ensure!(
         rustix::process::geteuid().is_root(),
@@ -221,7 +215,6 @@ pub fn activate() -> Result<Value> {
         || report.borrow()["ok"].as_bool(),
     );
     let report = report.into_inner();
-    // A service that stays unconfined is in the report, which the caller shows.
     if report.is_null() || report["ok"] == true {
         recorded?;
     }
@@ -233,7 +226,6 @@ mod tests {
     use super::*;
     use std::cell::Cell;
 
-    // NetworkManager runs unconfined until its restart. The other programs do not run.
     fn run_case(broken: &str) -> (Value, Vec<String>) {
         let restarted = Cell::new(false);
         let mut calls = Vec::new();

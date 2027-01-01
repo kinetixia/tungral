@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-// Replays the fuzz seeds through the check of the fuzz target, without cargo-fuzz.
 #[path = "../../../tests/fuzz/checks/observations.rs"]
 mod observations;
 

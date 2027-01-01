@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Shared by the fuzz target and the seed replay in crates/tungral-sandbox/tests/corpus.rs.
 
-/// True when the input is a profile.
 pub fn check(data: &str) -> bool {
     let Ok(p) = tungral_kernel::parse(data) else {
         return false;

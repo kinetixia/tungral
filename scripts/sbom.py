@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Build CycloneDX 1.5 from locked Cargo metadata.
-
-The inventory covers the Rust dependency graph for the target platform.
-Collect system tools and installed binaries separately.
-"""
 import json
 from pathlib import Path
 import sys

@@ -4,7 +4,6 @@ include <tunables/global>
 profile tungral-wids /usr/local/bin/tungral-wids flags=(attach_disconnected) {
     include <abstractions/base>
     /usr/local/bin/tungral-wids mr,
-    # Only the frame reader runs here. dumpcap and TShark are separate processes.
     /etc/tungral/{active,wids.json} r,
     /run/tungral-wids/*/ r,
     /run/tungral-wids/*/{.tmp*,status.json} rw,

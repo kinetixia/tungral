@@ -45,7 +45,6 @@ fn snapshot() -> String {
     }
 }
 
-/// Whether two reports say something different. The time of the sample alone is no change.
 fn differs(next: &str, last: &str) -> bool {
     let content = |text: &str| {
         let mut report = serde_json::from_str::<serde_json::Value>(text).ok()?;
@@ -70,7 +69,6 @@ async fn serve(session: bool, delay: &mut Duration) -> Result<()> {
     )
     .await??;
     let emitter = SignalEmitter::new(&connection, PATH)?;
-    // Republish the current state after reconnection, including a lost notification.
     let mut notify = true;
     loop {
         if notify {
@@ -82,9 +80,7 @@ async fn serve(session: bool, delay: &mut Duration) -> Result<()> {
         }
         let next = tokio::task::spawn_blocking(snapshot).await?;
         notify = differs(&next, &monitor.0.read().unwrap());
-        // Stored every time, so that the age of the sample shows a daemon that stopped measuring.
         *monitor.0.write().unwrap() = next;
-        // Reset only after a full sampling interval to bound repeated disconnects.
         *delay = Duration::from_secs(1);
     }
 }

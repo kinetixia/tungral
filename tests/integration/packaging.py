@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Exercise the staged installer without root or changes to the host."""
 import configparser
 import hashlib
 import json
@@ -18,7 +17,6 @@ OWN = {"tungrald", "tungral-wids", "tungral-panel"}
 SYSTEM = {"Xorg", "NetworkManager", "bluetoothd", "weston", "pipewire"}
 
 
-# Stands for apparmor_parser and the kernel: -r stores a profile's text under its name, -R drops it.
 PARSER = r"""#!/bin/bash
 set -eu
 echo "$*" >> "$STUB/calls"
@@ -26,7 +24,6 @@ binary=no
 if [[ $1 == -B ]]; then binary=yes; shift; fi
 file=${@: -1}
 base=${file##*/}
-# A saved binary policy is named after its profile and not after the profile file.
 [[ $binary == no ]] || base=tungral.${base%.policy}
 if [[ $1 == -r ]]; then
     if grep -qsx "$base" "$STUB/fail-once"; then rm "$STUB/fail-once"; touch "$STUB/failed"; exit 1; fi
@@ -57,7 +54,6 @@ done
 
 
 def built_cli():
-    """The installer asks the CLI which programs already have another profile."""
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     for build in ("debug", "release"):
         path = target / build / "tungral"
@@ -87,7 +83,6 @@ class Stage:
 
 
 class Records(unittest.TestCase):
-    """The shell helper that writes the administrative records, against a private directory."""
 
     def script(self, state, body):
         head = f'set -euo pipefail\n. "{ROOT}/scripts/record.sh"\naudit_dir="{state}"\n'
@@ -185,7 +180,6 @@ class Packaging(unittest.TestCase):
     def test_default_and_full_profile_sets(self):
         with tempfile.TemporaryDirectory() as work:
             stage = Stage(work)
-            # An earlier release put the generator under /usr/local.
             old = stage.dest / "usr/local/lib/systemd/system-generators/tungral-amnesia"
             old.parent.mkdir(parents=True)
             old.touch(mode=0o755)
@@ -196,7 +190,6 @@ class Packaging(unittest.TestCase):
             self.assertEqual(stage.active(), OWN)
             for name in ("tungral-wrap-browser", "tungral-wrap-agent", "tungral-isolated"):
                 self.assertTrue(os.access(stage.dest / "usr/local/bin" / name, os.X_OK))
-            # The generated user-runtime-dir@ drop-in runs this path.
             self.assertTrue(os.access(stage.dest / "usr/local/libexec/tungral/user-runtime.sh", os.X_OK))
             stage.install()
             self.assertEqual(stage.active(), OWN | SYSTEM)
@@ -283,7 +276,6 @@ class Packaging(unittest.TestCase):
             self.assertEqual(stage.active(), OWN | {"bluetoothd", "pipewire", "weston"})
             for name, text in others.items():
                 self.assertEqual((stage.policy / name).read_text(), text)
-            # A disabled profile is not loaded at boot and does not stand in the way.
             (stage.policy / "disable").mkdir()
             (stage.policy / "disable/Xorg").symlink_to("../Xorg")
             stage.install("--system-profiles")
@@ -291,7 +283,6 @@ class Packaging(unittest.TestCase):
 
     @staticmethod
     def listing(top):
-        """Every entry below `top` with its type, mode and content."""
         found = {}
         for path in sorted(top.rglob("*")):
             if path.is_symlink():
@@ -357,7 +348,6 @@ class Packaging(unittest.TestCase):
             link = stage.dest / "etc/systemd/system/multi-user.target.wants/tungral-scrub-record.service"
             record = stage.dest / "var/lib/tungral/scrub.record"
             self.assertTrue(unit.is_file() and link.is_symlink())
-            # The administrative log is in the same directory. A second run must not open it.
             stage.install()
             self.assertEqual(record.parent.stat().st_mode & 0o777, 0o700)
             manifest = stage.dest / "usr/local/share/tungral/install.manifest"
@@ -385,7 +375,6 @@ class Packaging(unittest.TestCase):
             self.assertIn("Kept a changed file: /usr/lib/sysusers.d/tungral.conf", result.stdout)
             self.assertTrue(edited.is_file() and settings.is_file() and local.is_file())
             self.assertFalse((stage.dest / "usr/local/bin/tungrald").exists())
-            # The manifest stays while a file is left, so a second run can finish.
             edited.unlink()
             stage.install()
             self.uninstall(stage.dest, "--purge")
@@ -411,7 +400,6 @@ class Packaging(unittest.TestCase):
 
     @staticmethod
     def stubs(work, names):
-        """Commands that record their calls, to stand earlier in PATH than the real ones."""
         folder = Path(work) / "stubs"
         folder.mkdir()
         for name in names:
@@ -420,7 +408,6 @@ class Packaging(unittest.TestCase):
         return folder
 
     def kernel_stage(self, work, *options):
-        """A staged installation, with a stand-in for the parser and the kernel's profile list."""
         stage = Stage(work)
         stage.install(*options)
         folder = Path(work) / "parser"
@@ -436,7 +423,6 @@ class Packaging(unittest.TestCase):
         for name in sorted(stage.active()):
             self.tool(stage, "apparmor_parser", "-r", "-T", stage.policy / f"tungral.{name}")
         (folder / "calls").write_text("")
-        # An upgrade: every profile has a new text.
         stage.source = Path(work) / "source"
         shutil.copytree(PROFILES, stage.source)
         for path in stage.source.iterdir():
@@ -499,7 +485,6 @@ class Packaging(unittest.TestCase):
                 self.assertIn("in place again", result.stderr)
                 self.assertEqual(self.snapshot(stage), tree)
                 self.assertEqual(self.loaded(stage), labels)
-                # A profile that was loaded before is only ever replaced.
                 removed = [l for l in (stage.stub / "calls").read_text().splitlines() if l.startswith("-R")]
                 for name in labels:
                     self.assertFalse([l for l in removed if l.endswith("/tungral." + name.removeprefix("tungral-"))])
@@ -540,11 +525,9 @@ class Packaging(unittest.TestCase):
             edited.write_text((stage.policy / "tungral.tungrald").read_text() + "# loaded only\n")
             self.tool(stage, "apparmor_parser", "-r", edited)
             before = self.loaded(stage)
-            # A late failure.
             (stage.stub / "fail-once").write_text("tungral.weston\n")
             self.assertNotEqual(self.apply(stage, self.ORDER).returncode, 0)
             self.assertEqual(self.loaded(stage), before)
-            # A run whose files are all unchanged still replaces the edit, so it keeps a way back.
             own = self.ORDER[:3]
             for name in own:
                 shutil.copy(stage.policy / f"tungral.{name}", stage.source / name)
@@ -573,7 +556,6 @@ class Packaging(unittest.TestCase):
             self.apply(stage, self.ORDER[:3], self.ORDER[3:], check=True)
             edited = stage.policy / "tungral.tungrald"
             edited.write_text("profile tungrald /usr/local/bin/tungrald {}\n")
-            # Disabled and unloaded by hand after the run.
             (stage.policy / "disable").mkdir(exist_ok=True)
             (stage.policy / "disable/tungral.tungral-wids").symlink_to("../tungral.tungral-wids")
             self.tool(stage, "apparmor_parser", "-R", stage.policy / "tungral.tungral-wids")
@@ -603,7 +585,6 @@ class Packaging(unittest.TestCase):
                 self.assertIn("local/tungral-weston", out)
                 self.assertEqual(local.read_text(), "# kept rule\n")
                 self.assertFalse((stage.policy / saved[0].name).exists())
-                # The person's text stays on removal, is named, and goes only with --purge.
                 out = self.uninstall(stage.dest).stdout
                 self.assertIn(f"Kept a saved profile text: /etc/tungral/saved-profiles/{saved[0].name}", out)
                 self.assertEqual(saved[0].read_text(), text)
@@ -650,7 +631,6 @@ class Packaging(unittest.TestCase):
             script = 'set -e; ' + "; ".join(
                 f'"$1" {option}' for option in ("", "--no-system-profiles", "--system-profiles"))
             script += '; "$2" restore; "$3"'
-            # Every mount is read-only except the work directory, so a write elsewhere fails.
             jail = ('import ctypes, os, sys\n'
                     'libc = ctypes.CDLL(None, use_errno=True)\n'
                     'def attr(path, on, off, flags):\n'

@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The launcher side. Only pipes and `/dev/null` are handed to the unit. Every other
-//! standard stream is copied through a pipe, and output to a terminal is escaped.
 
 use anyhow::{Context, Result};
 use rustix::{
@@ -28,8 +26,6 @@ use std::{
 use tungral_kernel::visible::escape;
 
 const CHUNK: usize = 4096;
-// Output still in the pipes after the unit has ended. A writer that outlives it cannot
-// keep the launcher waiting.
 const IDLE: Duration = Duration::from_millis(500);
 const TAIL: usize = 4 << 20;
 
@@ -42,7 +38,6 @@ impl Signals {
         let (wake, sender) = UnixStream::pair()?;
         let caught = Arc::new(AtomicUsize::new(0));
         for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
-            // Actions run in this order, so the number is stored before the wake-up.
             flag::register_usize(signal, Arc::clone(&caught), signal as usize)?;
             low_level::pipe::register(signal, sender.try_clone()?)?;
         }
@@ -57,7 +52,6 @@ impl Signals {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stream {
-    /// A pipe or `/dev/null`: nothing to truncate, reread or control.
     Direct,
     Terminal,
     File,
@@ -79,7 +73,6 @@ pub fn classify(fd: BorrowedFd<'_>) -> Result<Stream> {
     })
 }
 
-/// Whether two streams lead to the same place in the same way.
 pub fn same(a: BorrowedFd<'_>, b: BorrowedFd<'_>) -> Result<bool> {
     let (x, y) = (fstat(a)?, fstat(b)?);
     Ok((x.st_dev, x.st_ino) == (y.st_dev, y.st_ino) && fcntl_getfl(a)? == fcntl_getfl(b)?)
@@ -88,7 +81,6 @@ pub fn same(a: BorrowedFd<'_>, b: BorrowedFd<'_>) -> Result<bool> {
 pub enum End {
     Exited(ExitStatus),
     Signal(i32),
-    /// Nothing reads the launcher's output any more.
     ReaderGone,
 }
 
@@ -110,7 +102,6 @@ impl<'a> Output<'a> {
         }
     }
 
-    /// Copy one read to the screen. Returns the number of bytes taken from the pipe.
     fn copy(&mut self, signals: &Signals) -> Result<Option<usize>> {
         let Some(source) = &self.source else {
             return Ok(Some(0));
@@ -135,9 +126,7 @@ impl<'a> Output<'a> {
     }
 }
 
-/// `false` if the reader is gone. A caught signal ends the wait.
 fn write(screen: BorrowedFd<'_>, mut text: &[u8], kind: Stream, signals: &Signals) -> Result<bool> {
-    // Small pieces keep a slow terminal or device from holding back a signal.
     let piece = if kind == Stream::File { CHUNK } else { 256 };
     while !text.is_empty() && signals.caught().is_none() {
         let mut fds = [
@@ -172,11 +161,9 @@ pub struct Input<'a> {
     origin: BorrowedFd<'a>,
     sink: Option<PipeWriter>,
     pending: Vec<u8>,
-    /// For a regular file: what the program left unread is given back to it.
     unread: Option<PipeReader>,
 }
 impl<'a> Input<'a> {
-    /// Returns the end of the pipe for the program as well.
     pub fn new(origin: BorrowedFd<'a>, kind: Stream) -> Result<(Self, PipeReader)> {
         let (source, sink) = io::pipe()?;
         fcntl_setfl(&sink, fcntl_getfl(&sink)? | OFlags::NONBLOCK)?;
@@ -192,12 +179,10 @@ impl<'a> Input<'a> {
         Ok((input, source))
     }
 
-    // Reading a terminal from a background job would stop the launcher.
     fn foreground(&self) -> bool {
         !matches!(tcgetpgrp(self.origin), Ok(group) if group != getpgrp())
     }
 
-    /// End the program's input, keeping what was read and not delivered.
     fn close(&mut self) {
         self.sink = None;
     }
@@ -231,13 +216,11 @@ impl Drop for Input<'_> {
         let Some(pipe) = &self.unread else { return };
         let left = rustix::io::ioctl_fionread(pipe).unwrap_or(0) + self.pending.len() as u64;
         if let Ok(left) = i64::try_from(left) {
-            // The descriptor is shared with the caller, who reads on from here.
             let _ = seek(self.origin, SeekFrom::Current(-left));
         }
     }
 }
 
-/// Wait for the child while copying its relayed streams.
 pub fn relay(
     child: &mut Child,
     mut input: Option<Input<'_>>,
@@ -266,7 +249,6 @@ pub fn relay(
         }
         let first_output = fds.len();
         for output in &outputs {
-            // No requested events: a closed reader or a hung-up terminal is still reported.
             fds.push(PollFd::from_borrowed_fd(output.screen, PollFlags::empty()));
             if let Some(source) = &output.source {
                 fds.push(PollFd::new(source, PollFlags::IN));
@@ -335,11 +317,9 @@ pub fn relay(
     }
 }
 
-/// Stop the unit and wait briefly for `systemd-run` to notice.
 pub fn stop(unit: &str, child: &mut Child) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        // The unit may not exist yet, so ask again while its client is still running.
         let stopping = Command::new("/usr/bin/systemctl")
             .args(["--user", "stop", "--quiet", unit])
             .stdin(Stdio::null())
@@ -357,7 +337,6 @@ pub fn stop(unit: &str, child: &mut Child) {
             break;
         }
     }
-    // The supervisor in the unit ends the sandbox when the launcher is gone.
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -381,7 +360,6 @@ mod tests {
     use super::*;
     use std::{io::Read, os::fd::AsFd, process::Stdio};
 
-    // Run a shell script with its output relayed into a pipe that stands for the terminal.
     fn run(script: &str, keep_reader: bool) -> (End, Vec<u8>) {
         let (wake, _sender) = UnixStream::pair().unwrap();
         let signals = Signals {
@@ -446,7 +424,6 @@ mod tests {
         assert_eq!(classify(socket.as_fd()).unwrap(), Stream::Socket);
     }
 
-    // The program reads three bytes of a file and leaves the rest to the caller.
     #[test]
     fn unread_file_input_is_given_back() {
         use std::io::{Seek, Write};

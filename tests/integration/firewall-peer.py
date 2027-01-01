@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Server and probes for firewall.sh. Exit status 0 means that an answer arrived."""
 
 import socket
 import struct
@@ -47,7 +46,6 @@ def serve(address):
 
 
 def local():
-    """Answer DNS and DHCP requests on the host itself."""
 
     def udp(sock):
         while True:
@@ -89,7 +87,6 @@ def probe(proto, address, port, source=None):
 
 
 def held(address, port, command, prefix):
-    """Open a connection, run a command on the host, then use the same connection."""
     with socket.create_connection((address, int(port)), TIMEOUT) as sock:
         if not exchange(sock):
             return False
@@ -102,7 +99,6 @@ def held(address, port, command, prefix):
 
 
 def mld_query(interface):
-    """Send an MLDv1 general query."""
     deadline = time.monotonic() + 5
     while True:
         try:
@@ -114,14 +110,12 @@ def mld_query(interface):
                 sock.sendto(query, ("ff02::1", 0, 0, index))
                 return True
         except OSError:
-            # The link-local address is still tentative.
             if time.monotonic() > deadline:
                 raise
             time.sleep(0.2)
 
 
 def advertise(interface, prefix):
-    """Send one router advertisement that offers an address prefix and no default route."""
     with socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6) as sock:
         index = socket.if_nametoindex(interface)
         sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Use the same host checks before installation and during diagnostics.
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 use std::fs;

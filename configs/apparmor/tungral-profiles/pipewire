@@ -8,17 +8,14 @@ profile tungral-pipewire /usr/bin/pipewire {
     include <abstractions/dbus-session-strict>
     dbus (send, receive) bus=system peer=(name=org.freedesktop.RealtimeKit1),
     dbus (send, receive) bus=session,
-    # Has no effect on a kernel without D-Bus mediation, which includes Debian 13.
     audit deny dbus send bus=session path=/org/freedesktop/systemd1{,/**},
     network unix stream,
     network netlink raw,
-    # Sandbox detection opens /proc/PID/root of each client. A refused check restricts the client.
     ptrace (read),
     signal (receive) set=(term,kill,cont,hup) peer=tungral-manager,
     / r,
     owner /proc/@{pid}/task/@{tid}/comm rw,
     /dev/snd/{,**} rw,
-    # Card names and properties that ALSA use case management reads for USB and built-in devices.
     /proc/asound/{,**} rw,
     /sys/class/{sound,video4linux}/{,**} r,
     /etc/alsa/{,**} r,

@@ -5,20 +5,16 @@ export PATH=/usr/sbin:/usr/bin
 session=/usr/local/libexec/tungral/recovery-session.sh
 pam=/usr/local/share/tungral/configs/pam/tungral-recovery
 
-# A usable password of its own, and a sudo rule that lets the account run the recovery session.
 eligible() {
     local LC_ALL=C account state uid _
     [[ $1 =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]] || return 1
     uid=$(id -u -- "$1" 2>/dev/null) || return 1
     [[ $uid != 0 ]] || return 1
     read -r account state _ < <(passwd -S -- "$1" 2>/dev/null) || return 1
-    # An empty password would pass PAM with nullok, whatever is typed.
     [[ $account == "$1" && $state == P ]] || return 1
     sudo -n -l -U "$1" "$session" >/dev/null 2>&1
 }
 
-# su asks for a password only from an unprivileged caller, since pam_rootok lets root in. Limits on who may
-# run su would judge that caller, so this process sees the recovery PAM file in place of the one of su.
 authenticate() {
     # shellcheck disable=SC2016
     unshare --mount --propagation private bash -c 'mount --bind -- "$0" /etc/pam.d/su || exit 1
@@ -37,7 +33,6 @@ if [[ $state == P ]]; then
     export SUSHELL=$session
     exec setpriv --no-new-privs /usr/sbin/sulogin /dev/console
 fi
-# Never force a locked account: an administrator signs in with their own password instead.
 if ! command -v sudo >/dev/null; then
     echo 'Recovery requires an active root password or an administrator account that may use sudo.' >&2
     echo 'Use trusted recovery media.' >&2
@@ -52,7 +47,6 @@ echo 'Without such an account, use trusted recovery media.'
 trap '' INT QUIT TSTP
 while :; do
     read -r -p 'Administrator account: ' name || exit 1
-    # Any other name is checked against a locked account, so that every refusal asks, waits and reads alike.
     target=nobody
     if eligible "$name"; then target=$name; fi
     if authenticate "$target" && [[ $target != nobody ]]; then

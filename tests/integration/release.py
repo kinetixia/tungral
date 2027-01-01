@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Check the refusal to build without a signing key and a local dry run."""
 import hashlib
 import json
 import os
@@ -16,7 +15,6 @@ root = Path(__file__).resolve().parents[2]
 
 
 def refusal(temp):
-    """A full release from a clean throwaway checkout, with a stand-in for the build tools."""
     checkout, tools, home = Path(temp) / "checkout", Path(temp) / "tools", Path(temp) / "gnupg"
     shutil.copytree(root / "scripts", checkout / "scripts")
     shutil.copy(root / "Cargo.toml", checkout)
@@ -50,7 +48,6 @@ def refusal(temp):
 
 
 def inventory(temp):
-    """Every package that the lock resolves for the target, each with exactly its edges."""
     metadata = subprocess.run(["cargo", "metadata", "--locked", "--format-version", "1",
                                "--filter-platform", "x86_64-unknown-linux-gnu"],
                               cwd=root, check=True, capture_output=True, text=True).stdout
@@ -77,12 +74,10 @@ SCHEMAS = {
 
 
 def schema(doc):
-    """CYCLONEDX_SCHEMAS names a directory with the schema files of CycloneDX 1.5."""
     directory = os.environ.get("CYCLONEDX_SCHEMAS")
     if not directory:
         print("SKIP: CYCLONEDX_SCHEMAS is not set, the inventory is not validated", file=sys.stderr)
         return
-    # python3-jsonschema and python3-referencing of Debian.
     import jsonschema
     import referencing
 
@@ -98,7 +93,6 @@ def schema(doc):
 
 
 def signatures(temp):
-    """verify-release.sh with a signer's keyring and a separate one of the verifier."""
     signer, verifier = Path(temp) / "signer", Path(temp) / "verifier"
     for home in (signer, verifier):
         home.mkdir(mode=0o700)
@@ -181,7 +175,6 @@ with tempfile.TemporaryDirectory() as temp:
     refs.add(doc["metadata"]["component"]["bom-ref"])
     for dep in doc["dependencies"]:
         assert dep["ref"] in refs and set(dep.get("dependsOn", [])) <= refs
-    # The documented comparison of the source archive, as written, with git's default settings.
     section = (root / "docs/release.md").read_text().split("## Review the source archive")[1]
     command = section.split("```bash\n")[1].split("```")[0]
     subprocess.run(["bash", "-c", command], cwd=root, check=True,

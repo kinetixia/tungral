@@ -16,10 +16,8 @@ case "${0##*/}:$tool" in
 esac
 shift
 programs=("/usr/local/bin/$tool" "/usr/bin/$tool")
-# The 64 tasks of the strict profile are too few for the threads of a browser.
 limit=()
 if [[ ${0##*/} == tungral-wrap-browser && $profile != balanced ]]; then limit=(--tasks 256); fi
-# Debian's start script for Chromium reads /etc/chromium.d, which the sandbox does not show.
 if [[ $tool == chromium ]]; then programs=("/usr/local/bin/$tool" /usr/lib/chromium/chromium); fi
 for program in "${programs[@]}"; do
     if [[ -x $program ]]; then

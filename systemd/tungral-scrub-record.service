@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=Keep the shutdown scrub record of the previous boot
-# /var/lib can be a separate file system.
 RequiresMountsFor=/usr/local /var/lib/tungral
 
 [Service]

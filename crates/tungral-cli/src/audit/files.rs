@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Owner, mode and POSIX ACL of the account databases and of the directory that holds them.
 
 use super::Verdict;
 use rustix::io::Errno;
@@ -16,14 +15,11 @@ const READ_WRITE: u16 = 6;
 
 #[derive(Clone, Copy)]
 pub enum Kind {
-    /// Readable by everyone, writable by root only.
     Public,
-    /// Password hashes: no access for others, also none through an ACL entry.
     Secret,
     Directory,
 }
 
-/// One entry for an account or group other than the owner, with the mask applied.
 #[derive(Debug, PartialEq)]
 struct Named {
     group: bool,
@@ -31,7 +27,6 @@ struct Named {
     perm: u16,
 }
 
-/// Decode the value of a POSIX ACL attribute. None for a value that is not version 2.
 fn named(raw: &[u8]) -> Option<Vec<Named>> {
     let (version, entries) = raw.split_first_chunk::<4>()?;
     let (entries, rest) = entries.as_chunks::<8>();
@@ -62,7 +57,6 @@ fn named(raw: &[u8]) -> Option<Vec<Named>> {
     )
 }
 
-/// The named entries of one ACL. Empty without an ACL, None when it cannot be read.
 fn acl(path: &Path, attribute: &str) -> Option<Vec<Named>> {
     let mut value = [0; 4096];
     match rustix::fs::lgetxattr(path, attribute, &mut value) {
@@ -72,7 +66,6 @@ fn acl(path: &Path, attribute: &str) -> Option<Vec<Named>> {
     }
 }
 
-/// Entries that give an account other than root one of the permissions in `bits`.
 fn grants(entries: &[Named], bits: u16) -> Vec<String> {
     entries
         .iter()
@@ -90,7 +83,6 @@ pub fn check(path: &Path, kind: Kind) -> (Verdict, Value) {
         Ok(meta) => meta,
         Err(e) => {
             let verdict = match e.kind() {
-                // Without gshadow no group password is stored there.
                 ErrorKind::NotFound if shown.ends_with("gshadow") => Verdict::NotApplicable,
                 ErrorKind::NotFound => Verdict::Fail,
                 _ => Verdict::Unknown,
@@ -104,7 +96,6 @@ pub fn check(path: &Path, kind: Kind) -> (Verdict, Value) {
         Kind::Directory => (0o022, WRITE, true),
     };
     let access = acl(path, ACCESS).map(|a| grants(&a, bits));
-    // Files created later in the directory inherit the default ACL.
     let inherited = if directory {
         acl(path, DEFAULT).map(|a| grants(&a, READ_WRITE))
     } else {

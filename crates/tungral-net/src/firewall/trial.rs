@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Load a policy for a limited time. A transient timer puts the previous table back unless the
-//! caller confirms.
 use super::{NFT, NFT_LIMIT, add, commit, committed, elements, listing, nft, output, table_loaded};
 use anyhow::{Context, Result, bail, ensure};
 use rustix::fs::{FlockOperation, flock};
@@ -16,7 +14,6 @@ use std::{
 use tungral_kernel::deployment::{history, managed::FIREWALL};
 
 pub(super) const UNIT: &str = "tungral-firewall-trial";
-/// The restore script exists exactly while a trial is open. A reboot ends the trial with it.
 const DIR: &str = "/run/tungral-firewall-trial";
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
@@ -43,8 +40,6 @@ fn lock() -> Result<fs::File> {
     Ok(file)
 }
 
-/// Held while something else changes the loaded table, so that a restore does not run in
-/// between. A change that closes something does not wait for long and goes on without it.
 pub(super) fn exclude() -> Option<fs::File> {
     let file = lock_file().ok()?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -72,7 +67,6 @@ fn unit_active(unit: &str) -> Result<bool> {
     ))
 }
 
-/// Whether a restore is still to come.
 pub(super) fn pending() -> Result<bool> {
     Ok(script_path().try_exists()?
         && (unit_active(&format!("{UNIT}.timer"))? || unit_active(&format!("{UNIT}.service"))?))
@@ -85,7 +79,6 @@ fn restore_script(previous: Option<&str>) -> String {
     )
 }
 
-/// The loaded table as nft input, or None when there is none.
 fn previous() -> Result<Option<String>> {
     if !table_loaded().map_err(anyhow::Error::msg)? {
         return Ok(None);
@@ -124,14 +117,12 @@ fn cancel() -> Result<()> {
     Ok(())
 }
 
-/// The restore job is scheduled first. Without it nothing is loaded.
 fn load(tunnel: bool, minutes: u8, allow_blocked_sources: bool) -> Result<()> {
     let _lock = lock()?;
     ensure!(
         !pending()?,
         "A trial is already running. Confirm it or end it with: systemctl start {UNIT}.service"
     );
-    // A trial that the saved policy ended leaves its timer behind.
     if !script_path().try_exists()? {
         let _ = output(SYSTEMCTL, 30, &["stop", &format!("{UNIT}.timer")]);
     }
@@ -156,7 +147,6 @@ fn arm(script: &str, minutes: u8, apply: impl FnOnce() -> Result<()>) -> Result<
         return Err(e.context("Cannot schedule the restore, so nothing was loaded"));
     }
     if let Err(e) = apply() {
-        // The timer stays armed unless the previous rules are certainly back.
         nft(script, false).and_then(|()| cancel())?;
         return Err(e);
     }
@@ -178,7 +168,6 @@ pub(super) fn start(tunnel: bool, minutes: u8, allow_blocked_sources: bool) -> R
     confirm(tunnel, minutes, deadline, None)
 }
 
-/// A code that only a caller who still receives the output can know.
 fn code() -> Result<String> {
     let mut bytes = [0; 2];
     fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
@@ -270,8 +259,6 @@ fn keep(tunnel: bool, program: Option<u32>) -> Result<()> {
     Ok(())
 }
 
-/// The listing without the elements of one of its sets. A `flush set` instead would crash nft
-/// 1.1.3 on a set with timed elements that the same file declares.
 fn without_elements(listing: &str, set: &str) -> String {
     let cut = || {
         let start = listing.find(&format!("\tset {set} {{\n"))?;
@@ -286,23 +273,17 @@ fn without_elements(listing: &str, set: &str) -> String {
     )
 }
 
-/// What ends a trial: the saved script, without what must not come back as it was. `recorded`
-/// holds the members of the offline record, None when it cannot be read, and `live` those of the
-/// loaded table.
 fn restore_input(script: &str, recorded: Option<&[String]>, live: &[String]) -> String {
-    // The listing holds timed portal exceptions, which would start to live again.
     let input = without_elements(script, "portal_ifs");
     if !input.contains("set offline_uids {") {
         return input;
     }
     match recorded {
         Some(members) => without_elements(&input, "offline_uids") + &add("offline_uids", members),
-        // Without the record the accounts of both tables stay offline.
         None => input + &add("offline_uids", live),
     }
 }
 
-/// Offline accounts need their set. An earlier state without it gives way to the saved policy.
 fn needs_saved(script: &str, recorded: Option<&[String]>) -> bool {
     !script.contains("set offline_uids {") && recorded.is_none_or(|members| !members.is_empty())
 }
@@ -353,7 +334,6 @@ fn put_back() -> Result<()> {
     };
     nft(&input, false)?;
     match fs::remove_file(script_path()) {
-        // The saved policy was loaded while this ran and has to stay on top.
         Err(e) if e.kind() == ErrorKind::NotFound => {
             if let Some(saved) = saved_policy()? {
                 nft(&saved, false)?;
@@ -361,14 +341,12 @@ fn put_back() -> Result<()> {
         }
         other => other?,
     }
-    // Ended by hand, the timer would still be there and block the next trial.
     if let Err(e) = output(SYSTEMCTL, 30, &["stop", &format!("{UNIT}.timer")]) {
         eprintln!("Warning: the timer of the trial is still there: {e:#}");
     }
     Ok(())
 }
 
-/// What the timer runs. It restores also when the log cannot be written.
 pub(super) fn restore() -> Result<()> {
     if !script_path().try_exists()? {
         return Ok(());
@@ -400,7 +378,6 @@ mod tests {
         ));
         let members = |uids: &[&str]| uids.iter().map(|u| (*u).to_owned()).collect::<Vec<_>>();
         let live = members(&["1000", "1002"]);
-        // 1001 was brought online during the trial.
         let known = restore_input(&script, Some(&members(&["1000"])), &live);
         assert!(!known.contains("elements = {") && !known.contains("flush"));
         assert!(known.contains("set portal_ifs {\n\t\tflags timeout\n\t}"));

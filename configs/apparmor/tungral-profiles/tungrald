@@ -17,13 +17,11 @@ profile tungrald /usr/local/bin/tungrald flags=(attach_disconnected) {
 
     /etc/tungral/{active,wids.json} r,
     /run/tungral-{attest,lsm}/status.json r,
-    # status asks systemd for the state of the wireless monitor units.
     /usr/bin/systemctl rix,
     dbus send bus=system path=/org/freedesktop/systemd1 interface=org.freedesktop.systemd1.Manager
         member=ListUnitsByPatterns peer=(name=org.freedesktop.systemd1),
     /run/tungral-wids/{,*/} r,
     /run/tungral-wids/*/status.json r,
-    # Whether NetworkManager has a radio enabled and BlueZ an adapter powered.
     /usr/bin/busctl rix,
     dbus send bus=system path=/org/freedesktop/NetworkManager
         interface=org.freedesktop.DBus.Properties member=Get peer=(name=org.freedesktop.NetworkManager),

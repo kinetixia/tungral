@@ -1,19 +1,22 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Boots a signed, verified system in QEMU with an emulated UEFI firmware and TPM. Every
-# result it reports comes from emulated hardware and says nothing about a physical machine.
-#
-# boot-qemu.sh TREE TARGET [CASE]...
-#
-# TREE    WORK/boot from "guest-image.sh tree boot WORK", a Debian 13 tree with the packages of
-#         guest-packages/boot.list. It is copied, not changed.
-# TARGET  a CARGO_TARGET_DIR with release/ binaries of this source tree.
-# CASE    attest, unsigned, modified, recovery, locked, root-mismatch. Default: all.
-#
-# Needs root and qemu-system-x86. Keys are temporary. The work directory is removed unless
-# KEEP names a directory to use instead. EXTRA names a tree copied into the test root.
 set -euo pipefail
-(( $# >= 2 && EUID == 0 )) || { sed -n '2,/^set /p' "$0" >&2; exit 2; }
+usage() {
+    cat >&2 <<'USAGE'
+Usage: boot-qemu.sh TREE TARGET [CASE]...
+
+Boots a signed, verified system in QEMU with an emulated UEFI firmware and TPM.
+
+TREE    WORK/boot from "guest-image.sh tree boot WORK". It is copied, not changed.
+TARGET  a CARGO_TARGET_DIR with release/ binaries of this source tree.
+CASE    attest, unsigned, modified, recovery, locked, root-mismatch. Default: all.
+
+Needs root and qemu-system-x86. Keys are temporary. The work directory is removed unless
+KEEP names a directory to use instead. EXTRA names a tree copied into the test root.
+USAGE
+    exit 2
+}
+(( $# >= 2 && EUID == 0 )) || usage
 src=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=guest-lib.sh
 . "$src/tests/integration/guest-lib.sh"
@@ -44,13 +47,11 @@ cleanup() {
 trap cleanup EXIT
 root=${work:?}/root
 out=${root:?}/tmp/out
-# A kept work directory starts over, so that no earlier key, state or log is reused.
 rm -rf -- "${root:?}" "${work:?}/out" "${work:?}/state" "${work:?}/gnupg" "${work:?}/logs"
 cp -a "$tree" "$root"
 rm -rf -- "${root:?}/var/cache/apt/archives" "${root:?}/var/lib/apt/lists" "${root:?}/tmp"
 mkdir -p "$root/var/cache/apt/archives" "$root/var/lib/apt/lists" "$out" "$work/logs"
 chmod 1777 "$root/tmp"
-# Commands of the tree run with its own /dev and /proc in a private mount namespace.
 # shellcheck disable=SC2016
 tree_run=(unshare -m --propagation private bash -c 'set -e; mount -t proc proc "$0/proc"; mount --rbind /dev "$0/dev"
     mount --bind "$1" "$0/mnt"; mount -o remount,bind,ro "$0/mnt"; shift
@@ -72,7 +73,6 @@ gpg -q --batch --pinentry-mode loopback --passphrase '' --quick-generate-key 'Bo
 
 DESTDIR=$root CARGO_TARGET_DIR=$target BPF_BUILD=$work/no-bpf bash "$src/scripts/install.sh" >"$work/logs/install.log" 2>&1
 [[ -z ${EXTRA:-} ]] || cp -a "$EXTRA/." "$root/"
-# A staged install creates no accounts, and the verity root cannot gain them at boot.
 in_tree systemd-sysusers /usr/lib/sysusers.d/tungral.conf >"$work/logs/sysusers.log" 2>&1
 install -Dm755 "$src/tests/integration/boot-guest.sh" "$root/usr/local/libexec/tgtest.sh"
 install -Dm644 "$src/tests/integration/update-guest.py" "$root/usr/local/libexec/update-guest.py"
@@ -88,8 +88,6 @@ ln -sfn /usr/lib/systemd/system/graphical.target "$root/etc/systemd/system/defau
 printf '[Login]\nHandlePowerKey=ignore\n' >"$root/etc/systemd/logind.conf.d/tgtest.conf"
 mask_units "$root" systemd-resolved.service systemd-remount-fs.service
 echo 0123456789abcdef0123456789abcdef >"$root/etc/machine-id"
-# The baseline is signed after the image is built, so it lives outside the measured image.
-# The verification key stays inside it.
 trust=$root/usr/local/lib/tungral-trust
 mkdir -p "$trust" "$root/etc/tungral/trust"
 gpg --export >"$trust/trusted.gpg"
@@ -110,10 +108,9 @@ tmpfs /var/lib/systemd tmpfs nosuid,nodev 0 0
 /usr/local/lib/tungral-trust /etc/tungral/trust none bind,x-systemd.requires-mounts-for=/etc/tungral 0 0
 /dev/disk/by-id/virtio-tgesp-part1 /boot/efi vfat ro,nofail 0 0
 FSTAB
-# The image must not hold this run's private key.
 mv "$out" "$work/out"
 
-image() { # name, root password or "locked"
+image() {
     if [[ $2 == locked ]]; then
         in_tree passwd -q -l root
     else
@@ -126,20 +123,18 @@ image() { # name, root password or "locked"
 }
 image root test-password
 if [[ " ${cases[*]} " == *" locked "* ]]; then
-    # For the image with a locked root: an administrator, an account without a sudo rule and one with an empty password.
     in_tree useradd -m -G sudo admin
     in_tree useradd -m plain
     in_tree useradd -m -G sudo blank
     printf 'admin:test-password\nplain:test-password\n' | in_tree chpasswd
     in_tree passwd -q -d blank
-    # A limit on who may run su must not keep the administrator out of recovery.
     sed -i '1i auth required pam_wheel.so' "$root/etc/pam.d/su"
     image locked locked
 fi
 mkdir -p "$out"
 cp -a "$work/out/." "$out/"
 cp "$root/boot/$kernel" "$out/vmlinuz"
-uki() { # output, image name, [--recovery]
+uki() {
     printf '%s root=/dev/mapper/root systemd.verity_root_data=/dev/disk/by-id/virtio-tgdata systemd.verity_root_hash=/dev/disk/by-id/virtio-tghash rd.timeout=90\n' \
         "$(<"$work/$2.meta/cmdline-root")" >"$out/cmdline"
     in_tree /mnt/scripts/build-uki.sh "${@:3}" --unlisted-argument console=ttyS0 /tmp/out/vmlinuz /tmp/out/initrd.img \
@@ -148,7 +143,7 @@ uki() { # output, image name, [--recovery]
 uki normal.efi root
 uki recovery.efi root --recovery
 [[ " ${cases[*]} " != *" locked "* ]] || uki locked.efi locked --recovery
-esp() { # name, default entry, then source and destination pairs
+esp() {
     local name=$1 default=$2 m=(in_tree env MTOOLS_SKIP_CHECK=1)
     shift 2
     truncate -s 0 "$out/$name.esp"
@@ -163,7 +158,7 @@ esp() { # name, default entry, then source and destination pairs
 boot_entries=(systemd-boot.efi EFI/BOOT/BOOTX64.EFI normal.efi EFI/Linux/tungral.efi recovery.efi EFI/Linux/tungral-recovery.efi)
 mke2fs -q -F -t ext4 -d "$work/state" "$work/state.img" 64M
 
-run_guest() { # case, esp, image name, seconds, console steps...
+run_guest() {
     local name=$1 disk=$2 meta=$3 seconds=$4 tpm qemu rc=0
     shift 4
     mkdir -p "$out/tpm"
@@ -194,7 +189,7 @@ run_guest() { # case, esp, image name, seconds, console steps...
     grep -a 'TG|' "$work/logs/$name.serial.log" | sed 's/\x1b\[[0-9;]*m//g' || true
     return "$rc"
 }
-expect() { # case, fixed strings that its console log must hold
+expect() {
     local log=$work/logs/$1.serial.log text
     shift
     for text in "$@"; do
@@ -247,7 +242,6 @@ for case in "${cases[@]}"; do
             echo 'audit log:'
             state_file tungral/audit.jsonl | grep recovery | tail -3 || failed=1 ;;
         locked)
-            # Without sudo and without a root password the script refuses before it asks for anything.
             mv "$root/usr/bin/sudo" "$work/sudo"
             rc=0
             in_tree /usr/local/libexec/tungral/recovery-login.sh </dev/null >"$work/logs/nosudo.log" 2>&1 || rc=$?

@@ -42,8 +42,6 @@ use std::{
 };
 use tungral_kernel::{Backend, Profile, probe, selected};
 
-/// A caller can leave SIGCHLD ignored. The kernel then discards the exit status of every helper,
-/// and each check and change that waits for one reads as failed.
 pub fn keep_child_status() -> Result<()> {
     let status = fs::read_to_string("/proc/self/status")?;
     let ignored = status
@@ -63,7 +61,6 @@ enum Vm {
 }
 
 fn runtime(name: &str) -> Option<(PathBuf, String)> {
-    // Never invoke a runtime from an untrusted working directory.
     runsc::DIRS.iter().find_map(|dir| {
         let path = Path::new(dir).join(name);
         let mut command = Command::new(&path);
@@ -109,22 +106,23 @@ pub fn runtimes() -> serde_json::Value {
 
 #[derive(clap::Args)]
 pub struct Run {
-    /// Override the selected profile for this launch only.
+    #[arg(help = "Override the selected profile for this launch only")]
     #[arg(long)]
     profile: Option<String>,
-    /// Require gVisor even on a native profile. Auto fails closed if runsc is absent.
+    #[arg(help = "Require gVisor even on a native profile. Auto fails closed if runsc is absent")]
     #[arg(long, value_enum)]
     vm: Option<Vm>,
-    /// Expose the entire directory read-only at /work. Remove secrets first. Links in the
-    /// path, home directories, key directories and system trees are refused.
+    #[arg(
+        help = "Expose the entire directory read-only at /work. Remove secrets first. Links in the path, home directories, key directories and system trees are refused"
+    )]
     #[arg(long)]
     project: Option<PathBuf>,
-    /// Use this task limit instead of the profile's, for example for a browser.
+    #[arg(help = "Use this task limit instead of the profile's, for example for a browser")]
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=512))]
     tasks: Option<u32>,
-    /// Hand the standard descriptors to the program itself. It can then read the terminal, also
-    /// after it was meant to have ended, write any control sequence to it, and truncate or
-    /// reread redirected files. Only for trusted programs.
+    #[arg(
+        help = "Hand the standard descriptors to the program itself. It can then read the terminal, also after it was meant to have ended, write any control sequence to it, and truncate or reread redirected files. Only for trusted programs"
+    )]
     #[arg(long)]
     raw_terminal: bool,
     #[arg(last=true,required=true,num_args=1..)]
@@ -192,7 +190,6 @@ pub fn filter(tcp: bool) -> Result<BpfProgram> {
         SYS_rt_sigaction,
         SYS_rt_sigprocmask,
         SYS_rt_sigreturn,
-        // The kernel resumes an interrupted sleep or wait through this after a freeze or stop.
         SYS_restart_syscall,
         SYS_sigaltstack,
         SYS_futex,
@@ -281,8 +278,6 @@ struct Unit<'a> {
     seconds: Option<u32>,
 }
 
-// The session manager cannot enter an independent mount profile once
-// NoNewPrivileges is set. Only this fixed helper runs before the filter.
 pub fn enter_namespace() -> Result<()> {
     let program: BpfProgram = SeccompFilter::new(
         BTreeMap::from([(libc::SYS_personality, vec![])]),
@@ -291,7 +286,6 @@ pub fn enter_namespace() -> Result<()> {
         "x86_64".try_into()?,
     )?
     .try_into()?;
-    // apply_filter sets PR_SET_NO_NEW_PRIVS before installing seccomp.
     seccompiler::apply_filter(&program)?;
     Err(private_namespace(std::env::current_exe()?)
         .args(std::env::args_os().skip(2))
@@ -300,7 +294,6 @@ pub fn enter_namespace() -> Result<()> {
 }
 
 fn private_namespace(helper: PathBuf) -> Command {
-    // Prevent later host mounts from propagating into the sandbox.
     let mut command = Command::new("/usr/bin/unshare");
     command
         .args([
@@ -316,7 +309,6 @@ fn private_namespace(helper: PathBuf) -> Command {
     command
 }
 
-// The arguments of `tungral-sandbox supervise` that both backends share.
 fn unit_command(
     p: &Profile,
     unit: &Unit,
@@ -335,12 +327,10 @@ fn unit_command(
         unit.name,
         "-p",
         "MemorySwapMax=0",
-        // The supervisor outlives an out of memory kill, ends the sandbox and says why.
         "-p",
         "OOMPolicy=continue",
         "-p",
         "LimitCORE=0",
-        // A program that ignores SIGTERM is killed shortly after the unit stops.
         "-p",
         "TimeoutStopSec=2s",
         "-p",
@@ -408,7 +398,6 @@ fn gvisor(
         json!({"destination":"/tmp","type":"tmpfs","source":"tmpfs","options":["nosuid","nodev","noexec","mode=1777"]}),
     ];
     if project.is_some() {
-        // The supervisor binds the checked descriptor here. runsc only accepts paths.
         let pinned = bundle.join(supervise::PINNED);
         fs::create_dir(&pinned)?;
         mounts.push(json!({"destination":"/work","type":"bind","source":pinned,"options":["bind","ro","nosuid","nodev"]}));
@@ -417,7 +406,6 @@ fn gvisor(
         "ociVersion":"1.0.2","root":{"path":"rootfs","readonly":true},"mounts":mounts,
         "process":{"args":cmd,"cwd":"/work","env":["PATH=/usr/bin","HOME=/tmp"],
         "user":{"uid":65534,"gid":65534},"noNewPrivileges":true,"capabilities":{},
-        // Guest threads are not host tasks. The sentry holds them to the profile's number.
         "rlimits":[{"type":"RLIMIT_NPROC","hard":p.tasks,"soft":p.tasks}]},
         "linux":{"maskedPaths":["/proc/sys/kernel","/proc/kcore","/proc/keys"],"resources":{"memory":{"limit":u64::from(p.memory_mib)*1024*1024},"pids":{"limit":p.tasks}},
         "namespaces":[{"type":"pid"},{"type":"mount"},{"type":"ipc"},{"type":"uts"},{"type":"network"}]}
@@ -471,7 +459,6 @@ fn launch(
             relay::classify(stdout.as_fd())?,
             relay::classify(stderr.as_fd())?,
         );
-        // One pipe for both streams of the same place keeps their order.
         let shared = first != relay::Stream::Direct && relay::same(stdout.as_fd(), stderr.as_fd())?;
         if first != relay::Stream::Direct {
             let (source, sink) = io::pipe()?;
@@ -487,12 +474,10 @@ fn launch(
             outputs.push(relay::Output::new(source, stderr.as_fd(), second));
         }
     }
-    // Terminal signals reach the launcher alone, which then stops the unit.
     let mut child = command
         .process_group(0)
         .spawn()
         .context("Cannot launch the sandbox")?;
-    // The command holds the write ends of the pipes.
     drop(command);
     let end = relay::relay(&mut child, input, outputs, signals);
     if !matches!(end, Ok(relay::End::Exited(_))) {
@@ -501,7 +486,6 @@ fn launch(
     end
 }
 
-// Says whether the sandbox failed or the program ran and ended on its own.
 fn report(outcome: Option<outcome::Outcome>, status: ExitStatus, systrap: bool) {
     match outcome {
         Some(outcome::Outcome {
@@ -559,7 +543,6 @@ pub fn run(args: Run) -> Result<()> {
     } else {
         &p.backend
     };
-    // Without a user manager there is often no runtime directory either.
     let runtime_dir = || {
         bundle::create().map_err(|e| {
             if check::user_manager() {
@@ -601,7 +584,6 @@ pub fn run(args: Run) -> Result<()> {
     let status = match launch(command, args.raw_terminal, &signals, &unit)? {
         relay::End::Exited(status) => status,
         end => {
-            // Ending by the signal skips destructors.
             drop(bundle);
             let signal = match end {
                 relay::End::Signal(signal) => signal,
@@ -682,7 +664,6 @@ mod tests {
         .unwrap();
         let runsc = std::env::var("RUNSC").unwrap_or_else(|_| "/usr/local/bin/runsc".into());
         let out = Command::new(runsc)
-            // The test process has no delegated cgroup.
             .arg("--ignore-cgroups")
             .args(c.get_args().skip_while(|a| *a != "--root"))
             .output()
@@ -721,7 +702,6 @@ mod tests {
         assert_eq!(spec["root"]["readonly"], true);
         assert_eq!(spec["process"]["noNewPrivileges"], true);
         assert_eq!(spec["process"]["rlimits"][0]["hard"], 256);
-        // The supervisor checks the same number, with the tasks of runsc itself on top.
         let a: Vec<_> = c.get_args().map(|s| s.to_str().unwrap()).collect();
         assert!(a.windows(2).any(|w| w == ["--tasks", "256"]));
         assert!(a.contains(&"TasksMax=384"));

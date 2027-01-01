@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Remove explanatory comments from source files, scripts and configuration templates. Their rules are unchanged. `session-harden` and `module-harden` also recognize files written by earlier builds that differ only in comments. Run the commands with `--commit` again to replace them.
 - Rename the `tinfoil-max` profile to `strict`. The old name is no longer accepted. The installer updates a saved selection and removes the old reference copy. Adjust scripts and local sudoers rules that name the profile.
 - Report volatile storage as `off`, `pending_reboot`, `active`, `degraded` or `recovery` after checking mount flags, size limits, owners, persistent submounts and the shutdown unit. `amnesia status` exits nonzero when requested storage is degraded.
 - Stop a boot before anyone can log in when the requested volatile home is missing, and print the reason and the way to repair it on the console. An account that no longer matches `/etc/passwd`, an unsafe or malformed request, a failed mount and a missing boot generator count. With `tungral.recovery=1` on the kernel command line the check is skipped.

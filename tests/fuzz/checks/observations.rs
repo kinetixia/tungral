@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-// Shared by the fuzz target and the seed replay in crates/tungral-net/tests/corpus.rs.
 use std::time::Duration;
 use tungral_net::wids::{Baseline, Detector};
 
-/// True when the input is a baseline or a modem observation, or raises an alert as frame lines.
 pub fn check(data: &str) -> bool {
     let example = include_str!("../../../configs/wids.json");
-    // A recognized name and its numeric form must agree with the JSON parser.
     if let Some(suite) = tungral_net::wids::akm_type(data) {
         let mut sample: serde_json::Value = serde_json::from_str(example).unwrap();
         for akm in [serde_json::json!(data), serde_json::json!(suite)] {

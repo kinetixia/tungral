@@ -20,8 +20,6 @@ const QUOTE: Duration = Duration::from_secs(5);
 const MANAGER: Duration = Duration::from_secs(10);
 const OUTPUT: Duration = Duration::from_secs(2);
 
-/// How the machine goes down. Without power the memory loses its contents, while a reboot can
-/// leave it powered, so only an explicit request reboots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shutdown {
     PowerOff,
@@ -40,7 +38,6 @@ impl Shutdown {
         }
     }
 
-    /// systemd(1): SIGRTMIN+4 starts poweroff.target, SIGRTMIN+5 reboot.target.
     fn signal(self) -> u8 {
         match self {
             Self::PowerOff => 4,
@@ -49,9 +46,6 @@ impl Shutdown {
     }
 }
 
-/// Lock, wipe and quote as far as each succeeds in time, arm the scrub and shut down.
-/// The target is started through the system manager, which does not consult logind
-/// inhibitor locks. Nothing here can confirm that the scrub completes.
 pub fn full_wipe(shutdown: Shutdown) -> Result<()> {
     let action = shutdown.action();
     let mut result = report(Mode::Wipe);
@@ -64,10 +58,8 @@ pub fn full_wipe(shutdown: Shutdown) -> Result<()> {
     let armed = arm(&mut systemctl);
     result["scrub_armed"] = json!(armed.is_ok());
     result["scrub_error"] = json!(armed.as_ref().err().map(|e| format!("{e:#}")));
-    // Log the results before asking PID 1 to shut down. No persistent local copy.
     emit(json!({"before_shutdown":result}));
     let target = format!("{action}.target");
-    // The shutdown soon stops the caller's unit or session. Stay to confirm the job.
     for signal in [SIGHUP, SIGTERM] {
         let _ = flag::register(signal, Arc::new(AtomicBool::new(false)));
     }
@@ -85,8 +77,6 @@ pub fn full_wipe(shutdown: Shutdown) -> Result<()> {
         .context("Shutdown not confirmed. The machine may stay up")
 }
 
-// A request that the manager accepted stands when its own stop jobs end the query that would show
-// the queued job. The report then leaves that job unknown.
 fn confirm(target: &str, requested: &Result<()>, queued: &Result<bool>) -> Result<(), String> {
     let stopped = |e: &anyhow::Error| {
         e.downcast_ref::<Unanswered>()
@@ -100,8 +90,6 @@ fn confirm(target: &str, requested: &Result<()>, queued: &Result<bool>) -> Resul
     }
 }
 
-/// PID 1 starts the target on this signal without systemctl or D-Bus. Nothing reports whether a
-/// job followed, so the signal does not turn an unconfirmed shutdown into a confirmed one.
 fn signal(shutdown: Shutdown) -> Result<()> {
     let mut command = Command::new("/usr/bin/bash");
     command.args(["-c", &format!("kill -s RTMIN+{} 1", shutdown.signal())]);
@@ -119,7 +107,6 @@ fn signal_sent(output: &Output) -> Result<()> {
     Ok(())
 }
 
-// systemctl was killed before it could answer, so the answer is unknown rather than no.
 #[derive(Debug)]
 struct Unanswered(i32);
 impl std::fmt::Display for Unanswered {
@@ -149,7 +136,6 @@ fn answer(command: Command, call: &str) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-// The unit can be active even if a new start request fails.
 fn arm(run: &mut impl FnMut(&[&str]) -> Result<String>) -> Result<()> {
     let started = run(&["start", SCRUB]);
     match run(&["is-active", "--quiet", SCRUB]) {
@@ -160,8 +146,6 @@ fn arm(run: &mut impl FnMut(&[&str]) -> Result<String>) -> Result<()> {
     }
 }
 
-/// Returns the outcome of the request and whether the manager lists the job.
-/// The shutdown itself can end either query together with the caller's other processes.
 fn start(
     target: &str,
     run: &mut impl FnMut(&[&str]) -> Result<String>,
@@ -180,7 +164,6 @@ fn start(
             columns.next() == Some(target) && columns.next() == Some("start")
         })
     });
-    // A listed job shows that an unanswered request arrived.
     let requested = match requested {
         Err(e) if e.downcast_ref::<Unanswered>().is_some() && matches!(queued, Ok(true)) => Ok(()),
         requested => requested,
@@ -188,7 +171,6 @@ fn start(
     (requested, queued)
 }
 
-// A hung device can leave its client unkillable, so the wait is bounded, not the process.
 fn quote_within(limit: Duration, quote: impl FnOnce() -> Result<Value> + Send + 'static) -> Value {
     let (send, receive) = mpsc::channel();
     thread::spawn(move || send.send(quote()));
@@ -199,7 +181,6 @@ fn quote_within(limit: Duration, quote: impl FnOnce() -> Result<Value> + Send + 
     }
 }
 
-// A stalled or closed output must not hold back the shutdown.
 fn emit(line: Value) {
     let (done, written) = mpsc::channel();
     thread::spawn(move || {
@@ -215,7 +196,6 @@ mod tests {
     use super::*;
     use anyhow::bail;
 
-    // Answers like systemctl. Calls that start with a refused prefix fail.
     fn manager(
         refused: &'static [&str],
         jobs: &'static str,
@@ -296,7 +276,6 @@ mod tests {
         }
     }
 
-    // A stand-in for systemctl that the manager's stop ends before it answers.
     fn stopped(number: i32) -> anyhow::Error {
         let mut helper = Command::new("/bin/sh");
         helper.args(["-c", &format!("kill -{number} $$")]);
@@ -309,7 +288,6 @@ mod tests {
             let outcome = confirm("reboot.target", &Ok(()), &Err(stopped(number)));
             assert_eq!(outcome, Ok(()), "signal {number}");
         }
-        // Not accepted, another signal, an unreadable list and an absent job stay failures.
         for (requested, queued) in [
             (Err(stopped(SIGTERM)), Err(stopped(SIGTERM))),
             (Err(anyhow::anyhow!("refused")), Err(stopped(SIGTERM))),

@@ -1,11 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 # shellcheck shell=bash
-# Run by firewall.sh inside a new network namespace. TUNGRAL_RULES selects another rule directory.
 set -euo pipefail
 rules=${TUNGRAL_RULES:-configs/nftables}
 net=tests/integration/firewall-peer.py
 [[ $(ip -o link show | wc -l) == 1 ]] || { echo "Refusing to run outside an empty namespace" >&2; exit 1; }
-# Any account other than root stands in for the time service.
 timeuid=65534
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
@@ -18,7 +16,7 @@ namespace; client=$!
 namespace; outside=$!
 in_client() { nsenter -t "$client" -n "$@"; }
 in_outside() { nsenter -t "$outside" -n "$@"; }
-link() { # host interface, host address, peer namespace, peer interface, peer address
+link() {
     ip link add "$1" type veth peer name "$4" netns "$3"
     ip addr add "$2" dev "$1"
     ip link set "$1" up
@@ -36,20 +34,19 @@ in_outside ip addr add $server/32 dev lo
 in_outside sh -c 'echo 0 > /proc/sys/net/ipv4/conf/all/rp_filter; echo 0 > /proc/sys/net/ipv4/conf/ext/rp_filter; echo 0 > /proc/sys/net/ipv4/conf/wgpeer/rp_filter'
 in_client ip route add default via 10.1.0.1
 echo 1 > /proc/sys/net/ipv4/ip_forward
-via() { # route to the server and back, over up0 or wg0
+via() {
     local host=10.2.0 dev=up0
     if [[ $1 = wg0 ]]; then host=10.3.0 dev=wg0; fi
     ip route replace $server/32 via $host.2 dev "$dev"
     in_outside ip route replace 10.1.0.0/24 via $host.1
 }
 via up0
-# Started directly so that $! is the server itself.
 nsenter -t "$outside" -n python3 -I "$net" serve $server &
 pids+=($!)
 for _ in {1..100}; do python3 -I "$net" probe tcp $server 443 2>/dev/null && break; sleep 0.05; done
 
 failures=0
-expect() { # pass or block, label, command
+expect() {
     local want=$1 label=$2 got=block
     shift 2
     "$@" >/dev/null 2>&1 && got=pass
@@ -62,7 +59,6 @@ load() { nft -f "$rules/$1.nft"; }
 fill() { nft add element inet tungral "$1" "{ $2 }" 2>/dev/null || echo "FAIL: set $1 is missing" >&2; }
 drop_elements() { nft flush set inet tungral "$1" 2>/dev/null || true; }
 
-# Reachability without rules, so that a later block means something.
 for probe in "udp 53" "tcp 53" "udp 123" "tcp 80" "tcp 443" "tcp 853"; do
     read -r proto port <<< "$probe"
     expect pass "no rules, host $probe" host "$proto" $server "$port"
@@ -100,7 +96,6 @@ for policy in tungral tunnel; do
     done
 done
 
-# Between two opted-in interfaces nothing leaves the machine; one of them alone is not enough.
 namespace; second=$!
 link cli1 10.4.0.1/24 "$second" eth0 10.4.0.2/24
 nsenter -t "$second" -n ip route add default via 10.4.0.1
@@ -117,14 +112,12 @@ for policy in tungral tunnel; do
     expect pass "$policy, client to client across opted-in interfaces" behind tcp 10.4.0.2 80
 done
 
-# The fallback for a saved policy that does not load.
 load tungral
 load closed
 via up0
 expect block "closed, host HTTPS" host tcp $server 443
 expect block "closed, forwarded HTTPS" behind tcp $server 443
 
-# DHCP and DNS that the host itself serves: for a listed interface only.
 nft delete table inet tungral 2>/dev/null || true
 python3 -I "$net" local &
 pids+=($!)
@@ -143,19 +136,16 @@ for policy in tungral tunnel; do
     expect block "$policy, unlisted interface, host DHCP" second_probe udp 10.4.0.1 67 68
 done
 
-# Loopback is closed to an account in the set, so local proxies on TCP or UDP are too.
 python3 -I "$net" probe udp 127.0.0.1 53 || echo "FAIL: loopback server is missing" >&2
 fill offline_uids $timeuid
 expect block "offline account, loopback UDP" as_time udp 127.0.0.1 53
 expect block "offline account, loopback TCP" as_time tcp 127.0.0.1 53
 
-# The set takes subordinate UID ranges. A range that holds the account blocks it like its UID.
 drop_elements offline_uids
 expect pass "account outside the set, loopback UDP" as_time udp 127.0.0.1 53
 fill offline_uids "60000-$timeuid"
 expect block "account inside an offline range, loopback UDP" as_time udp 127.0.0.1 53
 
-# A forwarded connection that predates the switch must not stay on the old interface.
 nft delete table inet tungral 2>/dev/null || true
 via up0
 load tungral
@@ -195,7 +185,6 @@ for policy in tungral tunnel; do
     drop_elements portal_ifs
 done
 
-# MLD: count what reaches the peer, and what passes the host input chain.
 mld_checks() {
     nft delete table inet tungral 2>/dev/null || true
     in_outside nft -f - <<'COUNT'
@@ -218,8 +207,6 @@ COUNT
         expect pass "$policy, MLD query reaches the host" counted nft
     done
 }
-# IPv6: neighbor discovery and router advertisements work, other input and rogue
-# advertisements do not pass.
 ipv6_checks() {
     nft delete table inet tungral 2>/dev/null || true
     nft delete table inet count 2>/dev/null || true
@@ -238,7 +225,6 @@ ipv6_checks() {
     in_outside nft -f - <<'COUNT'
 table inet count { chain pre { type filter hook prerouting priority 0; }; }
 COUNT
-    # Whether an advertisement of this host arrives at the peer.
     rogue() {
         in_outside nft flush chain inet count pre
         in_outside nft add rule inet count pre icmpv6 type nd-router-advert counter
@@ -272,7 +258,6 @@ COUNT
     done
 }
 
-# Losing a real WireGuard tunnel: nothing may take the other route, which stays in place.
 tunnel_checks() {
     nft delete table inet tungral 2>/dev/null || true
     ip link del wg0
@@ -299,7 +284,6 @@ tunnel_checks() {
     in_outside nft -f - <<'COUNT'
 table inet count { chain pre { type filter hook prerouting priority -300; }; }
 COUNT
-    # The probe, and whether a packet for the server arrived outside the tunnel.
     clear_text() {
         in_outside nft flush chain inet count pre
         in_outside nft add rule inet count pre iifname ext ip daddr $server counter

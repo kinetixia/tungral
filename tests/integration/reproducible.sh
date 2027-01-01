@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Two release builds of HEAD from different directories and environments must give equal files.
-# Run as root, the second build is made by another user ID, for which no account is created.
 set -euo pipefail
 work=$(realpath -m "${1:?specify a new working directory}")
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -15,7 +13,6 @@ release=("$work/second-with-a-longer-name/scripts/release.sh" --unsigned "$work/
 if [[ $(id -u) == 0 ]]; then
     id=61234
     if getent passwd "$id" >/dev/null; then echo "User ID $id is taken" >&2; exit 1; fi
-    # That user cannot read the home of root: it gets copies of the toolchain and the registry.
     cp -a "$(rustc --print sysroot)" "$work/toolchain"
     mkdir "$work/cargo-b"
     cp -a "${CARGO_HOME:-$HOME/.cargo}/registry" "$work/cargo-b/"

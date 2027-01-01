@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Only the embedded sysctl baseline supplies writable keys and target values.
-//! Apply reversible settings first and record changes for recovery during the same boot.
 pub mod history;
 pub mod kernel_args;
 pub mod managed;
@@ -67,15 +65,12 @@ struct Snapshot {
     boot: String,
     deployment: String,
     changes: Vec<Change>,
-    /// Restores that failed. They survive later deployments until a recovery succeeds.
     #[serde(default)]
     unresolved: Vec<Change>,
 }
 
-/// What a restore left behind.
 #[derive(Default)]
 struct Restore {
-    /// Values that stay as they are: changed since the deployment, or fixed until a reboot.
     conflicts: Vec<String>,
     failed: Vec<(Change, String)>,
 }
@@ -128,7 +123,6 @@ impl Store {
     fn path(&self, key: &str) -> PathBuf {
         self.sys.join(key.replace('.', "/"))
     }
-    /// Baseline keys that this kernel does not have. Apply leaves them out and audit fails them.
     fn absent(&self) -> Result<Vec<String>> {
         Ok(settings(SYSCTL)?
             .into_iter()
@@ -222,7 +216,6 @@ impl Store {
             fchown(&log, None, Some(Gid::ROOT))?;
         }
         log.set_permissions(fs::Permissions::from_mode(0o600))?;
-        // End a line that a power loss cut off, so that the next record stays readable.
         let length = log.metadata()?.len();
         let mut last = *b"\n";
         if length > 0 {
@@ -316,7 +309,6 @@ impl Store {
                     },
                 )
             }
-            // Loaded again below, where a broken snapshot is an audited failure.
             Action::Recovery => ("recovery", "balanced", self.load().unwrap_or_default()),
             Action::Reset => ("bypass", "balanced", Snapshot::default()),
         };
@@ -339,7 +331,6 @@ impl Store {
                     .iter()
                     .map(|c| (c.key.as_str(), self.value(&c.key).ok(), c))
                     .collect();
-                // Apply leaves every key at its target and the reset ones at the old value.
                 let found = observed
                     .iter()
                     .map(|(_, live, c)| {
@@ -374,7 +365,6 @@ impl Store {
                 Action::Apply(_, _) => {
                     if !snapshot.changes.is_empty() {
                         let last = self.load()?;
-                        // A key that is planned again no longer holds what that restore left.
                         snapshot.unresolved = last.unresolved.clone();
                         snapshot
                             .unresolved
@@ -402,8 +392,6 @@ impl Store {
                         let all = [&snapshot.unresolved[..], &snapshot.changes].concat();
                         let left = self.restore(&all);
                         issues = left.issues();
-                        // A conflict is final, so that a later manual change is never revisited.
-                        // A failed write stays for the next recovery.
                         let unresolved: Vec<_> =
                             left.failed.into_iter().map(|(change, _)| change).collect();
                         let kept = if unresolved.is_empty() {
@@ -452,7 +440,6 @@ impl Store {
 
 #[derive(Clone, Copy)]
 pub enum Action<'a> {
-    /// None selects only the profile. Some(true) also enables reboot-only settings.
     Apply(&'a str, Option<bool>),
     Recovery,
     Reset,
@@ -469,7 +456,6 @@ pub fn log_recovery_boot() -> Result<()> {
             "Recovery boot required"
         );
     }
-    // A recovery is most needed when storage is broken, so a lost record must not withhold it.
     if let Err(e) = Store::host().and_then(|store| record_recovery_boot(&store)) {
         eprintln!("Warning: the recovery boot is not recorded in the audit log: {e:#}");
     }
@@ -651,7 +637,6 @@ mod tests {
         assert_eq!(issues.len(), 2, "{issues:?}");
         assert!(issues[0].starts_with("fs.protected_fifos: changed since"));
         assert!(issues[1].contains("kept for the next recovery"));
-        // A later deployment does not forget it, and a conflict is never revisited.
         fs::write(&blocked, "2").unwrap();
         s.write("fs.protected_fifos", 2).unwrap();
         s.write("kernel.sysrq", 1).unwrap();
@@ -695,7 +680,6 @@ mod tests {
     fn rollback_on_profile_write_error() {
         let d = tempfile::tempdir().unwrap();
         let s = fixture(d.path());
-        // Force a failed write through a read-only pseudo-filesystem.
         let s = Store {
             active: PathBuf::from("/proc/self/tungral-test-active"),
             ..s

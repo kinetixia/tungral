@@ -13,9 +13,7 @@ use tungral_kernel::Profile;
 use tungral_kernel::{deployment::history, probe};
 
 const BLUEZ: &str = "/usr/bin/bluetoothctl";
-/// Above the limit that bluetoothctl is given itself, which a stuck one would not keep.
 const ANSWER: Duration = Duration::from_secs(8);
-/// Long enough for a restart of bluetoothd.
 const SILENCE: Duration = Duration::from_secs(60);
 
 fn bluetoothctl(args: &[&str]) -> Result<String> {
@@ -30,10 +28,8 @@ fn bluetoothctl(args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// The settings of the shipped fragment, to be merged into main.conf by the administrator.
 const FRAGMENT: &str = include_str!("../../../configs/bluetooth/tungral.main.conf.fragment");
 
-// A blocked adapter stays off across reboots because systemd-rfkill restores the switch.
 pub fn power(on: bool) -> Result<()> {
     let rfkill = |action| execute(Command::new("/usr/sbin/rfkill").args([action, "bluetooth"]));
     if on {
@@ -42,7 +38,6 @@ pub fn power(on: bool) -> Result<()> {
     let state = if on { "on" } else { "off" };
     let powered = bluetoothctl(&["power", state]);
     if !on {
-        // The block also switches the radio off when BlueZ did not answer.
         rfkill("block")?;
     }
     let blocked = switches(Path::new("/sys/class/rfkill"), "bluetooth")?;
@@ -50,7 +45,6 @@ pub fn power(on: bool) -> Result<()> {
         blocked.iter().all(|soft| *soft != on),
         "The rfkill state of Bluetooth is not {state}"
     );
-    // Without a switch nothing confirms the state, so the answer of BlueZ has to.
     if on || blocked.is_empty() {
         powered?;
     }
@@ -65,14 +59,12 @@ pub fn power(on: bool) -> Result<()> {
     Ok(())
 }
 
-/// Whether each Bluetooth rfkill switch is soft blocked.
 pub(crate) fn switches(class: &Path, kind: &str) -> Result<Vec<bool>> {
     let mut blocked = Vec::new();
     for entry in fs::read_dir(class).context("Cannot read rfkill")? {
         let base = entry?.path();
         let name = match fs::read_to_string(base.join("type")) {
             Ok(name) => name,
-            // Removed meanwhile, or a Wi-Fi phy of another network namespace.
             Err(e) if e.kind() == ErrorKind::NotFound && kind != "wlan" => continue,
             Err(e) => return Err(e.into()),
         };
@@ -83,7 +75,6 @@ pub(crate) fn switches(class: &Path, kind: &str) -> Result<Vec<bool>> {
     Ok(blocked)
 }
 
-/// Lower case `section.key` and value of each setting.
 fn settings(text: &str) -> Vec<(String, String)> {
     let mut section = String::new();
     let mut found = Vec::new();
@@ -93,7 +84,6 @@ fn settings(text: &str) -> Vec<(String, String)> {
         } else if !line.starts_with('#')
             && let Some((key, value)) = line.split_once('=')
         {
-            // GKeyFile takes the last of repeated keys and compares names with case.
             let name = format!("{section}.{}", key.trim());
             found.retain(|(known, _)| *known != name);
             found.push((name, value.trim().to_owned()));
@@ -136,8 +126,6 @@ pub fn warnings() -> Vec<&'static str> {
     config_warnings(Path::new("/etc/bluetooth"))
 }
 
-/// Without a valid profile connections are still reported. No other profile's idle limit is
-/// used, so the controller is not switched off until the profile is valid again.
 fn idle_limit(profile: Result<Profile>, invalid: &mut Option<String>) -> Option<u32> {
     match profile {
         Ok(profile) => {
@@ -155,7 +143,6 @@ fn idle_limit(profile: Result<Profile>, invalid: &mut Option<String>) -> Option<
     }
 }
 
-/// Addresses of the connected devices.
 fn connected() -> Result<Vec<String>> {
     Ok(bluetoothctl(&["devices", "Connected"])?
         .lines()
@@ -164,8 +151,6 @@ fn connected() -> Result<Vec<String>> {
         .collect())
 }
 
-/// When the controller was last seen in use. While BlueZ does not answer, whether it is in use
-/// is unknown, so the idle time starts anew. A silence longer than a restart ends the watch.
 struct Activity {
     last: Instant,
     silent_since: Option<Instant>,
@@ -243,7 +228,6 @@ mod tests {
         };
         assert!(activity.note(Ok(Vec::new()), at(10)).unwrap().is_empty());
         assert_eq!(activity.last, start);
-        // A restart: the idle time starts anew and the watch goes on.
         for s in [20, 79] {
             assert!(activity.note(Err(anyhow::anyhow!("x")), at(s)).is_ok());
             assert_eq!(activity.last, at(s));

@@ -1,9 +1,5 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0
-"""Command channel of a test guest on the second serial port, installed by guest-image.sh.
-
-A request is "SEQUENCE SECONDS BASE64-COMMAND", an answer "done SEQUENCE STATUS BASE64-OUTPUT".
-"""
 
 import base64
 import os

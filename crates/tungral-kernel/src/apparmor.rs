@@ -16,7 +16,6 @@ use std::{
     process::Command,
 };
 
-/// Profile file suffix and the program that the profile attaches to.
 pub const PROGRAMS: [(&str, &str); 8] = [
     ("tungrald", "/usr/local/bin/tungrald"),
     ("tungral-wids", "/usr/local/bin/tungral-wids"),
@@ -28,11 +27,9 @@ pub const PROGRAMS: [(&str, &str); 8] = [
     ("weston", "/usr/bin/weston"),
 ];
 pub const PROFILES: &str = "/sys/kernel/security/apparmor/profiles";
-/// Saves, loads and compares the binary policy that the kernel holds.
 const PROFILE_SET: &str = "/usr/local/libexec/tungral/profile-set.sh";
 const SAVED_POLICY: &str = "/var/lib/tungral/loaded-policy";
 
-/// A new directory for the loaded policy of one operation.
 fn saved_policy() -> Result<String> {
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
     prune_policies(Path::new(SAVED_POLICY), &boot);
@@ -40,8 +37,6 @@ fn saved_policy() -> Result<String> {
     Ok(format!("{SAVED_POLICY}/{}", now.as_nanos()))
 }
 
-/// A saved policy can only be loaded in the boot that wrote it. Only directories with the
-/// names and the boot file that this program creates are removed.
 fn prune_policies(saved: &Path, boot: &str) {
     let Ok(entries) = fs::read_dir(saved) else {
         return;
@@ -93,11 +88,9 @@ fn under(root: &Path, path: &str) -> PathBuf {
 }
 
 fn gone(error: &io::Error) -> bool {
-    // ESRCH: the task exited while the entry was read.
     error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(3)
 }
 
-/// Resolve symlinks inside `root`. A path that cannot be resolved is returned unchanged.
 fn resolved(root: &Path, path: &str) -> String {
     let root = root.canonicalize().unwrap_or_else(|_| root.into());
     under(&root, path)
@@ -110,8 +103,6 @@ fn resolved(root: &Path, path: &str) -> String {
         .unwrap_or_else(|| path.into())
 }
 
-/// The interpreter name of a script. AppArmor attaches to the script path,
-/// while /proc/PID/exe shows the interpreter.
 fn interpreter(path: &Path) -> io::Result<Option<String>> {
     use std::io::{BufRead, Read};
     let mut line = Vec::new();
@@ -129,7 +120,6 @@ fn interpreter(path: &Path) -> io::Result<Option<String>> {
     })
 }
 
-/// The script argument of a Python command line.
 fn script_argument(args: &[&[u8]]) -> Option<String> {
     let mut args = args.iter().skip(1);
     while let Some(&arg) = args.next() {
@@ -152,16 +142,13 @@ fn script_argument(args: &[&[u8]]) -> Option<String> {
 }
 
 struct Processes {
-    /// PID and executable path.
     list: Vec<(u32, String)>,
-    /// False when some process could not be inspected.
     complete: bool,
 }
 
 fn processes(root: &Path) -> Processes {
     let mut found = Processes {
         list: Vec::new(),
-        // A /proc that hides PID 1 from the caller can hide any other process.
         complete: fs::read_link(under(root, "/proc/1/exe")).is_ok(),
     };
     let Ok(entries) = fs::read_dir(under(root, "/proc")) else {
@@ -182,7 +169,6 @@ fn processes(root: &Path) -> Processes {
                 let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe);
                 found.list.push((pid, exe.into()));
             }
-            // Kernel threads and exited tasks have no executable.
             Err(e) if gone(&e) => {}
             Err(_) => found.complete = false,
         }
@@ -191,7 +177,6 @@ fn processes(root: &Path) -> Processes {
     found
 }
 
-/// Whether this interpreter process runs `target`. `None` when that cannot be read.
 fn runs_script(root: &Path, proc: &Path, target: &str) -> Option<bool> {
     let line = match fs::read(proc.join("cmdline")) {
         Ok(line) => line,
@@ -210,7 +195,6 @@ fn runs_script(root: &Path, proc: &Path, target: &str) -> Option<bool> {
     }
 }
 
-/// Processes that run `program`, with their AppArmor labels, and whether the list is complete.
 fn running(
     root: &Path,
     program: &str,
@@ -221,7 +205,6 @@ fn running(
     let target = resolved(root, program);
     let interpreter = match interpreter(&under(root, program)) {
         Ok(name) => name,
-        // A removed script can no longer be read.
         Err(e) if e.kind() == io::ErrorKind::NotFound => script.then(|| "python3".into()),
         Err(_) => {
             complete = false;
@@ -260,8 +243,6 @@ fn confined(current: &str, expected: &str, loaded_mode: &str) -> bool {
     let Some((names, mode)) = current.strip_suffix(')').and_then(|s| s.rsplit_once(" (")) else {
         return false;
     };
-    // A complain-mode manager and enforcing service produce a mixed label.
-    // Require evidence for the service component itself.
     enforcing(mode)
         || (mode == "mixed"
             && enforcing(loaded_mode)
@@ -269,7 +250,6 @@ fn confined(current: &str, expected: &str, loaded_mode: &str) -> bool {
             && names.split("//&").any(|part| part == expected))
 }
 
-/// A profile other than ours that attaches to a program.
 struct Attached {
     name: String,
     source: String,
@@ -313,7 +293,6 @@ impl Policy {
             }
         }
         for profile in self.loaded.iter().filter(|p| p.name != label) {
-            // Fall back to the source file when the kernel hides the attachment.
             let patterns = profile.patterns.clone().unwrap_or_else(|| {
                 self.declared
                     .iter()
@@ -336,7 +315,6 @@ impl Policy {
         result
     }
 
-    /// Loaded profiles with a hidden attachment and no source file.
     fn unreadable(&self) -> Vec<&str> {
         self.loaded
             .iter()
@@ -346,8 +324,6 @@ impl Policy {
     }
 }
 
-/// For each program, list the other profiles that attach to it under `root`.
-/// Returns `NAME free` or `NAME conflict SOURCE` lines and notes about hidden attachments.
 pub fn conflicts(root: &Path) -> Result<(Vec<String>, Vec<String>)> {
     ensure!(root.is_dir(), "{} is not a directory", root.display());
     let policy = Policy::read(root)?;
@@ -379,7 +355,6 @@ pub fn conflicts(root: &Path) -> Result<(Vec<String>, Vec<String>)> {
     Ok((lines, notes))
 }
 
-// Whether a local rule names `path` with an execute permission.
 fn allowed(local: &str, path: &str) -> bool {
     local.lines().any(|line| {
         let mut words = line
@@ -392,8 +367,6 @@ fn allowed(local: &str, path: &str) -> bool {
     })
 }
 
-/// Rules that the NetworkManager profile under `root` still needs in its local file: one for each
-/// installed VPN plugin service and for pppd, which the profile does not let it execute.
 pub fn missing_rules(root: &Path) -> Result<Vec<String>> {
     let read = |path: &Path| match fs::read_to_string(path) {
         Err(e) if gone(&e) => Ok(String::new()),
@@ -431,7 +404,6 @@ pub fn missing_rules(root: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Judge each program by its running processes and the loaded policy under `root`.
 fn inspect(root: &Path) -> Vec<Value> {
     let list = fs::read_to_string(under(root, PROFILES));
     let policy = Policy::read(root);
@@ -451,7 +423,6 @@ fn inspect(root: &Path) -> Vec<Value> {
                 .flat_map(|p| p.attached(&label, program))
                 .filter(|a| a.mode.is_some())
                 .collect();
-            // Two loaded profiles that name the same path leave a new process unconfined.
             let both = !matches!(ours, "unloaded" | "unavailable");
             let covered = policy.is_ok()
                 && !(both && others.iter().any(|a| a.literal))
@@ -494,7 +465,6 @@ fn inspect(root: &Path) -> Vec<Value> {
                 "profile_installed":file,"mode":ours,"other_profiles":others,"state":state,
                 "unconfined":unconfined,"processes":found,"passed":passed});
             if name == "NetworkManager" && (file || ours == "enforce") {
-                // Null when the plugin list or the local file cannot be read.
                 row["local_rules_needed"] = json!(missing_rules(root).ok());
             }
             row
@@ -502,7 +472,6 @@ fn inspect(root: &Path) -> Vec<Value> {
         .collect()
 }
 
-/// Whether every installed program is confined. No installed program is no evidence.
 pub fn passed(status: &Value) -> bool {
     status.as_array().is_some_and(|list| {
         list.len() == PROGRAMS.len()
@@ -511,8 +480,6 @@ pub fn passed(status: &Value) -> bool {
     })
 }
 
-/// Report installed files, loaded modes and the confinement of running processes.
-/// Reload only installed profiles and require confirmation of enforcement.
 pub fn status(reload: bool) -> Result<Value> {
     if reload {
         let files: Vec<String> = PROGRAMS
@@ -536,14 +503,12 @@ fn reload_installed() -> Result<()> {
     let installed: Vec<&str> = PROGRAMS
         .iter()
         .map(|(name, _)| *name)
-        // A profile that `activate` withdrew stays out until its link is removed.
         .filter(|name| {
             Path::new(&format!("/etc/apparmor.d/tungral.{name}")).is_file()
                 && !Path::new(&format!("/etc/apparmor.d/disable/tungral.{name}")).exists()
         })
         .collect();
     let labels: Vec<String> = installed.iter().map(|name| label(name)).collect();
-    // A reload replaces what was loaded, which can differ from the files.
     let dir = saved_policy()?;
     profile_set("keep", &dir, &labels)?;
     let loaded = (|| -> Result<()> {
@@ -754,7 +719,6 @@ mod tests {
         host.write("/usr/bin/weston", "\x7fELF");
         host.loaded(&[("tungral-weston", "enforce")]);
         assert!(host.passed());
-        // A plain file cannot be read as a link, like an exe link without permission.
         host.write("/proc/50/exe", "");
         assert_eq!(host.entry("weston")["state"], "unknown");
         assert!(!host.passed());
@@ -784,7 +748,6 @@ mod tests {
         assert_eq!(host.entry("tungral-panel")["state"], "confined");
         assert!(host.passed());
 
-        // Starting the interpreter by hand does not attach the profile.
         host.process(63, python, "unconfined", &["python3", "-I", script]);
         assert_eq!(host.entry("tungral-panel")["unconfined"], json!([63]));
 

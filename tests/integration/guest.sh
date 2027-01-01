@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Run only in a clean disposable guest with the test kernel flag.
 set -euo pipefail
 grep -qw 'tungral.test=1' /proc/cmdline || exit 77
 export PATH=/usr/local/bin:/usr/bin:/usr/sbin
@@ -8,7 +7,6 @@ control=/var/lib/tungral-test/control
 manifest=/var/lib/tungral-test/home.sha256
 marker=tungral-volatile-marker
 fail() { echo "FAIL: $*" >&2; exit 1; }
-# One explicit pass number. A missing or repeated flag must not count as a later boot.
 boot_pass() {
     local found
     found=$(grep -ow 'tungral\.pass=[^ ]*' /proc/cmdline) || true
@@ -23,7 +21,6 @@ read_status() {
     home=
     if [[ $status =~ \"home\":\"([a-zA-Z0-9_]+)\" ]]; then home=/home/${BASH_REMATCH[1]}; fi
 }
-# The same flags from the status report and, independently, from the kernel mount table.
 check_volatile() {
     local path=$1 entry options flag
     entry=$(grep -o "\"$path\":{[^{}]*}" <<< "$status") || fail "status does not report $path as a mount"
@@ -37,7 +34,6 @@ check_volatile() {
     done
     [[ $options == *,size=* ]] || fail "$path has no size limit"
 }
-# A graphical login of the UID 1000 test user with no screen locker, running the given command.
 test_login() {
     systemd-run --quiet --collect --unit=tungral-test-login -p User="$(id -nu 1000)" -p PAMName=login \
         -p TTYPath=/dev/tty9 -p StandardInput=tty -E XDG_SEAT=seat0 -E XDG_VTNR=9 \
@@ -52,7 +48,6 @@ wait_for() {
 }
 logged_in() { loginctl list-sessions --no-legend | awk '$2 == 1000 { found = 1 } END { exit !found }' && [[ -S /run/user/1000/bus ]]; }
 inhibited() { local held; held=$(systemd-inhibit --list --no-legend --no-pager) && [[ $held == *tungral-test* ]]; }
-# A Grid prompt of the test user on a terminal of its own. Sets prompt to its PID.
 waiting_prompt() {
     systemd-run --quiet --collect --unit=tungral-test-prompt -p User="$(id -nu 1000)" \
         -E XDG_RUNTIME_DIR=/run/user/1000 -E TERM=xterm sh -c 'sleep 600 | script -qfc "tungral grid setup" /dev/null'
@@ -74,7 +69,6 @@ previous_scrub() {
     found=$(tungral amnesia status | grep -o '"previous_scrub":{[^}]*}') || fail 'no previous_scrub in the status'
     [[ $found == *"\"state\":\"$1\""* ]] || fail "the scrub of the previous boot is not $1: $found"
 }
-# The test user without a session of its own.
 as_user() { setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH="$PATH" XDG_RUNTIME_DIR=/run/user/1000 "$@"; }
 case ${1:-} in
     platform)
@@ -105,7 +99,6 @@ case ${1:-} in
     egress)
         nft -f /usr/local/share/tungral/configs/nftables/tungral.nft
         systemctl start user@1000.service
-        # The guest is offline. Exercise the loopback resolver configuration without DNS traffic.
         rm -f /etc/resolv.conf
         echo 'nameserver 127.0.0.1' >/etc/resolv.conf
         if tungral firewall --egress 1000 --commit; then fail 'untimed activation'; fi
@@ -119,7 +112,6 @@ case ${1:-} in
         systemd-run --collect --unit=tungral-egress-probe /usr/bin/systemd-socket-activate --listen=127.0.0.1:443 --accept --inetd /usr/bin/cat
         sleep 1
         systemctl is-active tungral-egress-probe.service
-        # A system service is admitted, even though its account cannot join the slice.
         web='echo probe >/dev/tcp/127.0.0.1/443'
         systemd-run --collect --pipe --wait --slice=tungralnet.slice --uid=1000 /usr/bin/timeout 4 /usr/bin/bash -c "$web"
         if as_user bash -c 'echo "$$" > /sys/fs/cgroup/tungralnet.slice/cgroup.procs'; then fail 'direct cgroup admission'; fi
@@ -157,7 +149,6 @@ case ${1:-} in
         tungral root-guard --commit
         check_caller 77
         /usr/bin/probe root
-        # A privileged process with the same basename has no exception.
         scratch=$(mktemp -d /usr/local/tungral-probe.XXXXXX)
         cp /usr/bin/probe "$scratch/tungral-monitor"
         "$scratch/tungral-monitor" root
@@ -183,13 +174,10 @@ case ${1:-} in
             grep -Fx "$1" /run/tungral-session-mode
             manager=$(systemctl show -p MainPID --value user@1000.service)
             grep -Fx 'tungral-manager (enforce)' "/proc/$manager/attr/current"
-            # Exercise the session bus after each restart, including kernels
-            # that mediate D-Bus messages through AppArmor.
             managed_user /usr/bin/cat /proc/self/attr/current | grep -Fx 'tungral-manager (enforce)'
             managed_user /usr/bin/bwrap --ro-bind / / /usr/bin/true
             managed_user /usr/local/bin/tungral sandbox check | grep -F '"result":"ok"'
             managed_user /usr/local/bin/tungral sandbox run --profile balanced -- /usr/bin/true
-            # Expand both paths inside the managed session.
             # shellcheck disable=SC2016
             managed_user /usr/bin/bash -ec '
                 cd "$HOME"
@@ -232,7 +220,6 @@ case ${1:-} in
         check_session general
         check_audio enforce
 
-        # Grant only id in this disposable guest. Use a throwaway account for passwd.
         account=$(id -nu 1000)
         [[ $account =~ ^[a-z][a-z0-9_]*$ ]] || fail 'unexpected login'
         echo "$account ALL=(root) NOPASSWD: /usr/bin/id -u" > /etc/sudoers.d/tungral-test
@@ -248,7 +235,6 @@ RULE
         systemctl restart polkit.service
         managed_user /usr/bin/pkexec --disable-internal-agent /usr/bin/id -u | grep -Fx 0
         rm /etc/polkit-1/rules.d/00-tungral-test.rules
-        # Expand the checks inside the target shell.
         # shellcheck disable=SC2016
         aa-exec -i -p tungral-manager -- /usr/bin/su -c \
             'test "$(id -u)" = 0 && ! grep -q tungral-manager /proc/self/attr/current' root
@@ -261,7 +247,6 @@ RULE
         [[ $(head -c 4 "/home/$account/shot.png" | od -An -c | tr -d ' ') == 211PNG ]]
         managed_user /usr/bin/timeout 300 /usr/bin/chromium --headless --disable-gpu --dump-dom "$page" |
             grep -F '<p>rendered</p>'
-        # Simulate a profile cleanup that leaves the runtime unit behind.
         printf 'profile tungral-manager {\n}\n' >/run/removed-profile
         apparmor_parser -T -R /run/removed-profile
         tungral doctor >/run/diagnostics || [[ $? == 3 ]]
@@ -269,11 +254,9 @@ RULE
         tungral session-armor rollback --commit
         [[ ! -e /run/systemd/system/user@.service.d/65-tungral-armor.conf ]]
         if grep -q '^tungral-desktop (' /sys/kernel/security/apparmor/profiles; then fail 'profile still loaded'; fi
-        # The file allowlist of the strictest profile must still let both sandboxes start.
         [[ ! -e /etc/tungral/active ]] || fail 'unexpected preset'
         echo strict >/etc/tungral/active
         systemctl stop user@1000.service
-        # A stop job can complete even if the manager timed out and was killed.
         systemctl show -p Result --value user@1000.service | grep -Fx success
         tungral session-armor complain --commit
         tungral session-armor enforce --commit
@@ -307,7 +290,6 @@ RULE
         report=/run/tungral-lsm/status.json
         systemctl restart tungral-lsm.service
         mkdir -p /home/test-exec/{Downloads,.config/autostart,.local/bin}
-        # Deliberately use a UID other than the guest login account.
         outside=(setpriv --reuid=1036 --regid=1036 --clear-groups)
         printf -v part '%0200d' 0
         deep=/tmp/$part/$part
@@ -368,7 +350,6 @@ RULE
         old=$(cat /proc/sys/kernel/kptr_restrict)
         trap 'echo "$old" > /proc/sys/kernel/kptr_restrict' EXIT
         echo 0 > /proc/sys/kernel/kptr_restrict
-        # A daemon that starts before its profile is loaded stays unconfined.
         if grep -q '^tungrald (' /sys/kernel/security/apparmor/profiles; then
             apparmor_parser -R /etc/apparmor.d/tungral.tungrald
         fi
@@ -394,7 +375,6 @@ RULE
         files=(/etc/systemd/system/user@.service.d/60-tungral.conf /etc/security/limits.d/60-tungral.conf /etc/sysctl.d/50-coredump.conf)
         pattern=$(< /proc/sys/kernel/core_pattern)
         session_state() {
-            # A report that is not confirmed exits nonzero. The text decides here.
             tungral session-harden --status > /run/session-status || true
             grep -q "^  \"state\": \"$1\"" /run/session-status ||
                 fail "session status is not $1: $(< /run/session-status)"
@@ -408,19 +388,16 @@ RULE
         manager=$(systemctl show -p MainPID --value user@1000.service)
         grep -E '^NoNewPrivs:[[:space:]]+1$' "/proc/$manager/status"
         grep -E '^Max core file size +0 +0 ' "/proc/$manager/limits"
-        # Soft and hard limit, then an attempt to raise both.
         probe='ulimit -S -c; ulimit -H -c; if ulimit -c unlimited 2>/dev/null; then echo raised; fi; ulimit -H -c'
         out=$(su -l "$user" -c "$probe")
         [[ $out == $'0\n0\n0' ]] || fail "PAM login of $user has the core limits: $out"
         out=$(su -l root -c 'ulimit -S -c; ulimit -H -c')
         [[ $out == $'0\n0' ]] || fail "PAM login of root has the core limits: $out"
-        # A unit of the user manager, also when it asks for a higher limit.
         for property in LimitNOFILE=1024 LimitCORE=infinity; do
             out=$(su -l "$user" -c "systemd-run --user --quiet --wait --pipe -p $property sh -c '$probe'")
             [[ $out == $'0\n0\n0' ]] || fail "a user unit with $property has the core limits: $out"
         done
         session_state active
-        # No crash writes a core, also from a system service without a limit.
         out=$(systemd-run --wait --expand-environment=no -p LimitCORE=infinity -p WorkingDirectory=/var/tmp \
             sh -c 'kill -SEGV $$' 2>&1) || true
         grep -q 'code=killed' <<< "$out" || fail "a crash without a core limit ended as: $out"
@@ -456,7 +433,6 @@ RULE
             install -d -m 700 "${control%/*}"
             : > "$manifest"
             if [[ -n $home ]]; then
-                # A private namespace shows the persistent home under the volatile mount.
                 # shellcheck disable=SC2016
                 unshare --mount --propagation private bash -euo pipefail -c \
                     'umount -l "$1"; cd "$1"; find . -xdev -type f -print0 | sort -z | xargs -0 -r sha256sum' \
@@ -478,11 +454,9 @@ RULE
             echo AMNESIA_REBOOT_OK
         fi ;;
     home)
-        # The check that stops a boot without its volatile home.
         check=tungral-volatile-home.service
         case ${2:-} in
             writer)
-                # A user service that would write to the home on disk as soon as the account may run anything.
                 install -d -o 1000 -g 1000 /home/alice/.config{,/systemd{,/user{,/default.target.wants}}}
                 printf '[Service]\nType=oneshot\nExecStart=/usr/bin/touch /home/alice/written\n' \
                     > /home/alice/.config/systemd/user/writer.service
@@ -490,7 +464,6 @@ RULE
                 loginctl enable-linger alice
                 wait_for test -e /home/alice/written ;;
             stopped)
-                # At the emergency console: nothing that serves a user has run.
                 for unit in sysinit.target basic.target systemd-user-sessions.service systemd-logind.service \
                     user@1000.service user-1000.slice tgagent.service; do
                     if systemctl is-active --quiet "$unit"; then fail "$unit is active"; fi
@@ -502,7 +475,6 @@ RULE
                 [[ $rc != 0 && $status == *'"state":"degraded"'* ]] || fail "status $rc: $status"
                 echo HOME_STOPPED_OK ;;
             open)
-                # After the repair the home on disk is used again, which also shows that the writer works.
                 read_status
                 [[ $status == *'"configured":false'* ]] || fail 'a policy is still configured'
                 wait_for test -e /home/alice/written
@@ -510,7 +482,6 @@ RULE
                 systemctl is-active --quiet systemd-user-sessions.service || fail 'logins are not open'
                 echo HOME_OPEN_OK ;;
             upgrade)
-                # The check arrives in a running system whose request is from an earlier boot. It must not end it.
                 printf '# Managed by Tungral amnesia\nalice 1000 1000\nboot 99999999-2222-4333-8444-555555555555\n' \
                     > /etc/tungral/amnesia.conf
                 systemctl start "$check" || fail "$check failed in a running system"
@@ -523,7 +494,6 @@ RULE
             *) fail 'expected home writer, stopped, open or upgrade' ;;
         esac ;;
     restored)
-        # Run after "tungral amnesia off" and another reboot of the same disk.
         boot_pass
         [[ $pass == 3 ]] || fail 'restored needs tungral.pass=3'
         read_status
@@ -549,8 +519,6 @@ RULE
         if systemctl is-active --quiet tungral-memory-wipe.service; then fail 'the scrub unit is still active'; fi
         echo AMNESIA_RESTORED_OK ;;
     panic)
-        # Without an argument nothing goes down. A named fault runs a real --full-wipe with that fault,
-        # and "after" checks the boot that follows it.
         marker_file=/var/lib/tungral-test/panic-fault
         if [[ ${2:-} == after ]]; then
             read -r before fault < "$marker_file" || fail 'no full wipe with a fault was recorded'
@@ -575,8 +543,6 @@ RULE
                     waiting_prompt
                     kill -STOP "$prompt" ;;
                 quote-*)
-                    # A stand-in device node and an unsigned baseline bring the quote up to
-                    # tpm2_quote. Both tools that would check it are replaced.
                     [[ -c /dev/tpmrm0 ]] || mknod -m 600 /dev/tpmrm0 c 1 3
                     trust=/etc/tungral/trust
                     [[ ! -e $trust ]] || fail "$trust exists, use a guest without a baseline"
@@ -587,7 +553,6 @@ RULE
                     stub gpgv 'exit 0'
                     if [[ $2 == quote-fails ]]; then stub tpm2_quote 'exit 1'; else stub tpm2_quote 'exec sleep 100'; fi ;;
                 systemctl)
-                    # Every call about the shutdown target hangs. The others reach the manager.
                     install -m 755 /usr/bin/systemctl "$work/real/systemctl"
                     stub systemctl "case \"\$*\" in *poweroff.target*) exec sleep 100 ;; *) exec $work/real/systemctl \"\$@\" ;; esac"
                     # shellcheck disable=SC2016
@@ -595,13 +560,11 @@ RULE
                         'mount --bind "$1" /usr/bin/systemctl && exec tungral panic --full-wipe' sh "$work/systemctl")
                     expected=1 ;;
             esac
-            # The shutdown ends this script's unit. It waits until the checks are done.
             trap '' HUP TERM PIPE
             begin=$SECONDS
             rc=0
             report=$("${run[@]}") || rc=$?
             took=$((SECONDS - begin))
-            # The stand-in baseline is removed at once: it would stay on disk for later boots.
             [[ $2 != quote-* ]] || rm -rf -- /etc/tungral/trust
             echo "$report"
             [[ $rc == "$expected" ]] || fail "exit status $rc instead of $expected"
@@ -632,7 +595,6 @@ RULE
             echo "PANIC_FAULT_OK $2 ${took}s"
             exit 0
         fi
-        # An ordinary user locks their own sessions and cannot shut down. Nothing reboots.
         test_login sleep 600
         wait_for logged_in
         for caller in '' 'systemd-run --user --quiet --pipe --wait'; do
@@ -651,7 +613,6 @@ RULE
         [[ -z $(systemctl list-jobs --no-legend reboot.target poweroff.target) ]] || fail 'a shutdown is queued'
         systemctl start tungral-panic.service
         journalctl -b -u tungral-panic.service -o cat | grep '"lock_accepted":true' || fail 'the system service did not lock'
-        # A prompt that never acknowledges is named, and the request still ends.
         waiting_prompt
         kill -STOP "$prompt"
         begin=$SECONDS
@@ -662,7 +623,6 @@ RULE
             $report == *'"confirmed":[]'* ]] || fail 'a silent prompt must be unconfirmed'
         ((SECONDS - begin < 20)) || fail 'a silent prompt held the request back'
         end_prompt
-        # Ten requests at once from the logged in user.
         waiting_prompt
         results=$(mktemp -d)
         chmod 777 "$results"
@@ -676,7 +636,6 @@ RULE
             report=$(< "$results/$i")
             echo "$(< "$results/$i.rc") $report"
             [[ $report == *'"lock_accepted":true'* ]] || fail "request $i of ten did not have the lock accepted"
-            # A run that reaches the prompt while it exits from another run's request gets no answer.
             [[ $(< "$results/$i.rc") == 0 && $report == *'"ok":true'* ||
                 $(< "$results/$i.rc") == 1 && $report == *"\"unconfirmed\":[$prompt]"* ]] ||
                 fail "request $i of ten failed for another reason than the ending prompt"
@@ -688,9 +647,6 @@ RULE
         systemctl stop tungral-test-login.service
         echo PANIC_OK ;;
     shutdown)
-        # Shut down only a dedicated test guest after the marker has been written. An ordinary user
-        # holds a shutdown block lock and runs no screen locker. Without an argument the command
-        # gets no option and has to power off.
         case ${2:-default} in
             default) option=() ;;
             poweroff) option=(--power-off) ;;
@@ -705,8 +661,6 @@ RULE
         wait_for inhibited
         tungral panic --full-wipe "${option[@]}" ;;
     scrub)
-        # Every outcome of the shutdown scrub, produced by stopping the unit, and its time limit.
-        # The unit is started again, so "scrub after" in the next boot expects a completed one.
         if [[ ${2:-} == after ]]; then
             previous_scrub completed
             echo SCRUB_AFTER_OK
@@ -756,7 +710,6 @@ RULE
         echo 'MemFree: 20000 kB' > "$work/meminfo"
         drop_in "BindReadOnlyPaths=$work/meminfo:/proc/meminfo"
         expect skipped none
-        # A record that cannot be written leaves none, and the scrub still runs.
         stub 'exit 0'
         drop_in 'ReadWritePaths='
         systemctl reset-failed "$unit" 2>/dev/null || true
@@ -772,7 +725,6 @@ RULE
         tungral sandbox run --profile strict --vm gvisor -- /usr/bin/guest-probe
         tungral-isolated /usr/bin/echo AUTO_OK ;;
     browsers)
-        # Each installed browser through its wrapper, as the test user with access to /dev/kvm.
         page='data:text/html,<p id=m>static</p><script>m.textContent="script-ran"</script>'
         found=
         if [[ -x /usr/lib/chromium/chromium ]]; then
@@ -791,8 +743,6 @@ RULE
         [[ -n $found ]] || exit 77
         echo BROWSERS_OK ;;
     gvisor-kvm)
-        # KVM platform under the enforcing LSM, as the UID 1000 account. Needs /dev/kvm in the guest,
-        # for example from an emulated CPU with SVM, and that account in the kvm group.
         grep -q '"mode":"enforce"' /run/tungral-lsm/status.json || fail 'the LSM is not enforcing'
         [[ -c /dev/kvm ]] || fail '/dev/kvm is missing'
         report=$(as_user tungral sandbox check --profile developer) || fail "check: $report"
@@ -803,7 +753,6 @@ RULE
             fail "run under KVM: $rc $out"
         echo GVISOR_KVM_OK ;;
     gvisor-refused)
-        # As the UID 1000 account, with the enforcing LSM and no /dev/kvm in the guest.
         grep -q '"mode":"enforce"' /run/tungral-lsm/status.json || fail 'the LSM is not enforcing'
         [[ ! -e /dev/kvm ]] || fail '/dev/kvm exists'
         left=/run/tungral-test-left
@@ -813,7 +762,6 @@ RULE
             pgrep -u 1000 -af 'runsc|gvisor|tungral-sandbox' >> "$left" || true
             [[ ! -s $left ]]
         }
-        # Expects a refused check with the given result and cause, and a refused run that says why.
         refused() {
             local result=$1 cause=$2 reason=$3 rc=0 report out
             report=$(as_user tungral sandbox check) || rc=$?
@@ -851,19 +799,15 @@ RULE
         done
         echo PROFILES_OK ;;
     rollback)
-        # "rollback SOURCE", with CARGO_TARGET_DIR and BPF_BUILD naming a build of SOURCE. The kernel
-        # refuses the load of the last profile of an upgrade. Nothing that was in place may change.
         source=${2:?source tree}
         work=$(mktemp -d)
         cp -a "$source" "$work/src"
         mkdir "$work/bin"
-        # The real parser, without the capability to load policy for one profile.
         cat > "$work/bin/apparmor_parser" <<'WRAPPER'
 #!/bin/sh
 for word; do
     case $1$word in
         -r*/tungral.weston)
-            # Once, so that loading the earlier profile again succeeds.
             if mkdir "$0.failed" 2>/dev/null; then
                 exec setpriv --bounding-set=-mac_admin --inh-caps=-mac_admin /usr/sbin/apparmor_parser "$@"
             fi ;;
@@ -879,7 +823,6 @@ WRAPPER
             done | LC_ALL=C sort
         }
         files() {
-            # Units, programs and reference copies are not part of the profile step.
             grep -F ' /etc/apparmor.d/' /usr/local/share/tungral/install.manifest
             find /etc/apparmor.d \( -name 'tungral.*' -o -path '*/disable/*' \) -printf '%p %l\n' \
                 -type f -exec sha256sum {} \; | LC_ALL=C sort
@@ -902,7 +845,6 @@ WRAPPER
         diff "$work/files" <(files) || fail 'the files differ'
         confined
         systemctl is-enabled tungral-lsm.service
-        # A complete upgrade, then the way back.
         "$work/src/scripts/install.sh"
         if diff -q "$work/labels" <(loaded) >/dev/null; then fail 'the upgrade loaded nothing new'; fi
         confined
@@ -917,7 +859,6 @@ WRAPPER
         report=/run/tungral-lsm/status.json
         unit=tungral-lsm.service
         if [[ $mode == inactive ]]; then
-            # Boot this case with an lsm= list that has no bpf.
             [[ ,$(< /sys/kernel/security/lsm), != *,bpf,* ]] || fail 'bpf is in the active LSM list'
             [[ $(systemctl show -p ActiveState --value "$unit") == failed ]] || fail "$unit is not failed"
             [[ $(systemctl show -p ExecMainStatus --value "$unit") == 78 ]] || fail 'the loader did not exit with 78'
@@ -927,10 +868,7 @@ WRAPPER
             tungral audit --cis --stig --markdown > /run/audit-lsm
             grep -q 'TG-LSM-01 .* fail ' /run/audit-lsm
         elif [[ $mode == failing ]]; then
-            # Boot this case after damaging the object, with a copy of it in /var/lib/tungral-test.
-            # The boot goes on without enforcement, and the loader is retried until the fault is gone.
             systemctl is-active --quiet sysinit.target || fail 'sysinit.target was not reached'
-            # An attempt and the command after it take a moment, the wait for the next attempt is longer.
             waiting() { [[ $(systemctl show -p SubState --value "$unit") == auto-restart* ]]; }
             wait_for waiting
             [[ $(/usr/local/libexec/tungral/tungral-monitor --verify) == absent ]] || fail 'a set is pinned'
@@ -941,7 +879,6 @@ WRAPPER
             wait_for systemctl is-active --quiet "$unit"
             [[ $(/usr/local/libexec/tungral/tungral-monitor --verify) == enforce ]] || fail 'not enforced'
         elif [[ $mode == missing || $mode == looping ]]; then
-            # No bpf in the lsm= list, or a damaged object. The boot and user sessions go on.
             systemctl is-active --quiet sysinit.target || fail 'sysinit.target was not reached'
             [[ ! -e /run/nologin ]] || fail 'logins are refused'
             as_user systemctl --user list-units --no-legend > /dev/null || fail 'no user session'
@@ -955,7 +892,6 @@ WRAPPER
             }
             degraded status --json
             degraded doctor
-            # An ordinary user cannot read the pins and is told the same.
             as_user tungral status > /run/report || [[ $? == 3 ]]
             cat /run/report
             grep -E '^lsm_state +degraded$' /run/report
@@ -965,7 +901,6 @@ WRAPPER
             busctl call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 \
                 io.github.kinetixia.Tungral1 Status > /run/report
             grep -F 'lsm_state\":\"degraded' /run/report || fail "the daemon does not say degraded: $(< /run/report)"
-            # The panel's own call, as the user who runs it.
             as_user aa-exec -p tungral-panel -- /usr/local/bin/tungral status --json > /run/report || [[ $? == 3 ]]
             grep -F '"lsm_state": "degraded"' /run/report
             dmesg > /run/kernel-log
@@ -981,12 +916,9 @@ WRAPPER
             as_user tungral status > /run/report || [[ $? == 3 ]]
             grep -E '^lsm_state +unknown \(root is needed' /run/report
         else
-            # Each run needs a fresh loader in the given mode.
             count=0
             if [[ $mode == enforce ]]; then count=1; fi
-            # With the sysctl set, the kernel would refuse the unprivileged load without the hook.
             unprivileged_bpf=$(< /proc/sys/kernel/unprivileged_bpf_disabled)
-            # A failure must not leave the loop of watch_start behind, which would keep the output open.
             watcher=
             trap 'echo "$unprivileged_bpf" > /proc/sys/kernel/unprivileged_bpf_disabled || true
                 [[ -z $watcher ]] || kill "$watcher" || true' EXIT
@@ -996,9 +928,7 @@ WRAPPER
             }
             probe_round() {
                 local loads attaches
-                # The service start must wait for the hooks and their first report.
                 grep -Fq "\"mode\":\"$mode\"" "$report"
-                # Earlier attempts are in the totals after one more report.
                 sleep 6
                 read -r loads attaches <<< "$(denials)"
                 /usr/bin/probe "$mode"
@@ -1015,8 +945,6 @@ WRAPPER
                 now=$(show MainPID)
                 [[ $now != 0 && $now != "$1" ]] && systemctl is-active --quiet "$unit"
             }
-            # UID 1000 keeps trying while the loader is disturbed. The pinned set must decide every
-            # attempt the same way.
             watch_start() {
                 : > /run/lsm-bad
                 : > /run/lsm-tries
@@ -1037,7 +965,6 @@ WRAPPER
             report_now() { tungral status --json > /run/status || [[ $? == 3 ]]; }
             diagnose() { tungral doctor > /run/diagnostics || [[ $? == 3 ]]; }
 
-            # A killed loader comes back and applies the same mode.
             watch_start
             first=$(show MainPID)
             systemctl kill --kill-whom=main --signal=KILL "$unit"
@@ -1045,7 +972,6 @@ WRAPPER
             watch_end kill
             probe_round
 
-            # A hung loader leaves the unit active with an old sample until the watchdog ends it.
             watch_start
             first=$(show MainPID)
             systemctl kill --kill-whom=main --signal=STOP "$unit"
@@ -1060,7 +986,6 @@ WRAPPER
             watch_end hang
             probe_round
 
-            # A clean stop keeps the pins. A start and a restart replace the set without a gap.
             watch_start
             systemctl stop "$unit"
             [[ $(/usr/local/libexec/tungral/tungral-monitor --verify) == "$mode" ]] || fail 'the pins did not stay'
@@ -1073,7 +998,6 @@ WRAPPER
             watch_end 'stop, start and restart'
             probe_round
 
-            # Without BTF the loader ends with 78, and the unit is failed and listed as such.
             dropin=/run/systemd/system/$unit.d
             mkdir -p "$dropin"
             printf '[Service]\nInaccessiblePaths=/sys/kernel/btf\n' > "$dropin/test.conf"
@@ -1093,7 +1017,6 @@ WRAPPER
             systemctl restart "$unit"
             probe_round
 
-            # A damaged object is retried at growing intervals, and recovers when the fault is gone.
             object=/usr/local/libexec/tungral/tungral_lsm.bpf.o
             cp "$object" /run/lsm.o
             truncate -s 100 "$object"

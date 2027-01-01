@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Root login and empty passwords of the SSH server: the effective settings, those inside
-//! `Match` blocks and whether a running server has read the current files.
 
 use super::Verdict;
 use crate::diagnostics::command;
@@ -20,9 +18,7 @@ const REQUIRED: [&str; 2] = ["permitrootlogin no", "permitemptypasswords no"];
 
 #[derive(Default)]
 struct Files {
-    /// Every file and included directory that was read.
     read: Vec<PathBuf>,
-    /// Lines inside a `Match` block that allow what the control forbids.
     conditional: Vec<String>,
 }
 
@@ -75,7 +71,6 @@ fn scan(base: &Path, path: &Path, mut in_match: bool, depth: u8, files: &mut Fil
     ensure!(depth < 8, "Include nests too deeply");
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        // sshd skips an included file that is not there.
         Err(e) if depth > 0 && e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e).with_context(|| format!("Cannot read {}", path.display())),
     };
@@ -112,7 +107,6 @@ fn scan(base: &Path, path: &Path, mut in_match: bool, depth: u8, files: &mut Fil
     Ok(())
 }
 
-/// The `-f` and `-o` arguments of a listening server, from the title that it sets.
 fn listener_options(title: &str) -> Vec<String> {
     let line = title.trim_start_matches("sshd: ");
     let line = line.split_once(" [listener]").map_or(line, |(a, _)| a);
@@ -136,7 +130,6 @@ fn options<'a>(mut words: impl Iterator<Item = &'a str>) -> Vec<String> {
     options
 }
 
-/// The arguments that the Debian units add at the next start, also for socket activation.
 fn default_options(path: &Path) -> Result<Vec<String>> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
@@ -151,8 +144,6 @@ fn default_options(path: &Path) -> Result<Vec<String>> {
     Ok(options(value.trim_matches(['"', '\'']).split_whitespace()))
 }
 
-/// `sshd -T`. A server that never ran has no privilege separation directory, which a private
-/// /run then provides.
 fn sshd(args: &[&str]) -> Option<String> {
     if Path::new("/run/sshd").is_dir() {
         return command(SSHD, args);
@@ -173,18 +164,15 @@ fn sshd(args: &[&str]) -> Option<String> {
 
 struct Server {
     options: Vec<String>,
-    /// Seconds since the epoch at which it last read its configuration.
     loaded: Option<i64>,
 }
 
-/// Listening servers. None when the process list cannot be read.
 fn servers() -> Option<Vec<Server>> {
     let boot: i64 = fs::read_to_string("/proc/stat")
         .ok()?
         .lines()
         .find_map(|l| l.strip_prefix("btime ")?.trim().parse().ok())?;
     let ticks = i64::try_from(rustix::param::clock_ticks_per_second()).ok()?;
-    // systemd records the reload, which keeps the process and its start time.
     let unit = command(
         "/usr/bin/systemctl",
         &[
@@ -211,7 +199,6 @@ fn servers() -> Option<Vec<Server>> {
         else {
             continue;
         };
-        // A process that ended since the listing is none.
         let Ok(title) = fs::read(entry.path().join("cmdline")) else {
             continue;
         };
@@ -235,7 +222,6 @@ fn servers() -> Option<Vec<Server>> {
     Some(found)
 }
 
-/// An account that can log in, besides root.
 fn account(passwd: &str) -> Option<&str> {
     passwd.lines().find_map(|line| {
         let fields: Vec<_> = line.split(':').collect();
@@ -246,7 +232,6 @@ fn account(passwd: &str) -> Option<&str> {
     })
 }
 
-/// The two settings in the output of `sshd -T`, None when it did not run.
 fn settings(output: Option<String>) -> Option<Vec<String>> {
     output.map(|text| {
         text.lines()
@@ -256,7 +241,6 @@ fn settings(output: Option<String>) -> Option<Vec<String>> {
     })
 }
 
-/// `stale` is whether a listening server may still use an older configuration.
 fn judge(
     probes: &[(String, Option<Vec<String>>)],
     conditional: Option<&[String]>,
@@ -291,7 +275,6 @@ pub fn check() -> (Verdict, Value) {
         .flatten()
         .map(|s| s.options.clone())
         .collect();
-    // What a new start would read, besides what each listener was given.
     let next = default_options(Path::new("/etc/default/ssh"));
     let mut scanned = next.is_ok();
     configurations.push(next.unwrap_or_default());
@@ -363,7 +346,6 @@ mod tests {
             let mut files = Files::default();
             scan(base, &config, false, 0, &mut files).map(|()| files.conditional)
         };
-        // Outside a block sshd -T decides, which takes the first value.
         fs::write(base.join("d/a.conf"), "PermitRootLogin no\n").unwrap();
         assert!(found().unwrap().is_empty());
         for text in [

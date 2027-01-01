@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Launcher checks of the native sandbox. Needs an ordinary user with a systemd user manager.
-
-Usage: sandbox.py PATH_TO_TUNGRAL, with tungral-sandbox in the same directory.
-"""
 
 import json
 import os
@@ -37,7 +33,6 @@ def run(args, program, **kwargs):
 
 
 def terminal(args, program, send=None):
-    """Run with all three streams on a new pseudo-terminal."""
     pid, master = pty.fork()
     if pid == 0:
         os.execve(TUNGRAL, command(args, program), ENV)
@@ -145,7 +140,6 @@ def frozen():
 
 
 def stopped_launcher():
-    """A stopped launcher freezes the sandbox, and killing it then still ends everything."""
     pid, master = pty.fork()
     if pid == 0:
         os.execve(TUNGRAL, command([], ["/usr/bin/sleep", "3007"]), ENV)
@@ -229,7 +223,6 @@ def exit_status():
 
 
 def outcome_of(backend):
-    """A program's own status is reported as such, also the values that runsc uses itself."""
     for status in (1, 128, 137):
         done = run(backend, ["/usr/bin/sh", "-c", f"exit {status}"])
         said = f"ran in the sandbox and ended with status {status}".encode()
@@ -241,7 +234,6 @@ def outcome_of(backend):
 
 
 def memory_limit(backend=(), mebibytes=2048, marker="86417"):
-    """A program that exceeds the limit is named as such and nothing is left behind."""
     program = "d = []\nwhile True: d.append(bytearray(b'x') * (64 << 20))\n"
     done = run(list(backend), ["/usr/bin/python3", "-c", program, marker])
     said = f"The memory limit of {mebibytes} MiB was reached".encode()
@@ -259,7 +251,6 @@ def program_outcome():
 
 
 def raised_limit(backend=(), marker="86413", restore=False):
-    """Raising a limit of the running unit ends the sandbox and leaves nothing behind."""
     process = subprocess.Popen(command(list(backend), ["/usr/bin/sleep", marker]), env=ENV,
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
@@ -272,14 +263,13 @@ def raised_limit(backend=(), marker="86413", restore=False):
                                                         capture_output=True, text=True).stdout.strip())
         limit = (group / "memory.max").read_text()
         if restore:
-            # Both writes happen within one period of the periodic check.
             start = time.monotonic()
             (group / "memory.max").write_text("max")
             time.sleep(0.05)
             try:
                 (group / "memory.max").write_text(limit)
             except FileNotFoundError:
-                pass  # The sandbox has already ended.
+                pass
             assert time.monotonic() - start < 0.9
         else:
             subprocess.run(["systemctl", "--user", "set-property", "--runtime", unit, "MemoryMax=infinity"],
@@ -328,7 +318,6 @@ def gvisor_check():
 
 
 def gvisor_refused():
-    """Where gVisor cannot start, both commands say so and why, and nothing stays."""
     code, report = check()
     assert code != 0 and report["result"] == "failed" and report["cause"], report
     done = run(GVISOR, ["/usr/bin/echo", "started"])
@@ -371,7 +360,6 @@ def files_are_not_handed_over():
 
 
 def later_mounts_stay_out(backend=("--profile", "balanced")):
-    """A directory mounted below the project after the start does not reach the sandbox."""
     project, source = WORK / "late", WORK / "late-source"
     (project / "sub").mkdir(parents=True, exist_ok=True)
     source.mkdir(exist_ok=True)
@@ -434,7 +422,6 @@ def gvisor_project():
 
 
 def gvisor_task_limit():
-    """The program gets the threads of its profile, whatever the runtime itself needs."""
     (WORK / "sibling/threads.py").write_text(
         "import threading\nhold, made = threading.Event(), 0\ntry:\n    for _ in range(300):\n"
         "        threading.Thread(target=hold.wait, daemon=True).start()\n        made += 1\n"

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Every file of the release directory comes from an export of HEAD.
 set -euo pipefail
-# Modes, ordering and messages must not depend on the account that builds.
 umask 022
 export LC_ALL=C TZ=UTC
 dry=no
@@ -25,7 +23,6 @@ if [[ -n $changes ]]; then
     if [[ $dry == no ]]; then echo 'Release requires a clean checkout' >&2; exit 1; fi
     echo 'The checkout has changes. They are not included: the dry run uses HEAD.' >&2
 fi
-# A trial signature shows before the build that the key exists, has not expired and can be unlocked.
 if [[ $dry == no && $unsigned == no ]]; then
     if [[ -z ${SIGNING_KEY:-} && -z ${COSIGN_KEY:-} ]]; then
         echo 'No signing key. Set SIGNING_KEY or COSIGN_KEY, or pass --unsigned.' >&2
@@ -43,7 +40,6 @@ if [[ $dry == no && $unsigned == no ]]; then
     fi
 fi
 mkdir -- "$out"
-# verify-release.sh refuses a directory that holds one of these files.
 if [[ $dry == yes ]]; then echo 'Dry run. Not a release.' > "$out/DRY-RUN"; fi
 if [[ $trial == yes ]]; then echo 'Built for a test. Not a release.' > "$out/TEST-RELEASE"; fi
 if [[ $dry == no && $unsigned == yes ]]; then
@@ -81,12 +77,10 @@ tool() {
     tool tar --version
     tool git --version
     tool syft --version
-    # The first line that cosign prints is a drawing.
     found=$(command -v cosign >/dev/null && cosign version 2>&1 | sed -n 's/^GitVersion: *//p') || found=
     printf 'cosign: %s\n' "${found:-absent}"
 } > "$out/BUILD-INFO"
 if [[ $dry == no ]]; then
-    # The build sees the export only, and no path of this machine enters the binaries.
     export CARGO_TARGET_DIR=$work/target BPF_BUILD=$work/bpf
     export RUSTFLAGS="--remap-path-prefix=$work=/build --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
     (cd "$src" && cargo build --locked --release --workspace)

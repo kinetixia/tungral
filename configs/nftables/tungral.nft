@@ -1,21 +1,16 @@
 add table inet tungral
 flush table inet tungral
 table inet tungral {
-    # Offline accounts and their subordinate UID ranges.
     set offline_uids {
         type uid
         flags interval
     }
-    # Filled by `tungral firewall --commit` with the time service accounts.
     set time_uids {
         type uid
     }
-    # ntpsec opens its socket as root and keeps source port 123, which needs privileges to bind.
     set time_port_uids {
         type uid
     }
-    # Local bridges and hotspot interfaces that may forward and use DHCP and DNS on this host.
-    # Never list the uplink.
     set forward_from {
         type ifname
     }
@@ -59,13 +54,11 @@ table inet tungral {
         udp sport 546 udp dport 547 accept
         icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255 accept
         ip6 saddr { ::, fe80::/10 } ip6 daddr ff00::/8 ip6 hoplimit 1 icmpv6 type { mld-listener-report, mld-listener-done, mld2-listener-report } accept
-        # Answers of a DHCP or DNS server on this host to an opted-in interface.
         oifname @forward_from udp sport 67 udp dport 68 accept
         oifname @forward_from udp sport 547 udp dport 546 accept
         oifname @forward_from icmpv6 type nd-router-advert ip6 hoplimit 255 accept
         oifname @forward_from ct direction reply udp sport 53 accept
         oifname @forward_from ct direction reply tcp sport 53 accept
-        # ICMP and ICMPv6 by number, because the names need /etc/protocols of the netbase package.
         oifname @forward_from meta l4proto { 1, 58 } ct state related accept
         meta skuid @time_uids udp dport 123 accept
         meta skuid @time_port_uids udp sport 123 udp dport 123 accept

@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# systemd runs generators before local filesystems and on daemon-reload.
 set -euo pipefail
 export PATH=/usr/bin:/usr/sbin LC_ALL=C
-# The early directory outranks /etc and the fstab generator.
 out=${2:?missing early generator output directory}
 cfg=/etc/tungral/amnesia.conf
 words=()
@@ -12,7 +10,6 @@ for word in "${words[@]}"; do
     [[ $word != tungral.recovery=1 ]] || exit 0
 done
 
-# Mount options by path.
 declare -A options=()
 plan() {
     case $1 in
@@ -25,8 +22,6 @@ plan() {
     esac
 }
 
-# Mounts from this boot stay declared whatever the configuration says now. Any entry counts
-# because the generator sandbox may put its own /tmp on top.
 while read -r _ _ _ _ where rest; do
     [[ $rest == *' - tmpfs tungral-volatile '* ]] || continue
     super=,${rest##* }, uid=0 gid=0
@@ -45,7 +40,6 @@ load() {
     [[ -f $cfg && ! -L $cfg ]] || return 1
     meta=$(stat -c '%u %a %s' "$cfg") || return 1
     [[ $meta =~ ^'0 644 '([0-9]+)$ ]] && (( BASH_REMATCH[1] <= 256 )) || return 1
-    # Succeeds only at a NUL byte, which would hide the rest of the file.
     if IFS= read -r -d '' text < "$cfg"; then return 1; fi
     [[ $text =~ $format ]] || return 1
     name=${BASH_REMATCH[2]} uid=${BASH_REMATCH[3]} gid=${BASH_REMATCH[4]} saved=${BASH_REMATCH[6]}
@@ -62,7 +56,6 @@ account() {
     (( rows == 1 && match ))
 }
 
-# What the configuration asks to mount, and why that cannot be met in full.
 wanted=() problem=''
 if [[ -e $cfg || -L $cfg ]]; then
     if ! load; then
@@ -71,7 +64,6 @@ if [[ -e $cfg || -L $cfg ]]; then
         problem='/etc/tungral/amnesia.conf is unsafe or malformed, so no home directory is volatile.'
     else
         read -r boot < /proc/sys/kernel/random/boot_id || true
-        # A request saved during this boot takes effect at the next one.
         if [[ -z $saved || $saved != "$boot" ]]; then
             wanted=(/tmp /var/tmp /run/user)
             if [[ -n $name ]]; then
@@ -84,7 +76,6 @@ if [[ -e $cfg || -L $cfg ]]; then
         fi
     fi
 fi
-# user.slice means a session may be using these paths, so nothing new is mounted over them.
 if [[ -e /sys/fs/cgroup/user.slice ]]; then
     for where in "${wanted[@]}"; do
         [[ -n ${options[$where]-} ]] || problem=incomplete
@@ -102,7 +93,6 @@ reason=${problem:+Tungral amnesia is degraded: $problem}
 [[ ${#options[@]} -gt 0 || -n $reason ]] || exit 0
 
 made=()
-# Never write through or replace an entry that another generator left here.
 claim() { [[ ! -e $1 && ! -L $1 ]] && made+=("$1"); }
 put() { claim "$1" && cat > "$1"; }
 link() { claim "$2" && ln -s "$1" "$2"; }
@@ -173,13 +163,11 @@ UNIT
 fi
 if [[ -n $reason ]]; then marker "$reason"; fi
 if (( ${#units[@]} )); then
-    # logind mounts /run/user/UID without noswap unless something is already mounted there.
     mkdir -p "$out/user-runtime-dir@.service.d"
     put "$out/user-runtime-dir@.service.d/50-tungral-noswap.conf" <<UNIT
 [Service]
 ExecStartPre=-/usr/local/libexec/tungral/user-runtime.sh %i
 UNIT
-    # The only activation link comes last, so an interrupted run mounts no volatile path at boot.
     mkdir -p "$out/local-fs.target.requires"
     link ../tungral-volatile.target "$out/local-fs.target.requires/tungral-volatile.target"
 fi

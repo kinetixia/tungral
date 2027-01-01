@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Find enabled apt sources that need a port the firewall keeps closed.
 use std::{fs, io::ErrorKind, path::Path};
 
 fn plain_http(uri: &str) -> bool {
@@ -7,7 +6,6 @@ fn plain_http(uri: &str) -> bool {
     scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("mirror+http")
 }
 
-/// The URIs of the enabled entries of a one-line style file.
 fn list_uris(text: &str) -> Result<Vec<String>, String> {
     let mut uris = Vec::new();
     for (number, line) in text.lines().enumerate() {
@@ -32,7 +30,6 @@ fn list_uris(text: &str) -> Result<Vec<String>, String> {
     Ok(uris)
 }
 
-/// The URIs of the enabled stanzas of a deb822 file.
 fn deb822_uris(text: &str) -> Result<Vec<String>, String> {
     let mut uris = Vec::new();
     let mut fields: Vec<(String, String)> = Vec::new();
@@ -78,7 +75,6 @@ fn deb822_uris(text: &str) -> Result<Vec<String>, String> {
     Ok(uris)
 }
 
-/// A mirror list names further URIs, one at the start of each line.
 fn mirrors(uri: &str) -> Result<Vec<String>, String> {
     let Some(path) = uri.strip_prefix("mirror+file:") else {
         return Ok(vec![uri.to_owned()]);
@@ -116,7 +112,6 @@ fn inspect(path: &Path, deb822: bool, findings: &mut Vec<String>) {
     }
 }
 
-/// `root` is the apt configuration directory, normally /etc/apt.
 pub fn findings(root: &Path) -> Vec<String> {
     let mut findings = Vec::new();
     let main = root.join("sources.list");

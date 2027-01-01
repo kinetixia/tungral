@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Opt-in runtime labels. Never restart a user manager from its own session.
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{fs, io::Write, os::unix::process::CommandExt, path::Path, process::Command};
@@ -26,7 +25,7 @@ pub struct Args {
     action: String,
     #[arg(long)]
     commit: bool,
-    /// Desktop command after --, launched by the login account.
+    #[arg(help = "Desktop command after --, launched by the login account")]
     #[arg(last = true)]
     command: Vec<String>,
 }
@@ -59,8 +58,6 @@ const STRICT: &str = r#"
     capability sys_resource,
 "#;
 
-// Namespace setup under the file allowlist. The capabilities count only inside
-// the user namespace, because the account holds none outside it.
 const NAMESPACE: &str = r#"
     capability sys_admin,
     capability sys_chroot,
@@ -75,8 +72,6 @@ const NAMESPACE: &str = r#"
     /dev/{pts/,shm/,stdin,stdout,stderr,fd,core,ptmx,console,full} rwl,
 "#;
 
-// The program and the project of the native backend, and the root directory
-// that runsc builds. File permissions still protect the root account's own /root.
 const RUNTIME: &str = r#"
     /runner rix,
     /work/ r,
@@ -107,13 +102,8 @@ fn source(strict: bool, enforce: bool) -> String {
 "#,
         );
         if name == "tungral-manager" {
-            // The session bus writes a permission query here before forwarding
-            // messages on kernels with AppArmor D-Bus mediation. This interface
-            // cannot load, replace or remove profiles.
             text.push_str("    priority=10 /sys/kernel/security/apparmor/.access rw,\n");
         }
-        // A service with NoNewPrivileges can add a label, but cannot
-        // discard its existing one. Keep PipeWire enforcing during trials.
         text.push_str(&format!(
             "    priority=10 /usr/bin/pipewire rPix -> \"{name}//&tungral-pipewire\",\n"
         ));
@@ -123,7 +113,6 @@ fn source(strict: bool, enforce: bool) -> String {
                 text.push_str(NAMESPACE);
             }
             if name == "tungral-sandbox" {
-                // bubblewrap --disable-userns lowers this namespace-local limit.
                 text.push_str("    priority=20 /proc/sys/user/max_user_namespaces w,\n");
                 if strict {
                     text.push_str(RUNTIME);
@@ -137,16 +126,11 @@ fn source(strict: bool, enforce: bool) -> String {
                 "    priority=10 /usr/local/bin/tungral-sandbox rPx -> tungral-sandbox,\n",
             );
             if enforce {
-                // libfuse first tries mount(2) itself. The kernel's capability
-                // check must be able to return EPERM so it can invoke fusermount3.
-                // Other mounts stay denied by default.
                 text.push_str("    audit mount fstype=fuse options=(rw,nosuid,nodev) -> /{home/*,run/user/[0-9]*}/**,\n    audit deny umount,\n");
             } else {
                 text.push_str("    audit mount,\n    audit umount,\n");
             }
         }
-        // systrap inspects only its own sandbox peers. The system BPF LSM
-        // independently controls attach and can still require KVM.
         if name == "tungral-sandbox" {
             text.push_str("    ptrace (trace) peer=tungral-sandbox,\n");
         } else if enforce {
@@ -154,7 +138,6 @@ fn source(strict: bool, enforce: bool) -> String {
         } else {
             text.push_str("    audit ptrace (trace),\n");
         }
-        // Explicit deny rules still deny in complain mode. Audit instead.
         for rule in [
             "/{etc,usr,boot,opt,sys/kernel,proc/sys}/** wkl",
             "/var/lib/tungral{,/**} wkl",
@@ -201,7 +184,6 @@ fn reload() -> Result<()> {
     let enforce = Path::new(LOCK).try_exists()?;
     let strict = !removing && fs::read_to_string(MODE)? == "strict";
     if removing {
-        // A profile cleanup may already have removed part of the set.
         let list = fs::read_to_string(PROFILES)?;
         for name in NAMES {
             if mode(&list, name).is_some() {

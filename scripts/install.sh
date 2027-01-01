@@ -17,8 +17,6 @@ fi
 dest=${DESTDIR:-}
 if [[ -n $dest && $(realpath -m "$dest") == / ]]; then dest=; fi
 dest=${dest%/}
-# uninstall.sh removes what the manifest lists, so every file is written through this function
-# or added to `written`.
 written=() made=() accounts=()
 missing() {
     local dir=$1
@@ -50,7 +48,6 @@ install() {
         if [[ -d $target ]]; then written+=("${target%/}/${item##*/}"); else written+=("$target"); fi
     done
 }
-# Entries of an earlier installation stay listed while their file exists.
 write_manifest() {
     local manifest=$dest/usr/local/share/tungral/install.manifest item kind value path
     local -A entries=()
@@ -76,7 +73,6 @@ write_manifest() {
     chmod 644 "$manifest"
 }
 bin=${CARGO_TARGET_DIR:-target}/release
-# Reject unsupported hosts before any destination, account or policy is changed.
 [[ -x $bin/tungral ]] || { echo "Missing $bin/tungral" >&2; exit 1; }
 "$bin/tungral" platform-check
 bpf=${BPF_BUILD:-ebpf/build}
@@ -88,7 +84,6 @@ fi
 for item in tungral tungrald tungral-sandbox tungral-wids; do
     [[ -x $bin/$item ]] || { echo "Missing $bin/$item" >&2; exit 1; }
 done
-# Profiles are chosen before anything is written, so a failed check changes nothing.
 label() { if [[ $1 == tungral* ]]; then echo "$1"; else echo "tungral-$1"; fi; }
 present() {
     [[ -e $dest/etc/apparmor.d/tungral.$1 ]] && return 0
@@ -104,8 +99,6 @@ for name in NetworkManager Xorg bluetoothd pipewire weston; do
     fi
 done
 if [[ -n $dest ]]; then command install -d "$dest"; fi
-# Debian's Xorg profile only logs. If it is the unchanged package file it is disabled in favor of
-# tungral.Xorg, and --no-system-profiles brings it back.
 xorg=$dest/etc/apparmor.d/Xorg
 xorg_link=$dest/etc/apparmor.d/disable/Xorg
 xorg_record=$dest/etc/tungral/xorg-profile-disabled
@@ -117,7 +110,6 @@ stock_xorg() {
     [[ -n $known && $(md5sum <"$xorg") == "$known  -" ]] &&
         grep -Eq '^profile Xorg [^{]*flags=\([^)]*complain' "$xorg"
 }
-# The NetworkManager profile does not let it execute VPN plugin services or pppd.
 helper_rules() {
     [[ " ${selected[*]} " == *" NetworkManager "* ]] || return 0
     local rules rule
@@ -149,7 +141,6 @@ for name in "${profiles[@]}"; do
     fi
     case ${line#*$'\t'} in
         free)
-            # By file name the parser would skip a source that shares its name with a disabled profile.
             if [[ -z $dest ]] && command -v apparmor_parser >/dev/null; then apparmor_parser -Q -T <"$src"; fi
             selected+=("$name") ;;
         conflict$'\t'*)
@@ -159,7 +150,6 @@ for name in "${profiles[@]}"; do
         *) echo "Unexpected conflict check result: $line" >&2; exit 1 ;;
     esac
 done
-# What a finished run leaves, read back for the outcome record.
 installed() {
     local item
     for item in tungral tungrald tungral-sandbox tungral-wids; do
@@ -181,24 +171,19 @@ if [[ -z $dest ]]; then
     trap 'exit 1' INT TERM HUP
 fi
 install -d "$dest/etc/tungral" "$dest/usr/local/libexec/tungral"
-# Do not widen a pre-existing, administrator-managed executable directory.
 [[ -d $dest/usr/local/bin ]] || install -d "$dest/usr/local/bin"
-# The shutdown scrub can write its record only into a directory that exists.
 install -d -m 700 "$dest/var/lib/tungral"
-# The tungral commands write here later. Listing missing ones now lets uninstall.sh remove them.
 install -d "$dest/etc/sysctl.d" "$dest/etc/modprobe.d" "$dest/etc/security/limits.d" \
     "$dest/etc/systemd/system/user@.service.d"
 for item in systemd-resolved avahi-daemon nscd cups; do
     install -d "$dest/etc/systemd/system/$item.service.d"
 done
 install -m 755 "$bin"/{tungral,tungrald,tungral-sandbox,tungral-wids} "$dest/usr/local/bin/"
-# The strict profile was named tinfoil-max before. The commands refuse a saved name they do not know.
 saved=$dest/etc/tungral/active
 if [[ -f $saved && $(<"$saved") == tinfoil-max ]]; then echo strict >"$saved"; fi
 rm -f "$dest/usr/local/share/tungral/profiles/tinfoil-max.toml"
 install -m 755 scripts/{ram-wipe.sh,recovery-login.sh,recovery-session.sh,build-uki.sh,build-verity.sh,wids.sh,audit.sh,backtrack.py,integrity.sh,user-runtime.sh,uninstall.sh,profile-set.sh} "$dest/usr/local/libexec/tungral/"
 install -m 644 scripts/{record.sh,update.py} "$dest/usr/local/libexec/tungral/"
-# /etc is available when generators run even if /usr/local is a separate file system.
 install -Dm755 scripts/tungral-amnesia-generator.sh "$dest/etc/systemd/system-generators/tungral-amnesia"
 rm -f "$dest/usr/local/lib/systemd/system-generators/tungral-amnesia"
 install -Dm755 scripts/tungral-isolated.sh "$dest/usr/local/bin/tungral-isolated"
@@ -218,8 +203,6 @@ if [[ -d configs/dbus ]]; then
     done
 fi
 install -Dm644 configs/sysusers/tungral.conf "$dest/usr/lib/sysusers.d/tungral.conf"
-# The attestation and monitor units name these accounts. The result directory left by a dynamic
-# user is a link, and after the change of account `nobody` could write to it. The next run recreates it.
 if [[ -z $dest ]]; then
     for name in tungral tungral-attest; do
         getent passwd "$name" >/dev/null || accounts+=("$name")
@@ -241,7 +224,6 @@ if [[ -d systemd ]]; then
             install -m755 "$bpf/tungral-monitor" "$dest/usr/local/libexec/tungral/"
             install -m644 "$bpf/tungral_lsm.bpf.o" "$dest/usr/local/libexec/tungral/"
         fi
-        # Units are loaded before a separate /usr/local is mounted. This one must not be missing then.
         if [[ $unit = systemd/tungral-volatile-home.service ]]; then
             install -Dm644 "$unit" "$dest/etc/systemd/system/${unit##*/}"
             continue
@@ -249,14 +231,12 @@ if [[ -d systemd ]]; then
         install -Dm644 "$unit" "$dest/usr/local/lib/systemd/system/${unit##*/}"
     done
 fi
-# Keep a reference copy separate from the active policy.
 for tree in configs profiles; do
     [[ -d $tree ]] || continue
     while IFS= read -r -d '' item; do
         install -Dm644 "$item" "$dest/usr/local/share/tungral/$item"
     done < <(find "$tree" -type f -print0)
 done
-# The profile set changes as one step, after everything else that can fail.
 change_profiles() {
     local options=("$@") name
     store=$dest/usr/local/share/tungral/profiles-previous
@@ -280,12 +260,9 @@ change_profiles() {
     done
     write_manifest
 }
-# The unit that keeps each scrub record for the following boot. The link is listed in the
-# manifest, so that an uninstall removes it also where no service manager runs.
 install -d "$dest/etc/systemd/system/multi-user.target.wants"
 ln -sfn /usr/local/lib/systemd/system/tungral-scrub-record.service "$dest/etc/systemd/system/multi-user.target.wants/"
 written+=("$dest/etc/systemd/system/multi-user.target.wants/tungral-scrub-record.service")
-# Does nothing without a saved request. It is not started here, since it can stop a boot.
 if [[ -f $dest/etc/systemd/system/tungral-volatile-home.service ]]; then
     install -d "$dest/etc/systemd/system/sysinit.target.wants"
     ln -sfn ../tungral-volatile-home.service "$dest/etc/systemd/system/sysinit.target.wants/"
@@ -304,11 +281,9 @@ if [[ -n $dest ]]; then
     exit 0
 fi
 write_manifest
-# A failure here does not keep the profiles from being installed. It decides the exit status.
 start_lsm() {
     systemctl daemon-reload || return
     systemctl reenable tungral-lsm.service || return
-    # A loader that pinned nothing loses its links when it stops. Pin a set before the restart.
     if [[ ! -e /sys/fs/bpf/tungral ]] && systemctl is-active --quiet tungral-lsm.service &&
         grep -qs '"mode":"enforce"' /run/tungral-lsm/status.json; then
         /usr/local/libexec/tungral/tungral-monitor /usr/local/libexec/tungral/tungral_lsm.bpf.o --handover || return
@@ -324,7 +299,6 @@ if [[ -x $bpf/tungral-monitor && -d /run/systemd/system ]]; then
 else
     echo 'LSM loader unavailable or systemd offline. Check tungral doctor before use.' >&2
 fi
-# A timer that an earlier version enabled lacks the unit that asks for a quote after a resume.
 if [[ -d /run/systemd/system ]] && systemctl is-enabled --quiet tungral-attest.timer 2>/dev/null; then
     systemctl reenable tungral-attest.timer ||
         echo 'Run sudo systemctl reenable tungral-attest.timer to get a TPM quote after each resume.' >&2

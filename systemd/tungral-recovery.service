@@ -2,7 +2,6 @@
 Description=Authenticate at the local console before profile recovery
 DefaultDependencies=no
 After=sysinit.target local-fs.target plymouth-start.service
-# A broken state volume must not keep the console from asking for the password.
 RequiresMountsFor=/usr/local
 WantsMountsFor=/var/lib/tungral /etc/tungral
 ConditionKernelCommandLine=tungral.recovery=1
@@ -19,8 +18,6 @@ StandardError=tty
 TTYPath=/dev/console
 TTYReset=yes
 TTYVHangup=yes
-# No NoNewPrivileges here: it stops the setuid su that checks an administrator password.
-# recovery-login.sh sets it again for sulogin and for the session.
 LimitCORE=0
 UMask=0077
 Restart=no

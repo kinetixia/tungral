@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! A second process that cleans up if Grid is killed. It is started before anything is asked for
-//! and never receives a secret, only which state the terminal is in and the PID of GPG.
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -30,9 +28,7 @@ pub(crate) struct Guard {
 }
 
 impl Guard {
-    /// `tty` is the terminal before Grid changes it. Returns once the guard has read its settings.
     pub(crate) fn start(tty: &File) -> Result<Self> {
-        // A unit of its own is not ended with the session or scope that Grid runs in.
         let mut child = match std::env::current_exe()
             .map_err(Into::into)
             .and_then(|exe| spawn(service(&exe), tty))
@@ -42,7 +38,6 @@ impl Guard {
                 let mut direct = Command::new("/proc/self/exe");
                 direct.args(["grid", "guard"]);
                 let child = spawn(direct, tty)?;
-                // A terminal that cannot take the notice fails at the first prompt.
                 let _ = writeln!(
                     io::stderr(),
                     "No user service manager. A kill of this session also ends the Grid guard."
@@ -63,7 +58,6 @@ impl Guard {
             .context("The Grid guard is gone")
     }
 
-    /// Grid has cleaned up itself.
     pub(crate) fn done(mut self) -> Result<()> {
         self.tell("done")?;
         drop(self.pipe);
@@ -72,28 +66,23 @@ impl Guard {
     }
 }
 
-// systemd runs this when the unit ends, also when the guard itself was killed. A guard that ends
-// with success has cleaned up or was told that Grid did.
 const AFTER: &str = concat!(
     "ExecStopPost=:/bin/sh -c '[ \"$SERVICE_RESULT\" = success ] || { ",
     "/usr/bin/gpg-connect-agent --no-autostart reloadagent /bye; ",
     "/usr/bin/gpg-connect-agent --no-autostart killagent /bye; }'"
 );
 
-// A service that gets these descriptors. Unlike a scope it lets systemd act after the process.
 fn service(exe: &Path) -> Command {
     let mut command = Command::new("/usr/bin/systemd-run");
     command
         .args(["--user", "--pipe", "--wait", "--collect", "--quiet"])
         .args(["--same-dir", "--property", AFTER]);
-    // The unit starts with the environment of the manager, not with the one of Grid.
     for name in ["HOME", "GNUPGHOME"] {
         if std::env::var_os(name).is_some() {
             command.arg(format!("--setenv={name}"));
         }
     }
     command.arg("--").arg(exe).args(["grid", "guard"]);
-    // The manager is found there even when Grid uses a runtime directory of its own.
     let standard = format!("/run/user/{}", process::getuid().as_raw());
     if Path::new(&standard).join("systemd").is_dir() {
         command.env("XDG_RUNTIME_DIR", standard);
@@ -101,7 +90,6 @@ fn service(exe: &Path) -> Command {
     command
 }
 
-// Returns once the guard has answered. An error message in place of the answer is a failure.
 fn spawn(mut command: Command, tty: &File) -> Result<Child> {
     let mut child = command
         .stdin(Stdio::piped())
@@ -138,7 +126,6 @@ fn follow(messages: impl BufRead) -> State {
             "normal" => state.screen = false,
             "done" => state.done = true,
             other => {
-                // Opened at once, while Grid still holds the child and the PID cannot be reused.
                 state.gpg = other
                     .strip_prefix("gpg ")
                     .and_then(|pid| Pid::from_raw(pid.parse().ok()?))
@@ -149,7 +136,6 @@ fn follow(messages: impl BufRead) -> State {
     state
 }
 
-// GPG can outlive Grid and unlock a key with a passphrase it already has.
 fn stop(gpg: &OwnedFd) -> Result<()> {
     let _ = process::pidfd_send_signal(gpg, Signal::KILL);
     let mut fds = [PollFd::new(gpg, PollFlags::IN)];
@@ -160,7 +146,6 @@ fn stop(gpg: &OwnedFd) -> Result<()> {
     Ok(())
 }
 
-// An agent that is still working on a request would cache after a reload. Ending it does not.
 fn forget() -> Result<()> {
     let deadline = Instant::now() + LIMIT;
     let flushed = flush_agent(deadline)?;
@@ -175,17 +160,12 @@ fn forget() -> Result<()> {
     Ok(())
 }
 
-/// The body of `grid guard`. Standard input is the pipe from Grid, standard output the terminal.
 pub fn run() -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
-    // The end of the pipe is the only thing that ends the guard early or late: a manager that
-    // stops units on logout or shutdown sends these first.
     let ignored = Arc::new(AtomicBool::new(false));
     for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
         flag::register(signal, Arc::clone(&ignored))?;
     }
-    // Without a controlling terminal no terminal signal arrives and the settings can be restored.
-    // A service process already leads a session of its own.
     if process::getsid(None)? != process::getpid() {
         process::setsid().context("Cannot leave the terminal session")?;
     }
@@ -197,7 +177,6 @@ pub fn run() -> Result<()> {
         return Ok(());
     }
     let stopped = state.gpg.as_ref().map_or(Ok(()), stop);
-    // The agent comes first: the terminal can be gone together with its session.
     let forgotten = forget();
     let restored = if state.screen {
         restore(&tty, &original)

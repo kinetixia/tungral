@@ -31,261 +31,293 @@ struct Cli {
     action: Action,
 }
 
-// clap waives `requires` when the required option conflicts with one that is present. An option
-// that only changes another one therefore also names what that one conflicts with, or it would be
-// accepted and ignored.
 const WITHOUT_COMMIT: [&str; 5] = ["no_persist", "portal", "offline", "online", "trial_restore"];
 
 #[derive(Subcommand)]
 enum Action {
-    /// Check the Debian release and the running kernel before installation.
+    #[command(about = "Check the Debian release and the running kernel before installation")]
     PlatformCheck,
-    /// Prepare a separate signed systemd-boot trial on a provisioned Debian host.
+    #[command(about = "Prepare a separate signed systemd-boot trial on a provisioned Debian host")]
     Update(local::Switch),
-    /// Trial or enforce separate AppArmor labels for new managers and desktops.
+    #[command(about = "Trial or enforce separate AppArmor labels for new managers and desktops")]
     SessionArmor(armor::Args),
-    /// Manage separate offline menu entries. No host files or URLs are forwarded.
+    #[command(about = "Manage separate offline menu entries. No host files or URLs are forwarded")]
     Wrappers(launchers::Desktop),
-    /// Opt in to blocking executions detected by the LSM for this boot.
+    #[command(about = "Opt in to blocking executions detected by the LSM for this boot")]
     ExecPolicy(local::Switch),
-    /// Limit root BPF loads and ptrace attach until rollback or reboot.
+    #[command(about = "Limit root BPF loads and ptrace attach until rollback or reboot")]
     RootGuard(local::Switch),
-    /// Restrict execution in /tmp, /var/tmp and /dev/shm for this boot.
+    #[command(about = "Restrict execution in /tmp, /var/tmp and /dev/shm for this boot")]
     MountPolicy(local::Switch),
-    /// Record or compare a local account's login entry points.
+    #[command(about = "Record or compare a local account's login entry points")]
     Autostart(local::Startup),
-    /// Show, reload or activate the installed AppArmor profiles, or list other profiles for their
-    /// programs. `activate` restarts services that run unconfined. `helpers` lists the local rules
-    /// that installed VPN plugins and pppd need.
+    #[command(
+        about = "Show, reload or activate the installed AppArmor profiles, or list other profiles for their programs. `activate` restarts services that run unconfined. `helpers` lists the local rules that installed VPN plugins and pppd need"
+    )]
     Apparmor {
         #[arg(value_parser=["status","reload","activate","conflicts","helpers"])]
         action: String,
-        /// Installation tree that `conflicts` and `helpers` read.
+        #[arg(help = "Installation tree that `conflicts` and `helpers` read")]
         #[arg(long, default_value = "/")]
         root: PathBuf,
     },
-    /// Preview the kernel command line baseline for GRUB, write it or remove it.
+    #[command(about = "Preview the kernel command line baseline for GRUB, write it or remove it")]
     KernelArgs {
         #[arg(long)]
         commit: bool,
         #[arg(long, conflicts_with = "commit")]
         rollback: bool,
-        /// Leave a group out: memory, lockdown, iommu, cpu or failure.
+        #[arg(help = "Leave a group out: memory, lockdown, iommu, cpu or failure")]
         #[arg(long, value_delimiter = ',', conflicts_with = "rollback")]
         without: Vec<tungral_kernel::deployment::kernel_args::Group>,
     },
-    /// Preview, check or manage the user manager, PAM limit and core dump policy. Limits take
-    /// effect on a fresh login.
+    #[command(
+        about = "Preview, check or manage the user manager, PAM limit and core dump policy. Limits take effect on a fresh login"
+    )]
     SessionHarden {
         #[arg(long)]
         commit: bool,
         #[arg(long, conflicts_with = "commit")]
         rollback: bool,
-        /// Report which running processes have the policy. Changes nothing.
+        #[arg(help = "Report which running processes have the policy. Changes nothing")]
         #[arg(long, conflicts_with_all = ["commit", "rollback"])]
         status: bool,
     },
-    /// Preview or manage the modprobe.d rules that stop rarely used kernel modules from loading.
+    #[command(
+        about = "Preview or manage the modprobe.d rules that stop rarely used kernel modules from loading"
+    )]
     ModuleHarden {
         #[arg(long)]
         commit: bool,
         #[arg(long, conflicts_with = "commit")]
         rollback: bool,
-        /// Also block esp4 and esp6. IPsec stops working.
+        #[arg(help = "Also block esp4 and esp6. IPsec stops working")]
         #[arg(long, conflicts_with = "rollback")]
         block_ipsec: bool,
     },
-    /// Preview or manage the sysctl policy saved in /etc/sysctl.d for later boots.
+    #[command(about = "Preview or manage the sysctl policy saved in /etc/sysctl.d for later boots")]
     SysctlPersist {
         #[arg(long)]
         commit: bool,
         #[arg(long, conflicts_with = "commit")]
         rollback: bool,
-        /// Also save the settings that require a reboot to undo.
+        #[arg(help = "Also save the settings that require a reboot to undo")]
         #[arg(long, conflicts_with = "rollback")]
         irreversible: bool,
     },
-    /// Configure volatile storage for the next boot. Existing files are hidden, never erased.
+    #[command(
+        about = "Configure volatile storage for the next boot. Existing files are hidden, never erased"
+    )]
     Amnesia {
         #[arg(value_parser=["on","off","status"])]
         action: String,
-        /// Hide the invoking user's home under a temporary filesystem on the next boot.
+        #[arg(
+            help = "Hide the invoking user's home under a temporary filesystem on the next boot"
+        )]
         #[arg(long)]
         home_tmpfs: bool,
-        /// With off, also rename a saved request that Tungral did not write.
+        #[arg(help = "With off, also rename a saved request that Tungral did not write")]
         #[arg(long, conflicts_with = "home_tmpfs")]
         set_aside: bool,
     },
-    /// Run by tungral-volatile-home.service before anyone can log in.
+    #[command(about = "Run by tungral-volatile-home.service before anyone can log in")]
     #[command(hide = true)]
     VolatileHomeCheck,
     #[command(hide = true)]
     RamWipe { kib: usize },
-    /// Print the Tungral wordmark.
+    #[command(about = "Print the Tungral wordmark")]
     Banner,
-    /// Inspect local controls and the latest measurements.
+    #[command(about = "Inspect local controls and the latest measurements")]
     Status {
         #[arg(long)]
         json: bool,
     },
-    /// Print JSON. Fail on incomplete compliance with --strict.
+    #[command(about = "Print JSON. Fail on incomplete compliance with --strict")]
     Audit(audit::Audit),
-    /// Inspect live boot, TPM, LSM, runtime and session evidence without changing policy.
+    #[command(
+        about = "Inspect live boot, TPM, LSM, runtime and session evidence without changing policy"
+    )]
     Doctor(diagnostics::Doctor),
-    /// Preview or select the default profile. Kernel settings are opt-in.
+    #[command(about = "Preview or select the default profile. Kernel settings are opt-in")]
     Apply {
-        /// Select balanced, developer, strict or amnesia.
+        #[arg(help = "Select balanced, developer, strict or amnesia")]
         #[arg(long)]
         profile: String,
-        /// Confirm profile selection and any requested sysctl writes.
+        #[arg(help = "Confirm profile selection and any requested sysctl writes")]
         #[arg(long)]
         commit: bool,
-        /// Include reversible, system-wide runtime settings.
+        #[arg(help = "Include reversible, system-wide runtime settings")]
         #[arg(long)]
         sysctl: bool,
-        /// Include ptrace and BPF restrictions that require a reboot to undo.
+        #[arg(help = "Include ptrace and BPF restrictions that require a reboot to undo")]
         #[arg(long, requires = "sysctl", conflicts_with = "prepare_uki")]
         sysctl_irreversible: bool,
-        /// Build a signed image only. No installation or profile changes.
+        #[arg(help = "Build a signed image only. No installation or profile changes")]
         #[arg(long,num_args=6,value_names=["KERNEL","INITRD","ROOT_CMDLINE","KEY","CERT","OUTPUT"],conflicts_with_all=["commit","sysctl"])]
         prepare_uki: Option<Vec<PathBuf>>,
-        /// With --prepare-uki, also sign this boot argument. Review it first. Repeat per argument.
+        #[arg(
+            help = "With --prepare-uki, also sign this boot argument. Review it first. Repeat per argument"
+        )]
         #[arg(long, requires = "prepare_uki", value_name = "ARG", conflicts_with_all = ["commit", "sysctl"])]
         unlisted_argument: Vec<String>,
     },
-    /// Show recorded administrative operations as JSON, newest first (admin).
+    #[command(about = "Show recorded administrative operations as JSON, newest first (admin)")]
     History {
-        /// Settle an interrupted operation after checking its result.
+        #[arg(help = "Settle an interrupted operation after checking its result")]
         #[arg(long, value_name = "ID")]
         acknowledge: Option<String>,
     },
     #[command(hide = true)]
     RecoveryBoot,
-    /// Restore balanced and undo the last runtime deployment where possible (admin).
+    #[command(
+        about = "Restore balanced and undo the last runtime deployment where possible (admin)"
+    )]
     Recovery {
         #[arg(long)]
         reason: String,
     },
-    /// Reset only the profile to balanced and log why (admin). Trust checks stay in force.
+    #[command(
+        about = "Reset only the profile to balanced and log why (admin). Trust checks stay in force"
+    )]
     Bypass {
         #[arg(long)]
         reason: String,
     },
-    /// Review or remove account egress rules, refresh a slice or start a fixed browser service.
+    #[command(
+        about = "Review or remove account egress rules, refresh a slice or start a fixed browser service"
+    )]
     Egress {
         #[arg(value_parser=["status","rollback","refresh","firefox","chromium"])]
         action: String,
         #[arg(long)]
         commit: bool,
     },
-    /// Check nftables rules or load them with --commit.
+    #[command(about = "Check nftables rules or load them with --commit")]
     Firewall {
-        /// Preview a single account restriction. Activation requires --commit and --trial.
+        #[arg(
+            help = "Preview a single account restriction. Activation requires --commit and --trial"
+        )]
         #[arg(long,conflicts_with_all=["persist","allow_remote","allow_blocked_sources","tunnel","portal","offline","online","no_persist","trial_restore"])]
         egress: Option<u32>,
         #[arg(long)]
         commit: bool,
-        /// Use the WireGuard policy for wg0.
+        #[arg(help = "Use the WireGuard policy for wg0")]
         #[arg(long)]
         tunnel: bool,
-        /// Load the committed policy and its sets again at every boot.
+        #[arg(help = "Load the committed policy and its sets again at every boot")]
         #[arg(long, requires = "commit", conflicts_with_all = WITHOUT_COMMIT)]
         persist: bool,
-        /// Commit although an enabled apt source cannot be reached.
+        #[arg(help = "Commit although an enabled apt source cannot be reached")]
         #[arg(long, requires = "commit", conflicts_with_all = WITHOUT_COMMIT)]
         allow_blocked_sources: bool,
-        /// Commit although this login came over the network and the rules cut it off.
+        #[arg(help = "Commit although this login came over the network and the rules cut it off")]
         #[arg(long, requires = "commit", conflicts_with_all = WITHOUT_COMMIT)]
         allow_remote: bool,
-        /// Load the rules for this long, then put the previous ones back unless the printed code
-        /// is typed.
+        #[arg(
+            help = "Load the rules for this long, then put the previous ones back unless the printed code is typed"
+        )]
         #[arg(long, value_name = "MINUTES", requires = "commit", conflicts_with = "persist",
             conflicts_with_all = WITHOUT_COMMIT, value_parser = clap::value_parser!(u8).range(1..=60))]
         trial: Option<u8>,
         #[arg(long, hide = true, conflicts_with_all = ["commit", "tunnel", "portal", "no_persist", "offline", "online"])]
         trial_restore: bool,
-        /// Remove the saved policy and disable its unit.
+        #[arg(help = "Remove the saved policy and disable its unit")]
         #[arg(long, conflicts_with_all = ["commit", "tunnel", "portal"])]
         no_persist: bool,
-        /// Open DNS, HTTP and HTTPS on one interface for a limited time.
+        #[arg(help = "Open DNS, HTTP and HTTPS on one interface for a limited time")]
         #[arg(long, value_name = "IFACE", conflicts_with_all = ["commit", "tunnel"])]
         portal: Option<String>,
-        /// How long --portal stays open, 10 by default.
+        #[arg(help = "How long --portal stays open, 10 by default")]
         #[arg(long, requires = "portal", value_parser = clap::value_parser!(u8).range(1..=30),
             conflicts_with_all = ["commit", "tunnel", "no_persist", "offline", "online", "trial_restore"])]
         minutes: Option<u8>,
-        /// Take one account off the network, including the local services that would act for it.
+        #[arg(
+            help = "Take one account off the network, including the local services that would act for it"
+        )]
         #[arg(long, value_name = "USER", conflicts_with_all = ["commit", "tunnel", "portal", "no_persist", "online"])]
         offline: Option<String>,
-        /// Undo --offline.
+        #[arg(help = "Undo --offline")]
         #[arg(long, value_name = "USER", conflicts_with_all = ["commit", "tunnel", "portal", "no_persist"])]
         online: Option<String>,
     },
-    /// Require PMF on one saved NetworkManager profile, and SAE on a personal one. Without
-    /// --commit or --undo, show what would change. Reconnect separately.
+    #[command(
+        about = "Require PMF on one saved NetworkManager profile, and SAE on a personal one. Without --commit or --undo, show what would change. Reconnect separately"
+    )]
     Wifi {
         #[arg(long)]
         uuid: String,
         #[arg(long)]
         commit: bool,
-        /// Put back the values from before the last commits, except for settings changed since.
+        #[arg(
+            help = "Put back the values from before the last commits, except for settings changed since"
+        )]
         #[arg(long, conflicts_with = "commit")]
         undo: bool,
-        /// Check what the live connection of this profile negotiated.
+        #[arg(help = "Check what the live connection of this profile negotiated")]
         #[arg(long, conflicts_with_all = ["commit", "undo"])]
         verify: bool,
-        /// With --verify, activate the profile again first. This interrupts the network.
+        #[arg(
+            help = "With --verify, activate the profile again first. This interrupts the network"
+        )]
         #[arg(long, requires = "verify", conflicts_with_all = ["commit", "undo"])]
         reconnect: bool,
     },
-    /// Evaluate one JSON modem observation from stdin.
+    #[command(about = "Evaluate one JSON modem observation from stdin")]
     CellCheck,
-    /// Change a radio through its system service.
+    #[command(about = "Change a radio through its system service")]
     Radio {
         kind: String,
         #[arg(value_parser=["on","off"])]
         state: String,
     },
-    /// Report unknown devices and switch off an idle controller.
+    #[command(about = "Report unknown devices and switch off an idle controller")]
     BluetoothWatch {
         #[arg(long, default_value = "/etc/tungral/bluetooth.allow")]
         allow: PathBuf,
     },
-    /// Launch an isolated application.
+    #[command(about = "Launch an isolated application")]
     #[command(subcommand)]
     Sandbox(Sandbox),
-    /// Request a session lock, Grid cancellation and a gpg-agent flush. Print a JSON report.
+    #[command(
+        about = "Request a session lock, Grid cancellation and a gpg-agent flush. Print a JSON report"
+    )]
     Panic {
-        /// Lock, wipe what can be reached, arm a bounded scrub and POWER OFF. Unsaved work is lost.
+        #[arg(
+            help = "Lock, wipe what can be reached, arm a bounded scrub and POWER OFF. Unsaved work is lost"
+        )]
         #[arg(long, conflicts_with_all=["lock_only","wipe"])]
         full_wipe: bool,
-        /// With --full-wipe, reboot instead. The memory can keep its power and its contents.
+        #[arg(
+            help = "With --full-wipe, reboot instead. The memory can keep its power and its contents"
+        )]
         #[arg(long, requires = "full_wipe", conflicts_with_all = ["power_off", "wipe", "lock_only"])]
         reboot: bool,
-        /// With --full-wipe, power off. This is the default.
+        #[arg(help = "With --full-wipe, power off. This is the default")]
         #[arg(long, requires = "full_wipe", conflicts_with_all = ["wipe", "lock_only"])]
         power_off: bool,
-        /// Wait up to five seconds in total for Grid wipe confirmations.
+        #[arg(help = "Wait up to five seconds in total for Grid wipe confirmations")]
         #[arg(long, conflicts_with = "lock_only")]
         wipe: bool,
-        /// Request only the logind lock.
+        #[arg(help = "Request only the logind lock")]
         #[arg(long)]
         lock_only: bool,
     },
-    /// Enter a passphrase or control the experimental workload.
+    #[command(about = "Enter a passphrase or control the experimental workload")]
     #[command(subcommand)]
     Grid(Grid),
-    /// Verify a fresh TPM quote against a signed baseline.
+    #[command(about = "Verify a fresh TPM quote against a signed baseline")]
     Attest {
-        /// Baseline directory. Defaults to /etc/tungral/trust on hardware.
+        #[arg(help = "Baseline directory. Defaults to /etc/tungral/trust on hardware")]
         #[arg(long)]
         trust: Option<PathBuf>,
-        /// Test only. Supply an absolute socket and a separate test baseline.
+        #[arg(help = "Test only. Supply an absolute socket and a separate test baseline")]
         #[arg(long)]
         swtpm: Option<PathBuf>,
         #[arg(long,hide=true,conflicts_with_all=["trust","swtpm"])]
         record: bool,
-        /// Collect an unsigned baseline in this directory. Run it, reboot the same image, run it again.
+        #[arg(
+            help = "Collect an unsigned baseline in this directory. Run it, reboot the same image, run it again"
+        )]
         #[arg(long, value_name = "DIR", conflicts_with_all = ["trust", "record"])]
         baseline: Option<PathBuf>,
     },
@@ -293,23 +325,27 @@ enum Action {
 
 #[derive(Subcommand)]
 enum Sandbox {
-    /// Detect available runtimes, versions and KVM access.
+    #[command(about = "Detect available runtimes, versions and KVM access")]
     Runtimes,
-    /// Start /usr/bin/true under gVisor with the limits of the profile. Exits nonzero unless ok.
+    #[command(
+        about = "Start /usr/bin/true under gVisor with the limits of the profile. Exits nonzero unless ok"
+    )]
     Check {
         #[arg(long)]
         profile: Option<String>,
     },
-    /// Require the selected backend and resource limits.
+    #[command(about = "Require the selected backend and resource limits")]
     Run(tungral_sandbox::Run),
 }
 #[derive(Subcommand)]
 enum Grid {
-    /// Confirm two entries without saving them.
+    #[command(about = "Confirm two entries without saving them")]
     Setup,
-    /// Decrypt a GPG file to stdout.
+    #[command(about = "Decrypt a GPG file to stdout")]
     Decrypt { file: PathBuf },
-    /// Control a visible, time-limited synthetic workload in the user service manager.
+    #[command(
+        about = "Control a visible, time-limited synthetic workload in the user service manager"
+    )]
     Decoy {
         #[arg(value_parser=["on","off","status"])]
         action: String,
@@ -367,7 +403,6 @@ fn recover(op: Operation<'_>, reason: &str) -> Result<()> {
     Ok(())
 }
 
-/// The file is written either way. A rule that another file defeats is an error.
 fn effective(what: &str, defeated: Option<Vec<String>>) -> Result<()> {
     let defeated =
         defeated.with_context(|| format!("Written, but whether the {what} apply is unknown"))?;
@@ -548,7 +583,6 @@ fn main() -> Result<()> {
                         "Volatile storage is degraded"
                     );
                 }
-                // The change is on disk, so a failed report must not read as a failed change.
                 Err(e) if changed => eprintln!("Storage status is unavailable: {e:#}"),
                 Err(e) => return Err(e),
             }

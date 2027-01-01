@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Stage one verified, disposable systemd-boot trial. Invoked by the installed CLI."""
 import ctypes
 import fcntl
 import hashlib
@@ -34,7 +33,6 @@ def require(condition, reason):
 
 
 def run(*args, step=None, capture=False):
-    """Keep package output, certificate details and helper arguments out of logs."""
     name = step or Path(args[0]).name
     output = subprocess.PIPE if capture or args[0] in ("findmnt", "vgs", "lvs") else subprocess.DEVNULL
     result = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.DEVNULL)
@@ -153,8 +151,6 @@ def prepare():
 def upgrade(guest):
     run(*guest, "/usr/bin/apt-get", "--no-download", "--no-remove", "--with-new-pkgs",
         "-y", "upgrade", step="Offline apt upgrade")
-    # apt-get can exit successfully with held or unsatisfied upgrades. Inspect
-    # candidates independently before running dracut or accessing signing keys.
     listing = run(*guest, "/usr/bin/apt", "list", "--upgradable", capture=True,
                   step="Check pending upgrades")
     pending_packages = set()
@@ -170,7 +166,6 @@ def upgrade(guest):
 def build(work, name, keys):
     root, image, meta = work / "tree", work / "system.raw", work / "verity"
     run("cp", "-ax", "--reflink=auto", BASE, root, step="Copy offline Debian tree")
-    # Keep package scripts away from host boot files, sockets and signing keys.
     guest = ["systemd-nspawn", "--quiet", "--settings=no", "--register=no", "--private-network",
              "--resolv-conf=off", "--setenv=DEBIAN_FRONTEND=noninteractive", "--setenv=LC_ALL=C",
              "-D", root, "--"]
@@ -248,7 +243,6 @@ def publish(record, uki):
         dest.flush()
         os.fsync(dest.fileno())
     require(checksum(temp) == record["sha256"], "UKI copy mismatch")
-    # No replacement, including an entry created concurrently by a different installer.
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     require(rename(-100, os.fsencode(temp), -100, os.fsencode(final), 1) == 0,
             "Cannot publish a new, distinct EFI entry")

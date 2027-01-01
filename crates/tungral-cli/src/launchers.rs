@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The opt-in launchers, the backend each would use and the known applications that start
-//! without them.
 
 use serde_json::{Value, json};
 use std::{
@@ -10,7 +8,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Each wrapper with the applications that `scripts/tungral-wrap.sh` accepts for it.
 const WRAPPERS: [(&str, &[&str]); 3] = [
     (
         "tungral-wrap-browser",
@@ -20,7 +17,6 @@ const WRAPPERS: [(&str, &[&str]); 3] = [
     ("tungral-wrap-mail", &["thunderbird"]),
 ];
 const PROGRAMS: [&str; 2] = ["usr/local/bin", "usr/bin"];
-/// In the order in which an entry of the same name hides the next one.
 const ENTRIES: [&str; 2] = ["usr/local/share/applications", "usr/share/applications"];
 const UNITS: [&str; 4] = [
     "etc/systemd/system",
@@ -29,7 +25,6 @@ const UNITS: [&str; 4] = [
     "usr/lib/systemd/user",
 ];
 
-/// Files of one directory, empty when it is absent and None when it cannot be read.
 fn files(dir: &Path, suffix: &str) -> Option<Vec<PathBuf>> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -47,7 +42,6 @@ fn files(dir: &Path, suffix: &str) -> Option<Vec<PathBuf>> {
     Some(found)
 }
 
-/// Whether a line with this key runs `name` itself.
 fn starts(text: &str, key: &str, name: &str) -> bool {
     text.lines()
         .filter_map(|line| {
@@ -66,7 +60,6 @@ fn starts(text: &str, key: &str, name: &str) -> bool {
         })
 }
 
-/// Desktop entries and units that run `name` without a launcher.
 fn started_by(root: &Path, user_entries: Option<&Path>, name: &str) -> Option<Vec<PathBuf>> {
     let mut entries = BTreeMap::new();
     let system = ENTRIES.map(|dir| root.join(dir));
@@ -94,9 +87,7 @@ fn started_by(root: &Path, user_entries: Option<&Path>, name: &str) -> Option<Ve
     Some(found)
 }
 
-/// Processes of this name outside a sandbox unit, by what /proc shows to this account.
 fn running_outside(proc: &Path, name: &str) -> Option<usize> {
-    // The kernel keeps 15 bytes of a command name.
     let comm = &name[..name.len().min(15)];
     let mut count = 0;
     for entry in fs::read_dir(proc).ok()? {
@@ -111,10 +102,8 @@ fn running_outside(proc: &Path, name: &str) -> Option<usize> {
     Some(count)
 }
 
-/// `check` is the result of the sandbox check, which launches gVisor.
 fn inspect(root: &Path, user_entries: Option<&Path>, check: &Value) -> Value {
     let installed = |name: &str| root.join("usr/local/bin").join(name).is_file();
-    // tungral-isolated refuses the native backend under another active profile.
     let native = match fs::read_to_string(root.join("etc/tungral/active")) {
         Ok(active) => Some(active.trim() == "balanced"),
         Err(e) if e.kind() == ErrorKind::NotFound => Some(true),
@@ -170,7 +159,6 @@ pub struct Desktop {
 
 const TERMINAL: &str = "tungral-wrap-agent";
 
-// Keep the previous GUI templates only to identify unchanged files on removal.
 fn entries(root: &Path, legacy: bool) -> Vec<(PathBuf, String)> {
     WRAPPERS.iter().filter(|(wrapper,_)| (*wrapper != TERMINAL) == legacy).flat_map(|(wrapper,tools)|tools.iter().map(move |tool|{
         let path=root.join(ENTRIES[0]).join(format!("tungral-{tool}.desktop"));
@@ -264,7 +252,6 @@ pub fn desktop(options: Desktop) -> anyhow::Result<()> {
     }
     let before = inventory(&files);
     tungral_kernel::deployment::managed::exact("wrappers", &files, install, || {
-        // During rollback the previous set can contain both installed and absent entries.
         let now = inventory(&files);
         let wanted = if install { "installed" } else { "absent" };
         anyhow::ensure!(
@@ -361,7 +348,6 @@ mod tests {
             1
         );
         assert_eq!(apps[1]["processes_outside_the_sandbox"], 0);
-        // An entry of the account that uses the wrapper hides the system entry.
         put(
             root,
             "home/firefox-esr.desktop",
@@ -370,7 +356,6 @@ mod tests {
         let report = inspect(root, Some(&root.join("home")), &check);
         let direct = &report["applications"][0]["started_without_it_by"];
         assert!(direct.as_array().unwrap().is_empty(), "{direct}");
-        // A directory that cannot be listed leaves the answer open.
         put(root, "usr/local/share/applications", "");
         fs::remove_dir_all(root.join("proc")).unwrap();
         let report = inspect(root, None, &check);

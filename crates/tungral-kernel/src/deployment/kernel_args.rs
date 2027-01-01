@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The kernel command line baseline as a GRUB drop-in. It adds to the administrator's
-//! arguments and never replaces them.
 
 use super::{Store, managed};
 use crate::{CMDLINE, boot_matches};
@@ -17,15 +15,10 @@ const HEADER: &str =
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
-    /// Zeroed and shuffled allocations.
     Memory,
-    /// Kernel lockdown.
     Lockdown,
-    /// Strict IOMMU translation.
     Iommu,
-    /// CPU vulnerability mitigations.
     Cpu,
-    /// A failed early boot halts.
     Failure,
 }
 
@@ -84,7 +77,6 @@ impl Group {
     }
 }
 
-/// One warning for the parts of the baseline that the running command line lacks.
 pub fn baseline_warning(cmdline: Option<&str>) -> Option<String> {
     let Some(cmdline) = cmdline else {
         return Some("The kernel command line cannot be read, the baseline is unconfirmed".into());
@@ -115,7 +107,6 @@ fn render(args: &[&str]) -> String {
     )
 }
 
-/// Whether the content is one of the files this command writes.
 fn ours(content: &str) -> bool {
     (0..1u32 << GROUPS.len()).any(|mask| {
         let without: Vec<_> = GROUPS
@@ -128,7 +119,6 @@ fn ours(content: &str) -> bool {
     })
 }
 
-/// The arguments already configured that would undo one of `args`.
 fn contradictions(existing: &str, args: &[&str]) -> Vec<String> {
     let cpu = args.iter().any(|a| group(a) == Group::Cpu);
     existing
@@ -149,7 +139,6 @@ fn contradictions(existing: &str, args: &[&str]) -> Vec<String> {
         .collect()
 }
 
-// Read the configuration the way grub-mkconfig does, leaving out the file of this command.
 fn configured(defaults: &Path, drop_in: &Path) -> Result<String> {
     let out = Command::new("/bin/sh")
         .args([
@@ -169,7 +158,6 @@ printf '%s %s' "$GRUB_CMDLINE_LINUX" "$GRUB_CMDLINE_LINUX_DEFAULT""#,
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// Every Linux entry of the generated menu has to carry every argument.
 fn check_menu(menu: &str, args: &[&str]) -> Result<()> {
     let entries: Vec<Vec<&str>> = menu
         .lines()
@@ -214,7 +202,6 @@ fn apply(
             );
             Ok(before != target)
         },
-        // Also run after a restore, so the check follows what the file now says.
         || match fs::read_to_string(drop_in) {
             Ok(now) => update(Some(&now)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => update(None),
@@ -239,7 +226,6 @@ fn update_grub(content: Option<&str>) -> Result<()> {
     check_menu(&menu, &args)
 }
 
-/// Preview, write or remove the baseline. Returns the text to show.
 pub fn run(commit: bool, rollback: bool, without: &[Group]) -> Result<String> {
     let args = selected(without);
     ensure!(!args.is_empty(), "Every group was left out");

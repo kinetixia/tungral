@@ -24,7 +24,6 @@
 #include <unistd.h>
 #include "policy.h"
 
-// Without this token the hooks attach but never run.
 static int bpf_lsm_active(void)
 {
     char list[512];
@@ -59,9 +58,6 @@ static int arguments(const struct btf *btf, const char *name)
     return proto && btf_is_func_proto(proto) ? btf_vlen(proto) : -1;
 }
 
-// Freeze the selected mode before attaching any hook. Changing it requires a new loader.
-// Reference the exact regular files so an old inode cannot be reused while
-// it is trusted. The table is private to the attached programs and loader.
 static int trust_fd = -1;
 static int references[TRUSTED_COUNT] = {-1, -1, -1};
 static int trust_ok;
@@ -90,7 +86,6 @@ static int refresh_loaders(void)
         struct stat st;
         struct identity id = {0};
         struct statfs fs;
-        // A Btrfs subvolume's stat device need not match the superblock seen by the hook.
         int have_fs = fd >= 0 && !fstatfs(fd, &fs);
         if (have_fs && fs.f_type == BTRFS_SUPER_MAGIC) {
             fputs("Root guard does not support Btrfs loader identities\n", stderr);
@@ -129,8 +124,6 @@ static int configure(struct bpf_object *obj, unsigned int mode)
     return 0;
 }
 
-// Pinned links keep enforcing without the loader. Each start pins a new numbered set and removes
-// the older ones only after the new set is attached and tested.
 #define PIN_ROOT "/sys/fs/bpf/tungral"
 
 static const struct { const char *pin, *hook; } hooks[] = {
@@ -140,7 +133,6 @@ static const struct { const char *pin, *hook; } hooks[] = {
 };
 #define HOOKS (sizeof(hooks) / sizeof(hooks[0]))
 
-// The lock is held until the process ends, so a detach cannot run beside a loader.
 static int lock_pins(void)
 {
     struct statfs fs;
@@ -163,7 +155,6 @@ static int lock_pins(void)
     return fd;
 }
 
-// A removed and recreated directory is another one, which the lock does not cover.
 static int holds(int lock)
 {
     struct stat held, current;
@@ -246,7 +237,6 @@ static int remove_set(const char *set)
     return rmdir(path) || result ? -1 : 0;
 }
 
-// Removes every set except `keep`. A removal of enforcement by a monitor set is logged.
 static int remove_sets(const char *keep, unsigned int mode)
 {
     DIR *dir = opendir(PIN_ROOT);
@@ -288,8 +278,6 @@ static int detach(void)
 
 enum verdict { SET_ABSENT, SET_PARTIAL, SET_FOREIGN, SET_MONITOR, SET_ENFORCE, SET_UNREADABLE };
 
-// A pin counts only when it is a BPF LSM link on the expected hook, its program carries the
-// expected name and the deciding programs read the pinned policy map.
 static enum verdict verify_set(const char *set, const struct btf *btf)
 {
     char path[512], proc[64], target[64], name[64];
@@ -357,8 +345,6 @@ done:
     return result;
 }
 
-// Prints what the kernel holds: enforce, monitor, partial, foreign or absent. The exit status is
-// nonzero when the state cannot be read.
 static int verify(int execution)
 {
     static const char *const words[] = {"absent", "partial", "foreign", "monitor", "enforce"};
@@ -401,7 +387,6 @@ static int verify(int execution)
             puts(flags & EXEC_BLOCK ? "block" : "alert");
         return EXIT_SUCCESS;
     }
-    // One enforcing set denies, whatever else cannot be read.
     if (unreadable && best != SET_ENFORCE)
         return EXIT_FAILURE;
     puts(words[best]);
@@ -416,8 +401,6 @@ static int snapshot(int map, unsigned long long v[COUNTER_COUNT])
     return 0;
 }
 
-// Prove that attached hooks run. Use read-mode ptrace only, also under root restrictions.
-// The counters are system wide: growth can include other processes, no growth cannot be explained.
 static int self_test(int map)
 {
     static const struct { unsigned int counter; const char *hook; } expected[] = {
@@ -440,7 +423,6 @@ static int self_test(int map)
     }
     if (child < 0)
         return -1;
-    // A read-mode check, which Yama's ptrace_scope does not refuse before the BPF hook.
     char link[32], target[1];
     snprintf(link, sizeof(link), "/proc/%d/exe", (int)child);
     ssize_t seen = readlink(link, target, sizeof(target));
@@ -485,8 +467,6 @@ static int publish(int map, const char *mode)
     return rename("next", "status.json");
 }
 
-// READY delays the systemd start barrier until all links exist and the self-test has passed.
-// WATCHDOG follows a completed pass of the loop, so a loader that hangs is restarted.
 static int notify(const char *message)
 {
     const char *path = getenv("NOTIFY_SOCKET");
@@ -509,7 +489,6 @@ static int notify(const char *message)
     return sent == (ssize_t)length ? 0 : -1;
 }
 
-// A report that cannot be written must not release the links and end enforcement.
 static void report(int map, const char *mode, int *healthy)
 {
     int ok = !publish(map, mode);
@@ -523,7 +502,6 @@ static void report(int map, const char *mode, int *healthy)
                 strerror(errno));
 }
 
-// Exit status EX_CONFIG marks errors that a restart cannot fix.
 int main(int argc, char **argv)
 {
     const struct rlimit zero = {0, 0};
@@ -537,7 +515,6 @@ int main(int argc, char **argv)
         return verify(1);
     if (argc == 2 && !strcmp(argv[1], "--verify-root"))
         return verify(2);
-    // With --handover the process exits once the set is pinned.
     int handover = argc == 3 && !strcmp(argv[2], "--handover");
     if (argc != 2 && !handover) {
         fputs("Usage: tungral-monitor OBJECT [--handover] | --verify | --verify-exec | --verify-root | --detach\n", stderr);
@@ -637,8 +614,6 @@ int main(int argc, char **argv)
         fputs("Cannot remove an older pinned set\n", stderr);
     if (handover)
         return EXIT_SUCCESS;
-    // The unit's note of an earlier failure. The working directory is the runtime directory here,
-    // not in a handover.
     if (unlink("failed") && errno != ENOENT)
         fprintf(stderr, "Cannot remove the note of an earlier failure: %s\n", strerror(errno));
     int healthy = 1;
@@ -669,7 +644,6 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
         }
         report(fd, mode, &healthy);
-        // Without WatchdogSec= systemd ignores this. A failed send ends in a restart.
         notify("WATCHDOG=1");
     }
 }

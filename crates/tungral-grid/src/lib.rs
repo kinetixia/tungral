@@ -38,11 +38,9 @@ use zeroize::{Zeroize, Zeroizing};
 
 const ENTRY_CAPACITY: usize = 256;
 const AGENT_LIMIT: Duration = Duration::from_secs(3);
-// A terminal sends a key sequence at once. A pasted block can arrive in parts.
 const SEQUENCE_GAP: Duration = Duration::from_millis(100);
 const PASTE_GAP: Duration = Duration::from_secs(1);
 
-// A dedicated, non-resizing mapping holds both entries during confirmation.
 struct Secrets(MmapMut);
 impl Secrets {
     fn new() -> Result<Self> {
@@ -62,7 +60,6 @@ impl Drop for Secrets {
     }
 }
 
-/// Holds back terminating signals until the terminal, the buffers and the agent are clean.
 struct Signals {
     wake: UnixStream,
     caught: Arc<AtomicUsize>,
@@ -72,7 +69,6 @@ impl Signals {
         let (wake, sender) = UnixStream::pair()?;
         let caught = Arc::new(AtomicUsize::new(0));
         for signal in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] {
-            // Actions run in this order, so the number is stored before the wake-up.
             flag::register_usize(signal, Arc::clone(&caught), signal as usize)?;
             low_level::pipe::register(signal, sender.try_clone()?)?;
         }
@@ -84,7 +80,6 @@ impl Signals {
         i32::try_from(signal).ok().filter(|signal| *signal != 0)
     }
 
-    /// Terminate by the caught signal, so the exit status shows it.
     fn raise(&self) -> Result<()> {
         if let Some(signal) = self.caught() {
             low_level::emulate_default_handler(signal)?;
@@ -92,8 +87,6 @@ impl Signals {
         Ok(())
     }
 
-    /// Wait until `fd` is ready or `timeout` passes. Fails once a signal or a request to stop
-    /// at `endpoint` has arrived.
     fn wait(
         &self,
         endpoint: &Endpoint,
@@ -120,7 +113,6 @@ impl Signals {
                 if let Some(requests) = endpoint.cancellation()? {
                     return Err(Cancelled(requests).into());
                 }
-                // Another account's connection. The wait goes on.
                 if fds.iter().skip(2).all(|fd| fd.revents().is_empty()) {
                     continue;
                 }
@@ -130,8 +122,6 @@ impl Signals {
     }
 }
 
-/// A request to stop that arrived while GPG was to get or already had the passphrase. It is
-/// answered only after GPG has ended and the agent cache is clear.
 #[derive(Debug)]
 struct Cancelled(Cancellation);
 impl std::fmt::Display for Cancelled {
@@ -141,7 +131,6 @@ impl std::fmt::Display for Cancelled {
 }
 impl std::error::Error for Cancelled {}
 
-// Prompts use stderr. A terminal that has hung up must not turn cleanup into a panic.
 fn show(text: &str) {
     let _ = io::stderr().write_all(text.as_bytes());
 }
@@ -163,7 +152,6 @@ impl<'g> Terminal<'g> {
         settings.special_codes[SpecialCodeIndex::VTIME] = 0;
         guard.tell("screen")?;
         termios::tcsetattr(&tty, OptionalActions::Flush, &settings)?;
-        // The alternate screen keeps the layouts out of the scrollback.
         show("\x1b[?1049h");
         Ok(Self(tty, original, guard))
     }
@@ -171,7 +159,6 @@ impl<'g> Terminal<'g> {
 impl Drop for Terminal<'_> {
     fn drop(&mut self) {
         let _ = termios::tcsetattr(&self.0, OptionalActions::Flush, &self.1);
-        // Clear first for terminals without an alternate screen. History is never erased.
         show("\x1b[2J\x1b[H\x1b[?1049l");
         let _ = self.2.tell("normal");
     }
@@ -203,7 +190,6 @@ fn draw(cells: &[u8], repeat: bool, rejected: Option<usize>) -> io::Result<()> {
     write!(screen, "Row and column, - to undo, Enter to finish: ")
 }
 
-/// Everything an entry holds, so that one cancellation request clears all of it.
 struct Entry<'a> {
     tty: &'a File,
     endpoint: &'a Endpoint,
@@ -232,7 +218,6 @@ impl<'a> Entry<'a> {
         }
     }
 
-    /// The next byte, or None if `timeout` passes.
     fn key(&mut self, timeout: Option<Duration>) -> Result<Option<u8>> {
         let Self {
             tty,
@@ -257,10 +242,8 @@ impl<'a> Entry<'a> {
     }
 }
 
-/// Consume what follows an ESC byte. False means that the ESC key itself was pressed.
 fn skip_sequence(mut next: impl FnMut(Duration) -> Result<Option<u8>>) -> Result<bool> {
     let mut byte = next(SEQUENCE_GAP)?;
-    // Alt with an arrow or function key sends a second ESC. Two bare ones still cancel.
     while byte == Some(27) {
         byte = next(SEQUENCE_GAP)?;
     }
@@ -268,7 +251,6 @@ fn skip_sequence(mut next: impl FnMut(Duration) -> Result<Option<u8>>) -> Result
         None | Some(3 | 4) => return Ok(false),
         Some(b'[') => {
             let mut byte = next(SEQUENCE_GAP)?;
-            // The Linux console sends ESC [ [ A for F1.
             if byte == Some(b'[') {
                 next(SEQUENCE_GAP)?;
                 return Ok(true);
@@ -281,7 +263,6 @@ fn skip_sequence(mut next: impl FnMut(Duration) -> Result<Option<u8>>) -> Result
                 length += 1;
                 byte = next(SEQUENCE_GAP)?;
             }
-            // A bracketed paste is dropped as a whole, its line ends included.
             if byte == Some(b'~') && length == 3 && parameters == *b"200" {
                 let end = b"\x1b[201~";
                 let mut matched = 0;
@@ -385,7 +366,6 @@ fn clear_agent() -> Result<()> {
     Ok(())
 }
 
-/// Ask for the passphrase and hand it to the waiting GPG process.
 fn hand_over(
     child: &mut Child,
     endpoint: &Endpoint,
@@ -400,9 +380,7 @@ fn hand_over(
         &mut Entry::new(&terminal, endpoint, signals, &mut secret),
         0,
     )?;
-    // GPG's messages belong on the normal screen.
     drop(terminal);
-    // Another program may have unlocked the key while the entry was typed.
     clear_agent().context("Cannot clear the gpg-agent cache. Nothing was decrypted")?;
     if let Some(requests) = endpoint.cancellation()? {
         return Err(Cancelled(requests).into());
@@ -430,9 +408,7 @@ fn run_gpg(input: &Path, signals: &Signals, guard: &Guard) -> Result<()> {
     if io::stdout().is_terminal() {
         command.stdout(Stdio::piped());
     }
-    // Start the reader before obtaining a secret so a fork cannot inherit it.
     let mut child = command.spawn()?;
-    // Listens until GPG has ended, which holds the passphrase after the entry is over.
     let endpoint = Endpoint::register().inspect_err(|_| {
         let _ = child.kill();
         let _ = child.wait();
@@ -445,7 +421,6 @@ fn run_gpg(input: &Path, signals: &Signals, guard: &Guard) -> Result<()> {
     let status = child.wait()?;
     if let Err(e) = result {
         let Cancelled(requests) = e.downcast()?;
-        // Unanswered if the cache stays, so that the request reports no confirmation.
         clear_agent().context("Grid decryption cancelled. The gpg-agent cache was not cleared")?;
         requests.acknowledge();
         bail!("Grid decryption cancelled. GPG was ended");
@@ -454,20 +429,16 @@ fn run_gpg(input: &Path, signals: &Signals, guard: &Guard) -> Result<()> {
     Ok(())
 }
 
-/// Decrypt to stdout. No passphrase stays in gpg-agent, whatever the outcome.
 pub fn decrypt(input: &Path) -> Result<()> {
     tungral_kernel::disable_core_dumps()?;
     ensure!(input.is_file(), "A GPG input file is required");
     let signals = Signals::register()?;
-    // Started before any secret exists, so it cannot inherit one.
     let guard = start_guard()?;
-    // A cached key would let a wrong passphrase appear to work.
     clear_agent().context("Cannot clear the gpg-agent cache. Nothing was decrypted")?;
     signals.raise()?;
     let result = run_gpg(input, &signals, &guard);
     let cleared =
         clear_agent().context("The gpg-agent cache was not cleared. Run gpgconf --kill gpg-agent");
-    // Otherwise the guard tries once more when this process ends.
     if cleared.is_ok() {
         guard.done()?;
     }
@@ -510,7 +481,6 @@ mod tests {
             );
         }
     }
-    // Returns the verdict and how many bytes of the input were consumed.
     fn skipped(input: &[u8]) -> (bool, usize) {
         let mut used = 0;
         let sequence = super::skip_sequence(|_| {
@@ -540,7 +510,6 @@ mod tests {
                 "{sequence:?}"
             );
         }
-        // An unfinished sequence ends with the input.
         assert_eq!(skipped(b"[200~12"), (true, 7));
     }
     #[test]

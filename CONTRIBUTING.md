@@ -6,6 +6,10 @@ Explain changes to security controls in the threat model. Cover success, refusal
 
 Write commit subjects, documentation, interface labels and diagnostics in English. Use a short description of the change as the commit subject. GitHub displays it beside each affected path. Use version numbers for release headings. Describe what each control checks and what the result can establish.
 
+## Source files
+
+Keep explanations in the documentation and in commit messages. Source files, scripts and configuration templates contain no explanatory comments. SPDX lines, linter directives and `Managed by Tungral` markers are required and stay. Command line help belongs in attributes.
+
 ## Local checks
 
 ```sh

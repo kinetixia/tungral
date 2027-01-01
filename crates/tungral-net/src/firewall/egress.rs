@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! An additional output hook. It cannot accept a packet refused by the base firewall.
 use super::{listing, nft, trial};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -147,7 +146,6 @@ fn inspect() -> Result<(u32, u64, bool)> {
         .context("Missing resolver")?
         .parse()?;
     let stale = slice().ok() != Some(ino);
-    // nft cannot always print the old cgroup name once the slice has gone.
     if stale && expr[2][1]["match"]["left"]["socket"]["key"] == "cgroupv2" {
         expr[2][1]["match"]["right"] = json!(SLICE);
     }

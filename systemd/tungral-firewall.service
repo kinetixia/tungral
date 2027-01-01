@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-# Enabled by `tungral firewall --commit --persist`, never by the installer.
 [Unit]
 Description=Load the saved Tungral firewall policy
 DefaultDependencies=no
@@ -7,20 +6,16 @@ Wants=network-pre.target
 Before=network-pre.target shutdown.target
 After=local-fs.target nftables.service
 Conflicts=shutdown.target
-# nftables.service flushes the whole ruleset when it restarts or reloads.
 PartOf=nftables.service
 ReloadPropagatedFrom=nftables.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# Loading the saved policy ends a running firewall trial, whose timer must not put older rules
-# over it.
 ExecStart=/usr/sbin/nft -f /etc/tungral/firewall.nft
 ExecStartPost=/bin/rm -f /run/tungral-firewall-trial/restore.nft
 ExecReload=/usr/sbin/nft -f /etc/tungral/firewall.nft
 ExecReload=/bin/rm -f /run/tungral-firewall-trial/restore.nft
-# A saved policy that does not load must not leave the machine open.
 ExecStopPost=/bin/sh -c 'test "$$SERVICE_RESULT" = success || { rm -f /run/tungral-firewall-trial/restore.nft; exec /usr/sbin/nft -f /usr/local/share/tungral/configs/nftables/closed.nft; }'
 
 [Install]

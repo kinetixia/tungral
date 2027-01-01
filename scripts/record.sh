@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Begin and outcome records in the administrative audit log, for the scripts that source this.
-# The lock is the one that tungral takes, so record_unlock comes before a command that records
-# on its own. Only values from a fixed character set are written.
 audit_dir=/var/lib/tungral
 record_head=
 record_fd=
 
-# One record is one write. A line that a power loss cut off must not swallow it.
 record_append() {
     local log=$audit_dir/audit.jsonl
     if [[ -s $log && -n $(tail -c 1 -- "$log") ]]; then
@@ -40,7 +36,6 @@ record_unlock() {
     fi
 }
 
-# record_begin OPERATION KEY... Nothing may be changed when this fails.
 record_begin() {
     local value boot keys='' login='' sudo_uid=null
     for value in "$@"; do
@@ -57,7 +52,6 @@ record_begin() {
         { record_head=; record_unlock; return 1; }
 }
 
-# record_end STATUS confirmed|mismatch|unknown. A log that is gone is not created again.
 record_end() {
     local result=complete
     [[ -n $record_head ]] || return 0
@@ -71,7 +65,6 @@ record_end() {
     record_unlock
 }
 
-# Run a command that records on its own, without holding the lock.
 record_yield() {
     local status=0
     record_unlock

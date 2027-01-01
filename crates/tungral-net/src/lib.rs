@@ -29,8 +29,6 @@ pub fn execute(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-/// The soft state of every rfkill switch of this kind, or of the NetworkManager radio setting.
-/// None when it cannot be read or there is no such radio.
 fn radio_is(kind: &str, on: bool) -> Option<bool> {
     if let "wlan" | "wwan" = kind {
         return wifi::radio_is(kind, on);
@@ -46,7 +44,6 @@ fn rfkill_is(class: &Path, kind: &str, on: bool) -> Option<bool> {
 pub fn radio(kind: &str, on: bool) -> Result<()> {
     ensure!(radios::known(kind), "Unknown radio");
     radios::check(kind, on)?;
-    // NetworkManager and systemd-rfkill keep the choice across reboots.
     let key = [format!("{kind}={}", if on { "on" } else { "off" })];
     let (run, verify) = (|| switch(kind, on), || radio_is(kind, on));
     if on {
@@ -75,7 +72,6 @@ fn recent(path: &str, ttl: u64) -> Option<Value> {
     serde_json::from_str(&read(path)?).ok()
 }
 
-// Read whatever its age, so that a loader that stopped is told apart from one that never reported.
 fn sample(path: &str) -> (Option<u64>, Option<Value>) {
     let age = fs::metadata(path)
         .ok()
@@ -86,14 +82,12 @@ fn sample(path: &str) -> (Option<u64>, Option<Value>) {
     (age, mode.map(|report| report["mode"].clone()))
 }
 
-/// The loader's report while it is current, and the age and mode of the last one at any age.
 pub fn refresh_lsm(report: &mut Value) {
     let path = "/run/tungral-lsm/status.json";
     let (age, mode) = sample(path);
     report["lsm"] = json!(recent(path, 15));
     report["lsm_sample_age_seconds"] = json!(age);
     report["lsm_mode"] = json!(mode);
-    // Without the unit and the pins: a current report cannot prove enforcement, so it stays unknown.
     let listed = lsm::bpf_listed(read("/sys/kernel/security/lsm").as_deref());
     let monitor = report["lsm"]["mode"] == "monitor";
     let failed = report["lsm"].is_null() && Path::new(lsm::FAILED).exists();
@@ -116,7 +110,6 @@ pub fn refresh_lsm(report: &mut Value) {
     report["lsm_issues"] = json!(issues);
 }
 
-/// `stale` is a result of an earlier device instance, boot or suspend cycle, or an expired one.
 fn attestation(
     device: Option<&str>,
     record: Option<&Value>,
@@ -140,8 +133,6 @@ fn attestation(
     }
 }
 
-/// `errors` lists the checks that could not be made. `sample_boot_seconds` dates the report
-/// against the uptime of this boot.
 pub fn status() -> Result<Value> {
     let (report, errors) = probe::report(measure);
     let mut report = report?;
@@ -153,7 +144,6 @@ pub fn status() -> Result<Value> {
 fn measure() -> Result<Value> {
     let mut report = tungral_kernel::audit()?;
     report["radios"] = radios::report();
-    // The daemon's own mount table hides /home, so ask for the one of PID 1.
     report["temporary_homes"] = json!(storage::temporary_homes(
         read("/proc/1/mountinfo").as_deref()
     ));
@@ -164,11 +154,9 @@ fn measure() -> Result<Value> {
     Ok(report)
 }
 
-// The device and cache lifetime must be checked even on a cached D-Bus read.
 pub fn refresh_attestation(report: &mut Value) {
     let device = tungral_kernel::tpm_device();
     report["tpm_device"] = json!(device.is_some());
-    // The record's file time follows the settable clock, so its age is taken from its content.
     let record = fs::metadata("/run/tungral-attest/status.json")
         .ok()
         .filter(|meta| meta.len() <= 4096)
@@ -236,8 +224,6 @@ mod tests {
             attestation(Some("/dev/tpmrm0"), Some(&r), None),
             "unavailable"
         );
-        // The same path after the device was removed and added again, and a record without
-        // an observation.
         let mut added = seen.clone();
         added.node_inode += 10;
         assert_eq!(

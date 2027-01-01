@@ -1,11 +1,5 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0
-"""Wireless monitor checks with synthetic frames. Run as root: each case has its own mount namespace.
-
-wids.py reader TUNGRAL_WIDS   publication by time, without further frames
-wids.py fields TUNGRAL_WIDS   frames through TShark with the options of scripts/wids.sh
-wids.py pcap FILE             write the synthetic frames to a file
-"""
 import json
 import os
 from pathlib import Path
@@ -15,7 +9,6 @@ import subprocess
 import sys
 import time
 
-# Locally administered addresses and documentation ranges only.
 AP, AP2, STA, ROGUE = ("02:00:00:00:00:01", "02:00:00:00:00:03", "02:00:00:00:00:10", "02:00:00:00:00:66")
 GATEWAY, ALL = "02:00:00:00:00:02", "ff:ff:ff:ff:ff:ff"
 SSID = b"test"
@@ -54,7 +47,6 @@ def leave(subtype, da, sa, bssid):
 
 
 def data(payload, ethertype):
-    # From the access point to the station, unencrypted.
     return header(0, 2, STA, AP, GATEWAY, flags=2) + b"\xaa\xaa\x03\x00\x00\x00" + struct.pack(">H", ethertype) + payload
 
 
@@ -86,7 +78,6 @@ def pcap(path, frames):
             out.write(struct.pack("<IIII", number, 0, len(packet), len(packet)) + packet)
 
 
-# name: (frames, frequency, expected event), judged against a baseline of one network with PSK and SAE.
 BOTH = rsn(2, 8)
 CASES = {
     "transition mode": ([announce(AP, BOTH)], 5180, None),
@@ -127,7 +118,6 @@ BASELINE = {"ssid_hex": SSID.hex(), "bssids": [AP, AP2], "frequency_mhz": 5180, 
 
 
 def isolate(baseline):
-    """Private tmpfs over /etc/tungral and /run, so that nothing on the system changes."""
     subprocess.run(["mount", "--make-rprivate", "/"], check=True)
     subprocess.run(["mount", "-t", "tmpfs", "tmpfs", "/run"], check=True)
     if not Path("/etc/tungral").is_dir():
@@ -161,7 +151,6 @@ def reader(binary):
     try:
         os.write(process.stdin.fileno(), unknown)
         wait_for(3, lambda: published().get("alerts") == 1, "first alert")
-        # Inside the rate limit, and no further frame follows.
         os.write(process.stdin.fileno(), unknown)
         wait_for(1.5, lambda: published().get("alerts") == 2, "alert held back by the rate limit")
         os.write(process.stdin.fileno(), plain)

@@ -10,23 +10,22 @@ use tungral_kernel::{apparmor, deployment::sessions, probe};
 
 #[derive(clap::Args)]
 pub struct Audit {
-    /// Fail if any scored or selected control lacks evidence.
+    #[arg(help = "Fail if any scored or selected control lacks evidence")]
     #[arg(long)]
     strict: bool,
-    /// Map local checks to selected CIS Debian topics.
+    #[arg(help = "Map local checks to selected CIS Debian topics")]
     #[arg(long)]
     cis: bool,
-    /// Include DISA hardening topics with related NIST control families.
+    #[arg(help = "Include DISA hardening topics with related NIST control families")]
     #[arg(long)]
     stig: bool,
-    /// Print the selected CIS or STIG checks as a Markdown table instead of JSON.
+    #[arg(help = "Print the selected CIS or STIG checks as a Markdown table instead of JSON")]
     #[arg(long)]
     markdown: bool,
 }
 
 const SCOPE: &str = "Selected hardening topics only. Local control IDs. No item of a CIS benchmark or DISA STIG was checked. No certification.";
 
-/// `Unknown` is a reading that is missing. It is neither a pass nor a finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
     Pass,
@@ -66,7 +65,6 @@ fn core_verdict(core: &Value) -> Verdict {
 }
 
 fn session_verdict(session: &Value) -> Verdict {
-    // A policy file that is missing or differs is a finding whatever else cannot be read.
     let absent = session["files"].as_array().is_some_and(|files| {
         files.iter().any(|f| {
             matches!(
@@ -110,7 +108,6 @@ fn lsm_verdict(evidence: &Value) -> Verdict {
     }
 }
 
-/// The options of one mount point, an inner None when nothing is mounted there.
 fn mount(mountinfo: Option<&str>, path: &str) -> Option<Option<String>> {
     Some(
         mountinfo?
@@ -349,7 +346,6 @@ fn markdown(controls: &[Value]) -> String {
     text
 }
 
-/// Strict mode needs every selected row to be met or without a subject.
 fn met(controls: &[Value]) -> bool {
     controls
         .iter()

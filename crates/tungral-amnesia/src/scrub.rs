@@ -4,11 +4,8 @@ use serde_json::{Value, json};
 use std::{fs::File, io::Read, path::Path};
 use zeroize::Zeroize;
 
-/// Where `tungral-scrub-record.service` puts the record that the previous boot left.
 const PREVIOUS: &str = "/run/tungral-scrub/previous";
 
-/// What the shutdown scrub of the previous boot recorded. A completed scrub wrote the stated
-/// bytes of its own allocation, which says nothing about other memory.
 pub fn previous() -> Value {
     record(Path::new(PREVIOUS))
 }
@@ -25,7 +22,6 @@ fn record(path: &Path) -> Value {
             .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
     };
     let state = match field("state") {
-        // A start without an end: the service timeout or the shutdown cut the scrub off.
         Some("started" | "interrupted") => "interrupted",
         Some(state @ ("completed" | "skipped" | "failed")) => state,
         _ => return json!({"state":"unknown","error":"Unreadable scrub record"}),
@@ -36,8 +32,6 @@ fn record(path: &Path) -> Value {
         "bytes_written":number("bytes"),"allocation_limit":number("limit")})
 }
 
-/// Fill and clear up to 512 MiB of newly allocated anonymous pages.
-/// This leaves pinned pages and memory owned by other processes untouched.
 pub fn scrub(kib: usize) -> Result<()> {
     ensure!((1..=524288).contains(&kib), "Invalid scrub size");
     let bytes = kib * 1024;

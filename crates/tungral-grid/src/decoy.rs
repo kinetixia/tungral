@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! A visible, opt-in workload. No input, keys or scheduling signals from Grid.
 use aes::{
     Aes256,
     cipher::{BlockEncrypt, KeyInit, KeyIvInit, StreamCipher},
@@ -58,7 +57,6 @@ fn telemetry(energy: Option<u64>) -> Value {
     json!({"energy_measured":energy.is_some(),"package_energy_uj":energy})
 }
 
-// Let systemd finish the start job only after checking limits and publishing status.
 fn notify_ready(socket: &std::ffi::OsStr) -> Result<()> {
     use std::os::{
         linux::net::SocketAddrExt,

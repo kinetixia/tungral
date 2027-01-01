@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Only change files owned by these operations. Never restart a live user manager.
 use super::{SYSCTL, Store, atomic, history, irreversible, settings, timestamp};
 use crate::meets;
 use anyhow::{Context, Result, bail, ensure};
@@ -9,15 +8,11 @@ use std::{fs, io::ErrorKind, path::Path, process::Command};
 
 const SESSION: &str = "/etc/systemd/system/user@.service.d/60-tungral.conf";
 const LIMITS: &str = "/etc/security/limits.d/60-tungral.conf";
-/// The name of the file that systemd-coredump ships, which an /etc file of that name replaces.
 const CORE: &str = "/etc/sysctl.d/50-coredump.conf";
 const CORE_PATTERN: &str = "/proc/sys/kernel/core_pattern";
 const DISCARD: &str = "/dev/null/core";
-/// The published drop-in. Its `RestrictSUIDSGID=` makes `openat2` fail with ENOSYS, which stops
-/// bubblewrap. Commit replaces it and rollback removes it.
 pub const PUBLISHED_SESSION: &str = "# Managed by Tungral session-harden\n[Service]\n\
 LimitCORE=0\nNoNewPrivileges=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\n";
-/// Sorts after `99-sysctl.conf`, so these values are applied last.
 const PERSIST: &str = "/etc/sysctl.d/99-tungral.conf";
 
 fn current(path: &Path) -> Result<Option<String>> {
@@ -49,7 +44,6 @@ fn restore(path: &Path, before: Option<&str>) -> Result<()> {
     save(path, before).with_context(|| format!("Cannot restore {}", path.display()))
 }
 
-/// `needed` judges the content found at `path` and returns false when it can stay as it is.
 pub(super) fn change(
     store: &Store,
     path: &Path,
@@ -62,8 +56,6 @@ pub(super) fn change(
     change_all(store, operation, &[(path, target)], judge, reload)
 }
 
-/// Bring every file to its target and reload, or leave all of them as they were. A target of
-/// None removes the file. Removal keeps a file that `needed` refuses and goes on with the rest.
 fn change_all(
     store: &Store,
     operation: &str,
@@ -71,7 +63,6 @@ fn change_all(
     needed: impl Fn(&Path, Option<&str>) -> Result<bool>,
     reload: impl Fn() -> Result<()>,
 ) -> Result<()> {
-    // Inside an operation that only closes something, a log that fails is only warned about.
     let mut log = if history::unrecorded() {
         None
     } else {
@@ -110,8 +101,6 @@ fn change_all(
             event["result"] = json!(result);
             event["error"] = json!(error);
             if result != "begin" {
-                // Success leaves the target, or a file that was not ours to change. A failure
-                // leaves what was there before.
                 let now = current(path).ok();
                 let matches = now.as_ref().zip(found.as_ref()).map(|(now, before)| {
                     now == before || result == "complete" && now.as_deref() == *target
@@ -133,7 +122,6 @@ fn change_all(
     };
     record("begin", None)?;
     let result = (|| -> Result<()> {
-        // Every file is judged before the first one is written.
         let mut changes = Vec::new();
         let mut refused = Vec::new();
         for &(path, target) in files {
@@ -187,32 +175,29 @@ fn change_all(
     }
 }
 
-/// Keep the introductory help of a template out of the byte-for-byte rollback check.
-fn managed_text(source: &'static str) -> &'static str {
-    source
-        .strip_prefix("## ")
-        .and_then(|intro| intro.split_once('\n'))
-        .map_or(source, |(_, body)| body)
+fn rules(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim_end)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
 }
 
-/// The paths and contents of the session policy, in the order in which they are written.
+fn same_rules(found: &str, known: &str) -> bool {
+    found.starts_with("# Managed by Tungral ") && rules(found).eq(rules(known))
+}
+
 pub fn session_files() -> [(&'static str, &'static str); 3] {
     [
         (
             SESSION,
-            managed_text(include_str!(
-                "../../../../configs/systemd/user@.service.d/60-tungral.conf"
-            )),
+            include_str!("../../../../configs/systemd/user@.service.d/60-tungral.conf"),
         ),
         (
             LIMITS,
-            managed_text(include_str!(
-                "../../../../configs/security/limits.d/60-tungral.conf"
-            )),
+            include_str!("../../../../configs/security/limits.d/60-tungral.conf"),
         ),
         (
             CORE,
-            managed_text(include_str!("../../../../configs/sysctl/50-coredump.conf")),
+            include_str!("../../../../configs/sysctl/50-coredump.conf"),
         ),
     ]
 }
@@ -228,7 +213,9 @@ fn session_policy(
         let written = files.iter().find(|f| f.0 == path).map(|f| f.1);
         let published = path == files[0].0 && before == Some(PUBLISHED_SESSION);
         ensure!(
-            before.is_none() || before == written || published,
+            before.is_none_or(
+                |text| written.is_some_and(|known| text == known || same_rules(text, known))
+            ) || published,
             "Preserving an existing or locally edited file at {}",
             path.display()
         );
@@ -237,8 +224,6 @@ fn session_policy(
     change_all(store, "session-harden", &targets, needed, reload)
 }
 
-/// Bring the running kernel in line with the sysctl file of the policy. The value found before
-/// the first change is kept for the rest of this boot, for when no saved setting names one.
 fn sync_core_pattern(
     store: &Store,
     live: &Path,
@@ -253,7 +238,6 @@ fn sync_core_pattern(
     };
     if installed {
         if now != DISCARD {
-            // A later commit must not replace the value from before the first one.
             let kept = current(&record)?
                 .is_some_and(|text| text.split_once('\n').is_some_and(|(b, _)| b == store.boot));
             if !kept {
@@ -271,7 +255,6 @@ fn sync_core_pattern(
             .filter(|(boot, _)| *boot == store.boot)
             .map(|(_, value)| value.to_owned());
         let saved = configured().filter(|value| value != DISCARD);
-        // The last choice is the kernel default.
         set(&saved.or(before).unwrap_or_else(|| "core".into()))?;
     }
     if recorded.is_some() {
@@ -300,12 +283,9 @@ pub fn session(enable: bool) -> Result<()> {
         );
         core()
     })?;
-    // Also when every file was already as wanted, since the running value can differ.
     core()
 }
 
-/// Change several files as one. A file that exists must carry one of the marks. `apply` reads
-/// the files and brings the running system in line, after the change and after a rollback.
 pub fn transaction(
     operation: &str,
     files: &[(std::path::PathBuf, Option<String>)],
@@ -339,8 +319,6 @@ fn owned_transaction(
     change_all(store, operation, &targets, needed, apply)
 }
 
-/// Change only absent or byte-identical files. A conflict aborts the whole
-/// operation, including removals, before writing anything.
 pub fn exact(
     operation: &str,
     files: &[(std::path::PathBuf, String)],
@@ -385,7 +363,6 @@ pub fn exact(
 }
 
 pub const FIREWALL: &str = "/etc/tungral/firewall.nft";
-/// First line of a saved policy. A file without it is not ours to replace or remove.
 pub const FIREWALL_MARK: &str = "# Saved by tungral firewall --commit --persist.\n";
 
 fn saved_firewall(
@@ -400,13 +377,11 @@ fn saved_firewall(
             "Preserving a file that Tungral did not write at {}",
             path.display()
         );
-        // The unit state is brought in line even when the text is unchanged.
         Ok(target.is_some() || before.is_some())
     };
     change(store, path, "firewall-persist", target, needed, reload)
 }
 
-/// Save the policy and enable its boot unit, or remove both for a target of None.
 pub fn firewall(target: Option<&str>) -> Result<()> {
     ensure!(geteuid().is_root(), "Administrator privileges required");
     let systemctl = |args: &[&str]| -> Result<()> {
@@ -414,7 +389,6 @@ pub fn firewall(target: Option<&str>) -> Result<()> {
         ensure!(status.success(), "systemctl {} failed", args.join(" "));
         Ok(())
     };
-    // The unit follows the file, so the same step also serves a rollback.
     let reload = || {
         systemctl(&["daemon-reload"])?;
         if Path::new(FIREWALL).exists() {
@@ -422,7 +396,6 @@ pub fn firewall(target: Option<&str>) -> Result<()> {
             systemctl(&["restart", "tungral-firewall.service"])
         } else {
             systemctl(&["disable", "--now", "tungral-firewall.service"])?;
-            // A failed load stays on record until it is reset, although nothing loads now.
             let failed = Command::new("/usr/bin/systemctl")
                 .args(["is-failed", "--quiet", "tungral-firewall.service"])
                 .status()?;
@@ -439,7 +412,6 @@ pub fn firewall(target: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// The saved policy. A live value that is stricter than the baseline is kept.
 fn persisted_text(store: &Store, include_locks: bool) -> Result<String> {
     let mut text = String::from("# Managed by Tungral sysctl-persist\n");
     for (key, target) in settings(SYSCTL)? {
@@ -455,13 +427,11 @@ fn persisted_text(store: &Store, include_locks: bool) -> Result<String> {
     Ok(text)
 }
 
-/// The copy in the state directory records what was written. Any other content is not ours.
 fn persist(store: &Store, path: &Path, text: Option<&str>) -> Result<()> {
     let record = store.state.join("sysctl-persist.conf");
     let recorded = current(&record)?;
     let found = current(path)?;
     let foreign = found.is_some() && found != recorded && found.as_deref() != text;
-    // A refused file keeps its record, so that restoring its content makes it removable again.
     let needed = |file: &Path, before: Option<&str>| {
         ensure!(
             !foreign || file == record,
@@ -470,7 +440,6 @@ fn persist(store: &Store, path: &Path, text: Option<&str>) -> Result<()> {
         );
         Ok(!foreign && before != text)
     };
-    // The record is written first and removed last.
     let mut files = [(record.as_path(), text), (path, text)];
     if text.is_none() {
         files.reverse();
@@ -478,12 +447,10 @@ fn persist(store: &Store, path: &Path, text: Option<&str>) -> Result<()> {
     change_all(store, "sysctl-persist", &files, needed, || Ok(()))
 }
 
-/// The path and content that `sysctl_persist` would write.
 pub fn persisted_file(include_locks: bool) -> Result<(&'static str, String)> {
     Ok((PERSIST, persisted_text(&Store::host()?, include_locks)?))
 }
 
-/// Save the sysctl policy for later boots, or remove the saved file. Live values do not change.
 pub fn sysctl_persist(enable: bool, include_locks: bool) -> Result<()> {
     ensure!(geteuid().is_root(), "Administrator privileges required");
     let store = Store::host()?;
@@ -497,13 +464,11 @@ const MODULES: &str = "/etc/modprobe.d/60-tungral.conf";
 const MODULE_RULES: &str = include_str!("../../../../configs/modprobe.d/60-tungral.conf");
 const IPSEC_RULES: &str = include_str!("../../../../configs/modprobe.d/60-tungral-ipsec.conf");
 
-/// The path and content that `modules` would write.
 pub fn module_file(block_ipsec: bool) -> (&'static str, String) {
     let extra = if block_ipsec { IPSEC_RULES } else { "" };
     (MODULES, format!("{MODULE_RULES}{extra}"))
 }
 
-/// Listed modules that are loaded now. A rule only stops later loading. None when unknown.
 pub fn loaded_modules(block_ipsec: bool) -> Option<Vec<String>> {
     let loaded = crate::read("/proc/modules")?;
     let loaded: Vec<&str> = loaded
@@ -521,13 +486,14 @@ pub fn loaded_modules(block_ipsec: bool) -> Option<Vec<String>> {
     )
 }
 
-/// Only the two published variants count as written by this command.
 fn module_policy(store: &Store, path: &Path, enable: bool, block_ipsec: bool) -> Result<()> {
     let ours = [module_file(false).1, module_file(true).1];
     let target = enable.then(|| module_file(block_ipsec).1);
     let needed = |file: &Path, before: Option<&str>| {
         ensure!(
-            before.is_none_or(|text| ours.iter().any(|known| known == text)),
+            before.is_none_or(|text| ours
+                .iter()
+                .any(|known| known == text || same_rules(text, known))),
             "Preserving an existing or locally edited file at {}",
             file.display()
         );
@@ -552,7 +518,6 @@ mod tests {
         let f = fixture();
         let path = f.drop_in.with_file_name("closing");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // A file in place of the directory cannot be written, also not by root.
         fs::write(&f.store.state, "").unwrap();
         let files = [(path.clone(), Some("mark".to_owned()))];
         let apply = || owned_transaction(&f.store, "test", &files, &["mark"], || Ok(()));
@@ -631,7 +596,6 @@ mod tests {
         put(&f.drop_in, PUBLISHED_SESSION);
         assert!(f.apply(true, || bail!("mock failure")).is_err());
         assert_eq!(f.found(), [Some(PUBLISHED_SESSION.to_owned()), None, None]);
-        // The old text in the other file is not this command's.
         put(&f.limits, PUBLISHED_SESSION);
         assert!(f.apply(true, || Ok(())).is_err());
     }
@@ -650,18 +614,15 @@ mod tests {
         assert_eq!(found(), "/dev/null/core\n");
         sync(false, None);
         assert_eq!(found(), "|/usr/lib/before %P\n");
-        // A saved setting, such as one of a package installed in the meantime, wins.
         sync(true, None);
         sync(false, Some("|/usr/lib/later"));
         assert_eq!(found(), "|/usr/lib/later\n");
-        // A second commit keeps the value from before the first one.
         put(&live, "|/usr/lib/before %P\n");
         sync(true, None);
         put(&live, "changed\n");
         sync(true, None);
         sync(false, None);
         assert_eq!(found(), "|/usr/lib/before %P\n");
-        // A value that another tool set is left alone.
         sync(true, None);
         put(&live, "mine\n");
         sync(false, Some("|/usr/lib/later"));
@@ -672,6 +633,35 @@ mod tests {
                 .1
                 .ends_with("\nkernel.core_pattern = /dev/null/core\n")
         );
+    }
+
+    #[test]
+    fn earlier_comments_do_not_block_a_change() {
+        let f = fixture();
+        let commented = |text: &str| text.replacen('\n', "\n# Earlier explanation.\n", 1);
+        let [first, second, third] = session_files().map(|(_, text)| text);
+        for enable in [true, false] {
+            put(&f.drop_in, &commented(first));
+            put(&f.limits, &commented(second));
+            put(&f.core, &commented(third));
+            f.apply(enable, || Ok(())).unwrap();
+            let expected = |text: &str| enable.then(|| text.to_owned());
+            assert_eq!(f.found(), [first, second, third].map(expected));
+        }
+        put(
+            &f.limits,
+            &format!("{}* hard nproc 10\n", commented(second)),
+        );
+        assert!(f.apply(true, || Ok(())).is_err());
+        let path = f.drop_in.with_file_name("modules.conf");
+        put(&path, &commented(&module_file(false).1));
+        module_policy(&f.store, &path, false, false).unwrap();
+        assert!(!path.exists());
+        put(
+            &path,
+            module_file(false).1.trim_start_matches("# Managed by "),
+        );
+        assert!(module_policy(&f.store, &path, false, false).is_err());
     }
 
     #[test]
@@ -794,7 +784,6 @@ mod tests {
     #[test]
     fn a_failed_second_write_restores_the_first() {
         let f = fixture();
-        // A file in place of the directory makes the second write fail.
         put(f.limits.parent().unwrap(), "occupied");
         let reloads = Cell::new(0);
         let count = || {
@@ -823,7 +812,6 @@ mod tests {
         assert_eq!(fs::read_to_string(path).unwrap(), "a = 2\n");
         put(path, "a = 3\n");
         for text in [None, Some("a = 2\n"), Some("a = 4\n")] {
-            // Content equal to the recorded copy would be accepted, "a = 3" is neither.
             assert!(persist(&f.store, path, text).is_err(), "{text:?}");
             assert_eq!(fs::read_to_string(path).unwrap(), "a = 3\n");
         }

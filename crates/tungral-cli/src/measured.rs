@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Compares PCR 11 with what systemd-stub and systemd-pcrphase of systemd 257 extend for one UKI.
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -8,12 +7,10 @@ use std::{
 };
 use tungral_kernel::read;
 
-/// The sections that the stub measures, in its order. `.pcrsig` is not measured.
 const MEASURED: [&str; 12] = [
     ".linux", ".osrel", ".cmdline", ".initrd", ".ucode", ".splash", ".dtb", ".uname", ".sbat",
     ".pcrpkey", ".dtbauto", ".hwids",
 ];
-/// The phases that a running system has passed, each of them at most once and in this order.
 const PHASES: [&str; 4] = ["enter-initrd", "leave-initrd", "sysinit", "ready"];
 
 fn extend(pcr: [u8; 32], digest: &[u8]) -> [u8; 32] {
@@ -24,8 +21,6 @@ fn extend(pcr: [u8; 32], digest: &[u8]) -> [u8; 32] {
         .into()
 }
 
-/// PCR 11 after the stub. None for a file with several profiles or several sections of one
-/// name, of which the stub measures a selection that the file alone does not tell.
 fn stub_value(file: &Path, sections: &[(&str, u64, u64)]) -> Option<[u8; 32]> {
     let count = |name| sections.iter().filter(|s| s.0 == name).count();
     if count(".profile") > 0 || MEASURED.iter().any(|name| count(name) > 1) || count(".linux") == 0
@@ -49,7 +44,6 @@ fn stub_value(file: &Path, sections: &[(&str, u64, u64)]) -> Option<[u8; 32]> {
     Some(pcr)
 }
 
-/// True when `actual` follows from `stub` by some of the phases.
 fn reached(stub: [u8; 32], actual: [u8; 32]) -> bool {
     (0..1u8 << PHASES.len()).any(|chosen| {
         let value = PHASES
@@ -72,8 +66,6 @@ fn register(text: &str) -> Option<[u8; 32]> {
     Some(value)
 }
 
-/// Whether the measured image holds the sections of `file`, else why that was not compared.
-/// `measured_into` is the stub's `StubPcrKernelImage` variable.
 pub fn compare(
     file: &Path,
     sections: &[(&str, u64, u64)],
@@ -99,8 +91,6 @@ pub fn compare(
 mod tests {
     use super::*;
 
-    /// The expected values are those of `systemd-measure calculate` of systemd 257.13 for
-    /// sections that hold their own name followed by `-bytes`.
     #[test]
     fn the_value_is_that_of_systemd_measure() {
         let names = [".sbat", ".uname", ".initrd", ".cmdline", ".osrel", ".linux"];

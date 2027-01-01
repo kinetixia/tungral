@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Drive the serial console and monitor of a guest of boot-qemu.sh.
-
-boot-console.py SERIAL QMP SECONDS [PATTERN ACTION]...
-
-Each PATTERN is awaited in order. ACTION is text to type, followed by a newline, or
-"@wake", which presses the guest's power button until it resumes, or "@quit", which stops the guest.
-"""
 import json
 import socket
 import sys
@@ -28,8 +21,6 @@ def connect(path):
 
 
 def wake(serial, qmp, deadline):
-    """Press the power button until the kernel reports the resume. A press before the
-    system sleeps is consumed without effect."""
     seen = b""
     while b"suspend exit" not in seen and time.monotonic() < deadline:
         pause = time.monotonic() + 15

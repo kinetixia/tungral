@@ -1,10 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Everyday functions of the confined desktop services with their profiles enforced. Run only in a
-# clean disposable guest with the test kernel flag, as root. It needs a local user with UID 1000 and
-# Debian packages. Helper programs that Debian does not ship are not part of this repository.
-# Usage: desktop.sh [STEP...]. wifi_resume runs only when named and needs a hypervisor that wakes the guest.
-# Process lists are split into words on purpose, and wait_for evaluates its quoted conditions later.
 # shellcheck disable=SC2046,SC2016
 set -uo pipefail
 grep -qw 'tungral.test=1' /proc/cmdline || exit 77
@@ -13,7 +8,6 @@ out=${DESKTOP_LOG:-/var/log/tungral-desktop}
 mkdir -p "$out"
 user=$(id -nu 1000) || { echo 'FAIL preflight: a local account with UID 1000 is required'; exit 1; }
 home=$(getent passwd 1000 | cut -d: -f6)
-# Denials that leave the function working, one extended regular expression each.
 harmless=()
 
 need() {
@@ -31,7 +25,6 @@ wait_for() {
         sleep 1
     done
 }
-# Every process given must run under the label in enforce mode.
 confined() {
     local want="$1 (enforce)" pid got
     shift
@@ -46,7 +39,6 @@ as_user() {
     setpriv --reuid=1000 --regid=1000 --init-groups env -i PATH=/usr/bin:/bin HOME="$home" USER="$user" \
         XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus "$@"
 }
-# A login session of the test user on a free virtual terminal that runs the given command.
 session_start() {
     session_stop
     systemd-run --quiet --collect --unit=tg-desktop -p User="$user" -p PAMName=login -p TTYPath=/dev/tty9 \
@@ -110,7 +102,6 @@ step_nm_dhcp() {
     wait_for 30 has_addr eth7 10.77.0.
 }
 
-# The transient hostname comes from reverse DNS and a WireGuard peer is given by name.
 resolver_checks() {
     local static peer
     static=$(hostnamectl --static)
@@ -154,7 +145,6 @@ step_nm_changes() {
     nmcli -w 30 con up tg-port
     ip -br link show master tgbr0 | grep tgd1 >/dev/null
     nmcli con del tg-port tg-bridge
-    # NetworkManager runs ping before it reports the connection as active.
     local since
     since=$(date +%s)
     nmcli con mod tg-dhcp ipv4.may-fail no connection.ip-ping-addresses 10.77.0.1 connection.ip-ping-timeout 20
@@ -168,10 +158,8 @@ step_nm_changes() {
     nmcli general hostname "$name"
     echo 'resolver: as configured'
     resolver_checks
-    # The same with a plain /etc/resolv.conf that NetworkManager writes.
     if systemctl is-active --quiet systemd-resolved.service; then
         echo 'resolver: plain resolv.conf'
-        # Not local: the trap runs after the function has returned.
         link=$(readlink /etc/resolv.conf)
         trap 'rm -f /etc/NetworkManager/conf.d/zz-tg-plain.conf; ln -sfn "$link" /etc/resolv.conf
             systemctl start systemd-resolved.service; systemctl restart NetworkManager.service' EXIT
@@ -207,7 +195,7 @@ wifi_radios() {
             --dhcp-leasefile=/run/tgwl.leases --dhcp-range=10.66.0.50,10.66.0.60,1h -x /run/tgwl.pid
     fi
 }
-ap_config() { # SSID KEY_MANAGEMENT
+ap_config() {
     printf '%s\n' interface=wlan1 "ssid=$1" hw_mode=g channel=1 wpa=2 "wpa_key_mgmt=$2" rsn_pairwise=CCMP > /run/tg-hostapd.conf
     case $2 in
         SAE) printf 'sae_password=tg-passphrase-1\nieee80211w=2\n' >> /run/tg-hostapd.conf ;;
@@ -226,7 +214,6 @@ step_wifi() {
         nmcli -w 90 dev wifi connect "$ssid" password tg-passphrase-1
         wait_for 30 wifi_up
         confined tungral-NetworkManager $(pidof NetworkManager)
-        # The access point goes away and returns. NetworkManager reconnects on its own.
         ap_stop
         wait_for 90 wifi_down
         ap_start
@@ -237,13 +224,12 @@ step_wifi() {
 }
 
 wifi_setting() { nmcli -g "802-11-wireless-security.$2" con show uuid "$1"; }
-wifi_profile() { # NAME SETTING...
+wifi_profile() {
     local name=$1
     shift
     nmcli con add type wifi ifname wlan0 con-name "$name" ssid "$name" ipv4.method link-local ipv6.method link-local "$@" >/dev/null
     nmcli -g connection.uuid con show "$name"
 }
-# EC P-384 certificates, where the NetworkManager profile lets it read them.
 suite_b_ap() {
     local dir=/etc/NetworkManager/tg-sb name
     mkdir -p "$dir"
@@ -271,7 +257,6 @@ step_wifi_command() {
     uuid=$(wifi_profile tg-cmd wifi-sec.key-mgmt wpa-psk wifi-sec.psk tg-passphrase-1)
     wait_for 60 scanned tg-cmd
     nmcli -w 90 con up uuid "$uuid"
-    # A WPA2 association does not pass, and the preview changes nothing.
     ! tungral wifi --uuid "$uuid" --verify || return 1
     tungral wifi --uuid "$uuid" | grep -F 'key-mgmt: wpa-psk -> sae'
     [[ $(wifi_setting "$uuid" key-mgmt) == wpa-psk ]]
@@ -291,7 +276,6 @@ step_wifi_command() {
     ! tungral wifi --uuid "$uuid" --verify || return 1
     ap_stop
     nmcli con del uuid "$uuid"
-    # Open is refused. Enterprise keeps its key management.
     open=$(wifi_profile tg-open)
     ! tungral wifi --uuid "$open" --commit || return 1
     [[ -z $(wifi_setting "$open" key-mgmt) ]]
@@ -315,7 +299,6 @@ step_wifi_command() {
     rm -rf "$dir"
 }
 
-# NetworkManager renews by unicast through the output chain, so the shipped rules decide it.
 step_firewall_dhcp() {
     need NetworkManager nmcli dnsmasq ip nft
     local policy=/usr/local/share/tungral/configs/nftables/tungral.nft before
@@ -323,7 +306,6 @@ step_firewall_dhcp() {
     dhcp_connection
     before=$(requests)
     wait_for 100 renewed "$before"
-    # The same renewal does not reach the server without the client rule.
     sed '/udp sport 68 udp dport 67 accept/d' "$policy" | nft -f -
     before=$(requests)
     ! wait_for 75 renewed "$before" || return 1
@@ -338,8 +320,7 @@ portal_empty() { ! nft -n list set inet tungral portal_ifs | grep -F elements >/
 tunnel_loaded() { nft list chain inet tungral output | grep -F 'oifname != "wg0" drop' >/dev/null; }
 table_gone() { ! nft list table inet tungral >/dev/null 2>&1; }
 trial_open() { [[ -e /run/tungral-firewall-trial/restore.nft ]]; }
-# Without input there is no confirmation, so the command fails and the trial stays open.
-trial_begin() { # OPTION...
+trial_begin() {
     ! tungral firewall --commit --allow-blocked-sources --trial "${minutes:-30}" "$@" || return 1
     trial_open
 }
@@ -355,8 +336,6 @@ step_firewall() {
     ip link add tgp type dummy && ip link set tgp up
     nft delete table inet tungral 2>/dev/null || true
     tungral firewall --commit --persist --allow-blocked-sources
-    # A portal exception that still runs is not brought back, and an account that goes offline
-    # during the trial stays offline.
     nft add element inet tungral portal_ifs '{ "tgp" timeout 30m }'
     trial_begin --tunnel
     tunnel_loaded
@@ -366,18 +345,15 @@ step_firewall() {
     ! tunnel_loaded || return 1
     portal_empty
     offline_has "$uid"
-    # One that comes back online during the trial is not taken offline by the earlier table.
     trial_begin
     tungral firewall --online tgoff
     trial_end
     ! offline_has "$uid" || return 1
-    # No earlier table: the saved policy takes its place while an account is offline.
     nft delete table inet tungral
     trial_begin
     tungral firewall --offline tgoff
     trial_end
     offline_has "$uid"
-    # The set comes back with the saved policy, as at a boot.
     nft delete table inet tungral
     systemctl restart tungral-firewall.service
     offline_has "$uid"
@@ -386,13 +362,11 @@ step_firewall() {
     trial_begin
     trial_end
     table_gone
-    # Loading the saved policy ends the trial, and the saved rules stay.
     trial_begin --tunnel
     systemctl restart tungral-firewall.service
     ! trial_open || return 1
     trial_end
     ! tunnel_loaded || return 1
-    # A saved policy that does not load leaves the closed one, not the earlier table.
     cp "$saved" /run/tg-firewall.saved
     echo 'not nft' >> "$saved"
     nft delete table inet tungral
@@ -403,13 +377,11 @@ step_firewall() {
     cp /run/tg-firewall.saved "$saved"
     systemctl reset-failed tungral-firewall.service
     systemctl restart tungral-firewall.service
-    # Without the saved policy the earlier table returns.
     nft add rule inet tungral input tcp dport 9999 drop comment '"tg-own"'
     trial_begin --tunnel
     tungral firewall --no-persist
     trial_end
     nft list chain inet tungral input | grep -F tg-own >/dev/null
-    # Confirmed with the printed code.
     nft delete table inet tungral
     rm -f "$input"
     mkfifo "$input"
@@ -422,7 +394,6 @@ step_firewall() {
     exec 9>&-
     ! trial_open || return 1
     [[ $(systemctl show -P ActiveState tungral-firewall-trial.timer) == inactive ]]
-    # The timer restores after the caller was killed.
     nft delete table inet tungral
     tungral firewall --commit --allow-blocked-sources --trial 1 < "$input" > "$output" & pid=$!
     exec 9> "$input"
@@ -436,7 +407,7 @@ step_firewall() {
 }
 
 bt_paired() { busctl get-property org.bluez "/org/bluez/hci0/dev_${1//:/_}" org.bluez.Device1 Paired | grep true >/dev/null; }
-bt() { # COMMAND... each followed by the seconds to wait
+bt() {
     while [[ $# -gt 0 ]]; do
         echo "$1"
         sleep "$2"
@@ -469,7 +440,6 @@ step_bluetooth() {
 
 step_pipewire() {
     need pipewire wireplumber pw-play pw-record wpctl python3
-    # Without a sound card the loopback driver provides one.
     modprobe -q snd-aloop || true
     session_start sleep 1800
     as_user systemctl --user start pipewire.socket pipewire-pulse.socket wireplumber.service
@@ -574,7 +544,6 @@ step_wids() {
     confined tungral-wids $(pgrep -f '^/usr/local/bin/tungral-wids')
     cat /run/tungral-wids/hwsim0/status.json
     tungral status --json | grep -qF '"wids_status": "monitoring"'
-    # The status of the confined daemon reads the same evidence and the unit states.
     wait_for 30 eval 'busctl --system call io.github.kinetixia.Tungral1 /io/github/kinetixia/Tungral1 \
         io.github.kinetixia.Tungral1 Status | grep -F monitoring > /dev/null'
     systemctl kill -s STOP tungral-wids@hwsim0.service
@@ -590,7 +559,6 @@ panel_up() { wayland busctl --user status io.github.kinetixia.TungralPanel > /de
 step_panel() {
     need weston tungral-panel gdbus dbus-monitor rfkill
     weston_start
-    # The guest has no GPU, and the software GL renderer of Mesa crashes there, confined or not.
     wayland env GSK_RENDERER=cairo setsid /usr/local/bin/tungral-panel > "$out/panel.out" 2>&1 < /dev/null &
     wait_for 90 panel_up
     confined tungral-panel $(pgrep -u 1000 -f '/usr/local/bin/tungral-panel')
@@ -605,13 +573,10 @@ step_panel() {
     session_stop
 }
 
-# Time of the first journal line after $1 (seconds since the epoch) that matches $2.
 logged() {
     journalctl -b -o short-unix --no-pager --since "@${1%.*}" "${@:3}" |
         awk -v after="$1" -v text="$2" '$1 > after && index($0, text) && !found { found = $1 } END { if (found) print found; else exit 1 }'
 }
-# Not part of the default steps: nothing in the guest ends s2idle. The hypervisor has to send the
-# power key, for instance QMP system_powerdown, some time after the console shows the line below.
 step_wifi_resume() {
     wifi_radios
     ap_config tg-resume WPA-PSK
@@ -623,8 +588,6 @@ step_wifi_resume() {
     printf '[Sleep]\nSuspendState=freeze\n' > /run/systemd/sleep.conf.d/zz-tg.conf
     printf '[Login]\nHandlePowerKey=ignore\n' > /run/systemd/logind.conf.d/zz-tg.conf
     systemctl kill -s HUP systemd-logind.service
-    # cfg80211 stops an access point of this kernel at suspend. A sleep hook starts it again, before
-    # NetworkManager is told about the wake.
     local hook=/usr/lib/systemd/system-sleep/zz-tg-ap
     mkdir -p "${hook%/*}"
     printf '%s\n' '#!/bin/sh' '[ "$1" = post ] || exit 0' 'kill "$(cat /run/tg-hostapd.pid)"' \
@@ -689,10 +652,7 @@ sysctl -qw kernel.printk_ratelimit=0
 probe=/run/tungral-desktop.probe
 steps=("$@")
 [[ $# -gt 0 ]] || steps=(nm_dhcp nm_changes wifi wifi_command bluetooth pipewire xorg weston tungrald wids panel firewall firewall_dhcp)
-# Denials since boot, then proof that a refused access reaches the log that is read.
-# The probe of an earlier run of this script is not a finding.
 denied=$(dmesg | grep -vF "name=\"$probe\"" | new_denials)
-# head ends the pipe early, so the status of the pipeline says nothing here.
 if [[ $(dmesg | head -n 5) != *'Linux version'* ]]; then
     echo 'FAIL boot: the kernel log no longer starts at boot, denials are unknown'
     failed=1

@@ -9,7 +9,6 @@ LockPersonality=yes
 Type=oneshot
 User=tungral-attest
 SupplementaryGroups=tss
-# The monitor and `tungral status` read the result here. It holds the state and the TPM device path.
 RuntimeDirectory=tungral-attest
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes

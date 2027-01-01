@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Change the set of Tungral AppArmor profiles as one step, and undo the last such change.
-# install.sh runs "apply". "restore" is run by hand. DESTDIR names the file tree.
-# "keep", "putback" and "differs" save the loaded policy of profiles, load it again and compare.
 set -euo pipefail
 shopt -s nullglob
 export LC_ALL=C
@@ -31,14 +28,12 @@ load=no
 label() { if [[ $1 == tungral* ]]; then echo "$1"; else echo "tungral-$1"; fi; }
 loaded() { [[ $load == yes ]] && grep -qs "^$1 (" "$kernel"; }
 digest() { local sum; sum=$(sha256sum); echo "f:${sum%% *}"; }
-# The content of a path below the tree: absent, a link target or a file digest.
 state() {
     if [[ -L $dest$1 ]]; then echo "l:$(readlink "$dest$1")"
     elif [[ -e $dest$1 ]]; then digest <"$dest$1"
     else echo -; fi
 }
 
-# Directory in apparmorfs of a loaded profile. A child profile is named parent//child.
 slot() {
     local base=$policy rest=$1 part dir name found
     while :; do
@@ -53,7 +48,6 @@ slot() {
         base=$found/profiles rest=${rest#*//}
     done
 }
-# A loaded profile and its child profiles, parents first.
 family() {
     local dir name
     dir=$(slot "$1") || return 0
@@ -64,7 +58,6 @@ family() {
         family "$1//$name"
     done
 }
-# Hashes and mode of a loaded profile, with "-" for what the kernel does not show.
 fingerprint() {
     local dir file value line=
     dir=$(slot "$1") || { echo absent; return 0; }
@@ -76,9 +69,6 @@ fingerprint() {
     echo "${line% }"
 }
 
-# Save the loaded policy of the given profiles into $1, root only. The kernel keeps the binary
-# policy as it was loaded, which can differ from the profile file. A child profile has a binary of
-# its own, and one load can hold several profiles, so all of those are saved too.
 keep() {
     local dir=$1 label from name other shared=' '; shift
     local -a all=()
@@ -110,12 +100,10 @@ keep() {
     done
 }
 
-# Whether the saved policy of a label can be loaded in this boot.
 kept() {
     [[ -f $1/${2//\//%}.policy && -f $1/boot && $(<"$1/boot") == "$(<"$boot")" ]]
 }
 
-# The saved names of a profile and its child profiles, parents first.
 saved_family() {
     local name
     [[ -f $1/order ]] || return 0
@@ -124,7 +112,6 @@ saved_family() {
     done <"$1/order"
 }
 
-# Of the given profiles and their children, those that are not loaded as they were saved.
 differs() {
     local dir=$1 label name; shift
     for label in "$@"; do
@@ -138,7 +125,6 @@ differs() {
     done
 }
 
-# Load the saved policy of the given profiles and their children and compare hashes and mode.
 putback() {
     local dir=$1 label name failed=0; shift
     for label in "$@"; do
@@ -147,7 +133,6 @@ putback() {
             failed=1
             continue
         fi
-        # A replaced parent keeps the children that are loaded, so each one is replaced too.
         while read -r name; do
             apparmor_parser -B -r "$dir/${name//\//%}.policy" || { echo "Failed to load $name" >&2; failed=1; }
         done < <(saved_family "$dir" "$label")
@@ -163,8 +148,6 @@ putback() {
     return "$failed"
 }
 
-# Put back what a record holds. A path that differs from both sides of the record was changed by
-# someone else and stays. $1 is the record, $2 is "abort" for a run that did not finish.
 undo() {
     local dir=$1 why=$2 kind a b c d path file failed=0
     local -A before=() after=() verdict=()
@@ -183,7 +166,6 @@ undo() {
         elif [[ $a == "${after[$path]}" ]]; then verdict[$path]=revert
         else verdict[$path]=keep; echo "Kept $path, which was changed after the installer run."; fi
     done
-    # Two profiles for one program leave it unconfined.
     if [[ ${verdict[$base/tungral.Xorg]:-} == keep && -e $dest$base/tungral.Xorg ]]; then
         for path in "$base/disable/Xorg" "$record"; do
             [[ -z ${verdict[$path]:-} ]] || verdict[$path]=keep
@@ -279,7 +261,6 @@ restore() {
     echo 'Restored the profile state from before the recorded installer run.'
 }
 
-# A file that differs from what the installer recorded holds someone's text.
 keep_edit() {
     local name=$1 new=$2 path=$base/tungral.$1 current recorded sum saved
     [[ -f $dest$path && ! -L $dest$path ]] || return 0
@@ -336,7 +317,6 @@ apply() {
         [[ ! -f $manifest ]] || line=$(awk -v p="$1" '$3 == p { print $1 " " $2 }' "$manifest")
         changes+=("manifest $1 ${line:-- -}")
     }
-    # A staged tree has no kernel. Its record holds what a boot of that tree would load.
     holds() {
         local present=no off=$dest$base/disable/${2##*/}
         if [[ $load == yes ]]; then
@@ -395,8 +375,6 @@ apply() {
         exit 1
     fi
 
-    # Any exit before the end puts the earlier state back.
-    # The trap runs after this function's locals are gone.
     step='writing the profile set'
     abort() {
         trap - EXIT INT TERM HUP
@@ -412,7 +390,6 @@ apply() {
     trap abort EXIT
     trap 'exit 1' INT TERM HUP
 
-    # Debian's profile is unloaded before ours is loaded, so two never match at once.
     if [[ $disable_xorg == yes ]]; then
         step="disabling Debian's Xorg profile"
         mkdir -p "$dest$base/disable" "$dest${record%/*}"
@@ -421,18 +398,15 @@ apply() {
         if loaded Xorg; then apparmor_parser -R "$dest$base/Xorg"; fi
         echo "Disabled Debian's Xorg profile, which only logs, in favor of tungral.Xorg. --no-system-profiles restores it."
     fi
-    # Loaded profiles are replaced in place, so running programs stay confined.
     for name in "${add[@]}"; do
         step="installing tungral.$name"
         command install -Dm644 "$source/$name" "$dest$base/tungral.$name"
-        # A withdrawal by `apparmor activate` applied to the earlier text.
         rm -f -- "$dest$base/disable/tungral.$name"
         if [[ $load == yes ]]; then
             step="loading tungral.$name"
             apparmor_parser -r -T "$dest$base/tungral.$name"
         fi
     done
-    # Removal comes after every load, because an unloaded profile cannot be given back to a process.
     for name in "${drop[@]}"; do
         step="removing tungral.$name"
         path=$dest$base/tungral.$name
@@ -463,9 +437,7 @@ apply() {
         fi
     done
     step='saving the record of earlier profiles'
-    # Unchanged files can still replace a loaded policy that differed from them.
     if [[ $load == yes && -n $(differs "$store.new/loaded" "${labels[@]}") ]]; then changed=yes; fi
-    # A run that changed nothing keeps the record of the last run that did.
     if [[ $changed == yes ]]; then
         rm -rf -- "$store"
         mv -- "$store.new" "$store"

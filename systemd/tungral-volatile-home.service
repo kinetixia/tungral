@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 [Unit]
 Description=Check the volatile home before anyone can log in
-# Installed in /etc, since /usr/local can be a file system of its own that is not mounted yet when
-# units are loaded. There a program that cannot be run fails this unit and stops the boot too.
 DefaultDependencies=no
 WantsMountsFor=/usr/local
 After=local-fs.target
@@ -11,7 +9,6 @@ Conflicts=shutdown.target
 ConditionKernelCommandLine=!tungral.recovery=1
 ConditionPathExists=|/etc/tungral/amnesia.conf
 ConditionPathIsSymbolicLink=|/etc/tungral/amnesia.conf
-# As for local-fs.target: the emergency console replaces the boot, which starts no login service.
 OnFailure=emergency.target
 OnFailureJobMode=replace-irreversibly
 
@@ -26,7 +23,6 @@ NoNewPrivileges=yes
 RestrictAddressFamilies=AF_UNIX
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
-# Without an emergency console the check holds the boot and does not return.
 TimeoutStartSec=infinity
 
 [Install]

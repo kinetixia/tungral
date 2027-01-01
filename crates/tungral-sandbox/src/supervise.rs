@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The main process of the transient unit. It ends with the sandbox or with the launcher,
-//! and systemd then kills whatever is left in the unit.
 
 use crate::outcome::{self, Failure, Outcome, Stage};
 use crate::project::{self, Identity};
@@ -26,17 +24,14 @@ use std::{
 };
 use tungral_kernel::Profile;
 
-/// A process named by pid and start time, so that a reused pid does not match.
 #[derive(Clone, Copy, Debug)]
 pub struct Process {
     pub pid: Pid,
     pub start: u64,
 }
 
-/// State letter and start time of a process.
 pub fn stat(pid: Pid) -> Result<(u8, u64)> {
     let stat = fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero()))?;
-    // The command name is in parentheses and may contain spaces.
     let mut fields = stat
         .rsplit_once(')')
         .context("Unexpected /proc stat format")?
@@ -47,7 +42,6 @@ pub fn stat(pid: Pid) -> Result<(u8, u64)> {
     state.zip(start).context("Unexpected /proc stat format")
 }
 
-// Job control stops the launcher. The sandbox must not run on meanwhile.
 fn stopped(pid: Pid) -> bool {
     matches!(stat(pid), Ok((b'T' | b't', _)))
 }
@@ -63,7 +57,6 @@ impl Process {
 
     fn watch(self) -> Result<OwnedFd> {
         let pidfd = pidfd_open(self.pid, PidfdFlags::empty()).context("The launcher has ended")?;
-        // Checked after opening, so the descriptor cannot refer to a later process.
         ensure!(stat(self.pid)?.1 == self.start, "The launcher has ended");
         Ok(pidfd)
     }
@@ -84,7 +77,6 @@ impl FromStr for Process {
     }
 }
 
-/// Where the project is bound inside the runtime directory for gVisor.
 pub const PINNED: &str = "project";
 
 #[derive(clap::Args)]
@@ -98,21 +90,18 @@ pub struct Supervise {
     project: Option<PathBuf>,
     #[arg(long, requires = "project")]
     identity: Option<Identity>,
-    /// Selects gVisor. The arguments after `--` then belong to it.
+    #[arg(help = "Selects gVisor. The arguments after `--` then belong to it")]
     #[arg(long)]
     runsc: Option<PathBuf>,
-    /// The launcher's runtime directory, removed here if the launcher cannot.
+    #[arg(help = "The launcher's runtime directory, removed here if the launcher cannot")]
     #[arg(long)]
     bundle: Option<PathBuf>,
     #[arg(last = true, required = true)]
     args: Vec<OsString>,
 }
 
-// Host tasks of runsc itself, gofer and the mount helper. About 45 were measured with 8 CPUs,
-// growing by less than one per CPU.
 const RUNTIME_TASKS: u32 = 128;
 
-/// The task limit of a gVisor unit.
 pub fn gvisor_tasks(p: &Profile) -> u32 {
     p.tasks.saturating_add(RUNTIME_TASKS)
 }
@@ -122,17 +111,13 @@ fn verify_limits(group: &Path, p: &Profile) -> Result<()> {
     tungral_kernel::cgroup::limits(group, memory, p.tasks.into())
 }
 
-// Another process of the account can change the limits of a running unit.
 const RECHECK: Duration = Duration::from_secs(1);
 
-/// Reports writes to the limit files, so that a value that is raised and set back before the
-/// next periodic check is still read.
 fn watch_limits(group: &Path) -> Result<OwnedFd> {
     let events = inotify::init(inotify::CreateFlags::CLOEXEC | inotify::CreateFlags::NONBLOCK)
         .context("Cannot watch the limits")?;
     for file in ["memory.max", "pids.max", "memory.swap.max", "memory.events"] {
         match inotify::add_watch(&events, group.join(file), inotify::WatchFlags::MODIFY) {
-            // A missing file is judged by `verify_limits`.
             Ok(_) | Err(Errno::NOENT) => {}
             Err(e) => bail!("Cannot watch {file}: {e}"),
         }
@@ -140,7 +125,6 @@ fn watch_limits(group: &Path) -> Result<OwnedFd> {
     Ok(events)
 }
 
-/// Why the kernel killed a process of the unit for lack of memory, if it did.
 fn out_of_memory(events: &str, memory_mib: u32) -> Option<String> {
     let count = |name: &str| {
         events
@@ -148,7 +132,6 @@ fn out_of_memory(events: &str, memory_mib: u32) -> Option<String> {
             .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))
             .and_then(|value| value.parse::<u64>().ok())
     };
-    // `oom` counts the times this limit was the one reached, `oom_kill` also other causes.
     count("oom_kill").filter(|&kills| kills > 0)?;
     Some(if count("oom").is_some_and(|reached| reached > 0) {
         format!("The memory limit of {memory_mib} MiB was reached")
@@ -163,8 +146,6 @@ fn memory_failure(group: &Path, p: &Profile) -> Result<Option<String>> {
     Ok(out_of_memory(&events, p.memory_mib))
 }
 
-/// Children inherit the score. With the highest one the kernel picks a process of the sandbox
-/// before the supervisor. Should it still pick the supervisor, the unit ends with it.
 fn spawn_as_first_victim(command: &mut Command) -> Result<std::io::Result<Child>> {
     const SCORE: &str = "/proc/self/oom_score_adj";
     let own = fs::read_to_string(SCORE).context("Cannot read the out of memory score")?;
@@ -254,8 +235,6 @@ pub fn bwrap(
     c
 }
 
-// runsc takes mount sources as paths. A private mount namespace binds the checked
-// descriptor to a fixed path first, so renaming the original has no effect.
 fn gvisor(
     runsc: &Path,
     pin: Option<(RawFd, PathBuf)>,
@@ -274,8 +253,6 @@ fn gvisor(
         }
         None => Command::new(runsc),
     };
-    // The unprivileged runtime cannot modify the root cgroup. The limits of the
-    // enclosing unit were verified instead.
     c.arg("--ignore-cgroups");
     if let Some(bundle) = bundle {
         c.arg("--log")
@@ -298,11 +275,9 @@ fn code(status: ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
-/// Run the sandbox, record what happened and return its exit status.
 pub fn supervise(args: Supervise) -> Result<i32> {
     let mut stage = Stage::Setup;
     let result = confined(&args, &mut stage);
-    // The directory is gone if the launcher ended.
     if let Some(dir) = args.bundle.as_deref().filter(|dir| dir.is_dir()) {
         match &result {
             Ok(outcome) => outcome.write(dir)?,
@@ -372,8 +347,6 @@ fn confined(args: &Supervise, stage: &mut Stage) -> Result<Outcome> {
             bwrap(&p, &std::env::current_exe()?, fd, report, &args.args)
         }
     };
-    // The sandbox gets a cgroup of its own, which can be frozen while this process runs on.
-    // It inherits the group of its parent, so the supervisor enters it for the spawn.
     *stage = Stage::Cgroup;
     let inner = group.join("sandbox");
     fs::create_dir(&inner).context("Cannot create the sandbox cgroup")?;
@@ -398,9 +371,7 @@ fn confined(args: &Supervise, stage: &mut Stage) -> Result<Outcome> {
             Err(Errno::INTR) => continue,
             Err(e) => bail!("Cannot watch the sandbox: {e}"),
         }
-        // Checked before the exit of the runtime, which the same kill can cause.
         if let Some(reason) = memory_failure(&group, &p)? {
-            // Ends every process of the sandbox at once, so that none goes on alone.
             fs::write(inner.join("cgroup.kill"), "1").context("Cannot end the sandbox")?;
             child.wait()?;
             *stage = Stage::Runtime;

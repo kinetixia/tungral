@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Read which programs AppArmor profiles attach to, from the policy files and the loaded policy.
 
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -11,7 +10,6 @@ use std::{
 
 const POLICY: &str = "etc/apparmor.d";
 const LOADED: &str = "sys/kernel/security/apparmor/policy/profiles";
-// Package and editor leftovers that apparmor_parser does not load.
 const SKIPPED: [&str; 12] = [
     ".dpkg-new",
     ".dpkg-old",
@@ -28,24 +26,18 @@ const SKIPPED: [&str; 12] = [
 ];
 const LIMIT: usize = 4096;
 
-/// A top-level profile header in a policy file.
 #[derive(Debug)]
 pub struct Declared {
     pub name: String,
-    /// Path globs without variables or alternations. Empty when nothing attaches by path.
     pub patterns: Vec<String>,
-    /// Location of the file, relative to the root that was searched.
     pub file: String,
-    /// Listed in `disable/`, so the boot loader skips the file.
     pub disabled: bool,
 }
 
-/// A top-level profile held by the kernel.
 #[derive(Debug)]
 pub struct Loaded {
     pub name: String,
     pub mode: String,
-    /// `None` when the kernel does not print the attachment.
     pub patterns: Option<Vec<String>>,
 }
 
@@ -80,7 +72,6 @@ enum Token {
     Close,
 }
 
-/// Split one line into words and block braces. Braces inside a word are alternations.
 fn tokens(line: &str, depth: &mut usize, word: &mut String, out: &mut Vec<Token>) {
     let mut quoted = false;
     let mut chars = line.chars();
@@ -172,7 +163,6 @@ struct Reader<'a> {
     root: &'a Path,
     variables: BTreeMap<String, Vec<String>>,
     included: BTreeSet<PathBuf>,
-    /// Profile names with their unexpanded attachments.
     headers: Vec<(String, Option<String>)>,
 }
 
@@ -187,7 +177,6 @@ impl Reader<'_> {
         let files = match fs::metadata(&path) {
             Ok(m) if m.is_dir() => entries(&path)?,
             Ok(_) => vec![path],
-            // A staging tree can lack distribution includes. Unset variables then match anything.
             Err(e) if missing(&e) && (optional || self.root != Path::new("/")) => return Ok(()),
             Err(e) => return Err(e).with_context(|| format!("Cannot include {}", path.display())),
         };
@@ -269,10 +258,8 @@ impl Reader<'_> {
     }
 }
 
-// Variables can name themselves. Past these bounds the pattern matches any path.
 const EXPANDED: usize = 8192;
 
-/// Replace variables with alternations. An unset variable matches any path.
 fn substitute(pattern: &str, variables: &BTreeMap<String, Vec<String>>, depth: usize) -> String {
     let mut budget = LIMIT;
     replace(pattern, variables, depth, &mut budget).unwrap_or_else(|| "**".into())
@@ -311,7 +298,6 @@ fn replace(
     (out.len() <= EXPANDED).then_some(out)
 }
 
-/// Expand `{a,b}` groups. Returns `None` when the result would be too large.
 fn alternatives(pattern: &str, out: &mut Vec<String>) -> Option<()> {
     let bytes = pattern.as_bytes();
     let (mut depth, mut start, mut commas, mut i) = (0, 0, Vec::new(), 0);
@@ -341,7 +327,6 @@ fn alternatives(pattern: &str, out: &mut Vec<String>) -> Option<()> {
         }
         i += 1;
     }
-    // Repeated separators collapse, as in the parser.
     let mut path = pattern.to_owned();
     while path.contains("//") {
         path = path.replace("//", "/");
@@ -358,7 +343,6 @@ fn expand(pattern: &str) -> Vec<String> {
     out
 }
 
-/// Match a glob without alternations: `*` and `?` stop at `/`, `**` does not.
 pub fn matches(pattern: &str, path: &str) -> bool {
     fn glob(p: &[u8], s: &[u8], failed: &mut BTreeSet<(usize, usize)>) -> bool {
         if failed.contains(&(p.len(), s.len())) {
@@ -410,12 +394,10 @@ pub fn matches(pattern: &str, path: &str) -> bool {
     glob(pattern.as_bytes(), path.as_bytes(), &mut BTreeSet::new())
 }
 
-/// Whether a pattern names exactly one path.
 pub fn literal(pattern: &str) -> bool {
     !pattern.contains(['*', '?', '['])
 }
 
-/// The expanded attachments of one policy text. Includes are read below `root`.
 pub fn attachments(policy: &str, root: &Path) -> Result<Vec<String>> {
     let mut reader = Reader {
         root,
@@ -432,7 +414,6 @@ pub fn attachments(policy: &str, root: &Path) -> Result<Vec<String>> {
         .collect())
 }
 
-/// Every top-level profile in the policy directory under `root`.
 pub fn declared(root: &Path) -> Result<Vec<Declared>> {
     let dir = root.join(POLICY);
     let disabled: BTreeSet<_> = entries(&dir.join("disable"))?
@@ -472,14 +453,12 @@ pub fn declared(root: &Path) -> Result<Vec<Declared>> {
     Ok(result)
 }
 
-/// Top-level profiles that the kernel reports under `root`.
 pub fn loaded(root: &Path) -> Result<Vec<Loaded>> {
     let mut result = Vec::new();
     for dir in entries(&root.join(LOADED))? {
         let field = |name: &str| fs::read_to_string(dir.join(name)).map(|s| s.trim().to_owned());
         let (name, mode, attach) = match (field("name"), field("mode"), field("attach")) {
             (Ok(name), Ok(mode), Ok(attach)) => (name, mode, attach),
-            // The profile was removed while the list was read.
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) if missing(&e) => continue,
             (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                 return Err(e).with_context(|| format!("Cannot read {}", dir.display()));
@@ -503,7 +482,6 @@ pub fn loaded(root: &Path) -> Result<Vec<Loaded>> {
 mod tests {
     use super::*;
 
-    // A denied read makes the audit report a setting that is in place as missing.
     #[test]
     fn confined_programs_can_read_every_audited_sysctl() {
         let policies = [

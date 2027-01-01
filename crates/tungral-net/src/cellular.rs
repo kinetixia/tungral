@@ -12,7 +12,6 @@ struct Observation {
     known_plmn: bool,
 }
 
-// Input from a local modem decoder excludes subscriber numbers.
 pub fn inspect(data: &str) -> Result<Vec<&'static str>> {
     ensure!(data.len() <= 1024, "Observation too large");
     let o: Observation = serde_json::from_str(data)?;

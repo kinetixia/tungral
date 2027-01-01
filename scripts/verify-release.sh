@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Accepts a release directory only with a signature of the named key over exactly its files.
 set -euo pipefail
 export LC_ALL=C
 usage='Usage: verify-release.sh directory full-fingerprint version [revision]'
@@ -25,7 +24,6 @@ present=$(find . -mindepth 1 ! -name SHA256SUMS ! -name SHA256SUMS.asc ! -name S
 [[ $listed == "$present" ]] || fail "the files differ from the list: $(diff <(echo "$listed") <(echo "$present") | grep '^[<>]' | tr '\n' ' ')"
 [[ -z $(find . -mindepth 1 ! -type f -print -quit) ]] || fail 'there is an entry that is not a regular file'
 sha256sum --check --strict --quiet SHA256SUMS || fail 'a file was changed'
-# The signed names and revision tell an earlier release apart from the expected one.
 [[ -f tungral-$version-source.tar.gz ]] || fail "this is not version $version"
 if [[ $# == 4 ]]; then [[ $(cat REVISION) == "$4" ]] || fail 'this is another revision'; fi
 echo "Verified version $version, revision $(cat REVISION), signed by $fingerprint"

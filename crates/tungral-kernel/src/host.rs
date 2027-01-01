@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Read-only observations for `doctor`. They carry no points.
 use super::{SYSCTL, meets, probe, read};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, process::Command};
@@ -7,11 +6,8 @@ use std::{collections::BTreeMap, fs, io::ErrorKind, path::Path, process::Command
 const PERSISTED: &str = "/etc/sysctl.d/99-tungral.conf";
 const MODULE_RULES: &str = "/etc/modprobe.d/60-tungral.conf";
 
-/// Each key with the value that applies at boot and the file that gives it.
 type Saved = BTreeMap<String, (String, String)>;
 
-/// Parse `systemd-analyze cat-config`, which lists the files in the order in which they apply.
-/// Glob keys are left out: an explicit assignment always wins over them.
 fn parse(listing: &str) -> Saved {
     let mut values = BTreeMap::new();
     let mut file = "";
@@ -47,12 +43,10 @@ fn configured() -> Option<Saved> {
     saved
 }
 
-/// The value of one key that applies at boot, if a saved file names it.
 pub(crate) fn configured_value(key: &str) -> Option<String> {
     configured()?.remove(key).map(|(value, _)| value)
 }
 
-/// Saved values that another file replaces with a weaker one.
 fn replaced(written: &str, saved: &Saved) -> Vec<String> {
     written
         .lines()
@@ -69,8 +63,6 @@ fn replaced(written: &str, saved: &Saved) -> Vec<String> {
         .collect()
 }
 
-/// Saved sysctls that do not apply at boot. None when that cannot be determined. An absent
-/// saved file gives an empty list.
 pub fn sysctl_overrides() -> Option<Vec<String>> {
     match fs::read_to_string(PERSISTED) {
         Ok(text) => Some(replaced(&text, &configured()?)),
@@ -79,7 +71,6 @@ pub fn sysctl_overrides() -> Option<Vec<String>> {
     }
 }
 
-/// What `modprobe` would do for one module, as the last line of its answer says it.
 fn blocked(answer: &str) -> Result<(), String> {
     match answer.lines().last().map(str::trim) {
         Some("install /bin/false") => Ok(()),
@@ -87,7 +78,6 @@ fn blocked(answer: &str) -> Result<(), String> {
     }
 }
 
-/// Modules of the installed rules that `modprobe` would still load. None when it cannot say.
 pub fn module_overrides() -> Option<Vec<String>> {
     let text = match fs::read_to_string(MODULE_RULES) {
         Ok(text) => text,
@@ -118,7 +108,6 @@ pub fn module_overrides() -> Option<Vec<String>> {
     Some(found)
 }
 
-/// Keys whose live value meets the baseline although no sysctl.d file sets such a value.
 fn unsaved(sys: &Path, saved: &Saved) -> Vec<String> {
     let number = |text: &str| text.parse::<u64>().ok();
     SYSCTL
@@ -133,7 +122,6 @@ fn unsaved(sys: &Path, saved: &Saved) -> Vec<String> {
         .collect()
 }
 
-/// `null` stands for a value that cannot be read.
 fn exposure(sys: &Path) -> Value {
     let number = |name: &str| read(sys.join(name))?.parse::<u64>().ok();
     let clone = number("kernel/unprivileged_userns_clone");
@@ -147,7 +135,6 @@ fn exposure(sys: &Path) -> Value {
     })
 }
 
-/// A `null` list stands for a configuration that cannot be read.
 pub fn report() -> Value {
     let saved = configured();
     let sys = Path::new("/proc/sys");

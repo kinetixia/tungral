@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Remove what install.sh wrote, as its manifest lists it.
 set -euo pipefail
 export LC_ALL=C
 # shellcheck source-path=SCRIPTDIR source=record.sh
@@ -34,8 +33,6 @@ attempt() {
     "$@" || { echo "Failed: $*" >&2; failed=yes; }
 }
 
-# A step that leaves something enforcing ends the run before any file is removed, so that the
-# tools to switch it off stay.
 require() {
     "$@" && return
     echo "Failed: $*" >&2
@@ -43,7 +40,6 @@ require() {
     exit 1
 }
 
-# Every change that was made after installation is undone here, while its tools still exist.
 undo_managed() {
     local cli=/usr/local/bin/tungral uid
     if [[ -e /run/tungral-mounts.json ]]; then
@@ -52,7 +48,6 @@ undo_managed() {
     if [[ -x /usr/sbin/nft ]] && /usr/sbin/nft list table inet tungral_egress &>/dev/null; then
         require "$cli" egress rollback --commit
     fi
-    # Offline accounts need the loaded and saved firewall policy, so they come first.
     if [[ -e /etc/tungral/offline ]]; then
         while read -r uid _; do
             [[ $uid == \#* || -z $uid ]] || require "$cli" firewall --online "$uid" </dev/null
@@ -64,7 +59,6 @@ undo_managed() {
     if compgen -G '/usr/local/share/applications/tungral-*.desktop' >/dev/null; then
         attempt "$cli" wrappers remove --commit
     fi
-    # A refused file is plain configuration that stays and is named. Removal goes on.
     if [[ -e /etc/default/grub.d/60-tungral.cfg ]]; then attempt "$cli" kernel-args --rollback; fi
     if [[ -e /etc/systemd/system/user@.service.d/60-tungral.conf || -e /etc/security/limits.d/60-tungral.conf ]] ||
         grep -qs '^# Managed by Tungral session-harden$' /etc/sysctl.d/50-coredump.conf; then
@@ -73,7 +67,6 @@ undo_managed() {
     if [[ -e /etc/modprobe.d/60-tungral.conf ]]; then attempt "$cli" module-harden --rollback; fi
     if [[ -e /etc/sysctl.d/99-tungral.conf ]]; then attempt "$cli" sysctl-persist --rollback; fi
     if [[ -e /etc/tungral/amnesia.conf ]]; then attempt "$cli" amnesia off; fi
-    # Needs NetworkManager. A profile that cannot be restored keeps its record.
     for uid in /var/lib/tungral/wifi/*.json; do
         [[ -e $uid ]] || continue
         uid=${uid##*/}
@@ -83,7 +76,6 @@ undo_managed() {
     if [[ -e /etc/tungral/firewall.nft ]]; then attempt "$cli" firewall --no-persist; fi
 }
 
-# Running user services and per account enablement. Both are changed as the account itself.
 stop_user_units() {
     local name home rest
     while IFS=: read -r name _ _ _ _ home rest; do
@@ -105,8 +97,6 @@ stop_units() {
             /usr/local/lib/systemd/system/*@.service)
                 require systemctl stop "${unit%.service}*.service"
                 require systemctl disable --no-warn "$unit" ;;
-            # Stopping the recovery service would end the console that may be running this script.
-            # The loader is stopped with its hooks, after everything else.
             /usr/local/lib/systemd/system/tungral-recovery.service | \
                 /usr/local/lib/systemd/system/tungral-lsm.service) ;;
             /usr/local/lib/systemd/system/*)
@@ -118,7 +108,6 @@ stop_units() {
     done < "$manifest"
 }
 
-# The pinned hooks stay attached without the loader, so they are detached while it still exists.
 detach_lsm() {
     if [[ -d /run/systemd/system && -e /usr/local/lib/systemd/system/tungral-lsm.service ]]; then
         require systemctl stop tungral-lsm.service
@@ -134,7 +123,6 @@ unchanged() {
     [[ ${sum%% *} == "$2" ]]
 }
 
-# Debian's Xorg profile comes back only after ours is gone, so that two never match at once.
 restore_xorg() {
     local link=$dest/etc/apparmor.d/disable/Xorg record=$dest/etc/tungral/xorg-profile-disabled
     local ours=$dest/etc/apparmor.d/tungral.Xorg sum
@@ -151,7 +139,6 @@ restore_xorg() {
     rm -f -- "$record"
 }
 
-# Whether the programs are gone, apart from changed ones that stay.
 uninstalled() {
     local item
     for item in tungral tungrald tungral-sandbox tungral-wids; do
@@ -173,7 +160,6 @@ if [[ -z $dest ]]; then
     else
         echo 'Warning: the removal cannot be recorded. --purge removes the log anyway.' >&2
     fi
-    # The commands that undo changes record on their own.
     record_unlock
     undo_managed
     if [[ -d /run/systemd/system ]]; then
@@ -217,9 +203,7 @@ while read -r kind value path; do
     esac
 done < "$manifest"
 
-# The record of an installer run that did not finish is not in the manifest.
 rm -rf -- "$dest/usr/local/share/tungral/profiles-previous.new"
-# Links that `tungral apparmor activate` makes when it withdraws a profile.
 rm -f -- "$dest"/etc/apparmor.d/disable/tungral.*
 if [[ $purge == yes ]]; then
     for path in "$dest"/var/lib/tungral/wifi/*.json; do
@@ -230,7 +214,6 @@ if [[ $purge == yes ]]; then
     rm -rf -- "$dest/etc/tungral" "$dest/var/lib/tungral"
     rm -f -- "$dest"/etc/apparmor.d/local/tungral*
 fi
-# An account that owns kept data stays, so that no later account inherits its files.
 if [[ -z $dest ]]; then
     for name in "${accounts[@]}"; do
         getent passwd "$name" >/dev/null || continue
@@ -243,7 +226,6 @@ if [[ -z $dest ]]; then
     done
 fi
 if (( ${#kept[@]} == 0 )) && [[ $failed == no ]]; then rm -f -- "$manifest"; fi
-# The manifest is sorted, so reverse order visits children before their parents.
 for (( i = ${#directories[@]} - 1; i >= 0; i-- )); do
     rmdir -- "$dest${directories[i]}" 2>/dev/null || true
 done
@@ -251,7 +233,6 @@ if [[ -z $dest && -d /run/systemd/system ]]; then
     attempt systemctl daemon-reload
     if systemctl is-active --quiet dbus.service; then attempt systemctl reload dbus.service; fi
 fi
-# The loaded firewall goes last, and only after a run without errors.
 if [[ -z $dest ]] && /usr/sbin/nft list table inet tungral >/dev/null 2>&1; then
     if [[ $failed == no ]]; then
         attempt /usr/sbin/nft delete table inet tungral

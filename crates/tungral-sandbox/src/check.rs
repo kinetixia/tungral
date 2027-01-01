@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Whether gVisor starts here: one launch of a trivial program through the code path of `run`,
-//! and the causes of a failed launch.
 
 use crate::{
     Unit, bundle, gvisor, kvm_available,
@@ -21,7 +19,6 @@ use std::{
 use tungral_kernel::{Profile, probe, selected, visible};
 
 const PROGRAM: &str = "/usr/bin/true";
-/// systemd ends the unit after this, whatever happens to the caller.
 const UNIT_SECONDS: u32 = 60;
 const CLIENT: Duration = Duration::from_secs(75);
 const DETAIL: u64 = 4096;
@@ -109,8 +106,6 @@ fn restriction(scope: Option<&str>, lsms: Option<&str>, mode: Option<&str>) -> O
     }
 }
 
-/// Whether the kernel denies ptrace attach to this account, as far as an ordinary user can read
-/// it. The pinned links need root, so the fresh report of the loader stands for them.
 pub fn ptrace_attach_restricted() -> Option<bool> {
     let report = Path::new("/run/tungral-lsm/status.json");
     let fresh = fs::metadata(report).ok().is_some_and(|meta| {
@@ -137,8 +132,6 @@ pub fn ptrace_attach_restricted() -> Option<bool> {
     )
 }
 
-/// A single message never decides between causes: the stage, the platform and what can be read
-/// about the policy are weighed with it.
 pub fn cause(failure: &Failure, systrap: bool, attach: Option<bool>) -> Cause {
     match failure.stage {
         Stage::Limits => Cause::Limits,
@@ -216,7 +209,6 @@ fn launch(p: &Profile, runsc: &Path) -> Result<Launch> {
         .recv_timeout(Duration::from_secs(2))
         .unwrap_or_default();
     let outcome = Outcome::read(dir.path());
-    // At its own limit systemd ends the whole unit, so nothing is recorded.
     let expired = outcome.is_none() && begin.elapsed() >= Duration::from_secs(UNIT_SECONDS.into());
     Ok(Launch {
         status: status.filter(|_| !expired),
@@ -249,7 +241,6 @@ fn judge(launch: Launch, systrap: bool, attach: Option<bool>) -> (&'static str, 
     }
 }
 
-/// `result` is `ok`, `failed` with a cause, or `not_tested` with the reason.
 pub fn check(profile: Option<&str>) -> Value {
     check_in(&runsc::DIRS, profile)
 }
@@ -381,7 +372,6 @@ mod tests {
     #[test]
     fn a_runsc_that_hangs_is_timed_out_and_not_unsupported() {
         let dir = tempfile::tempdir().unwrap();
-        // Written by another process, so that no open write descriptor fails the exec.
         let written = Command::new("/bin/sh")
             .args([
                 "-c",

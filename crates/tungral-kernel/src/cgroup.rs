@@ -1,16 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The limits a unit of this project must have in its cgroup v2 directory.
-//!
-//! Limits are hierarchical: a parent can only lower them. The unit's own value therefore
-//! bounds the effective one, and a controller that is not delegated shows as a missing file.
 
 use anyhow::{Context, Result, ensure};
 use std::{fs, io::ErrorKind, path::Path};
 
 const SWAPS: &str = "/proc/swaps";
 
-/// Fail unless `group` holds memory to `memory` bytes and tasks to `tasks` and keeps them out
-/// of swap. Without the swap controller no swap area may be active.
 pub fn limits(group: &Path, memory: u64, tasks: u64) -> Result<()> {
     limits_with(group, memory, tasks, Path::new(SWAPS))
 }
@@ -81,7 +75,6 @@ mod tests {
             assert!(check().is_err(), "{file}={weak}");
             fs::write(&path, strict).unwrap();
         }
-        // A stricter value than required is accepted.
         fs::write(dir.path().join("memory.max"), "4096").unwrap();
         check().unwrap();
         fs::remove_file(dir.path().join("pids.max")).unwrap();

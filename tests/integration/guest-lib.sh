@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # shellcheck shell=bash
-# Shared by guest-image.sh and boot-qemu.sh.
 
-# Units that wait for hardware or a network that a test guest does not have, plus the ones named.
-mask_units() { # root, extra units...
+mask_units() {
     local root=$1 unit
     shift
     mkdir -p "$root/etc/systemd/system"
@@ -13,7 +11,6 @@ mask_units() { # root, extra units...
         ln -sfn /dev/null "$root/etc/systemd/system/$unit"
     done
 }
-# /proc, /dev and /sys for commands run in a tree. Call only inside a private mount namespace.
 tree_mounts() {
     mount -t proc proc "$1/proc"
     mount --rbind /dev "$1/dev"

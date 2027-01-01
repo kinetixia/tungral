@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MPL-2.0
-"""Run the boot generator and the runtime directory helper against fixtures in private namespaces."""
 import os
 from pathlib import Path
 import shutil
@@ -31,8 +30,6 @@ NO_WRITE = "could not write"
 INCOMPLETE = "does not match the volatile storage active in this boot"
 SOURCE = "tungral-volatile"
 ROOT_ONLY = "only real root can give a tmpfs or a file to another user"
-# The fixtures replace /etc, /usr/local, the command line and the cgroup tree for this process
-# tree only. Paths stay relative to the fixture because live mounts may cover /tmp.
 SANDBOX = r"""
 set -eu
 base=$1 scripts=$2 early=$3 live=$4
@@ -58,7 +55,6 @@ status=0
 if [[ -n $early ]]; then cp -a early/. result/; fi
 echo "$status" > status
 """
-# /run is replaced too, so the helper only ever sees an empty /run/user of its own.
 LOGIN = r"""
 set -eu
 base=$1 premounted=$2
@@ -97,7 +93,6 @@ def tree(root):
 
 
 class Host:
-    """One fixture filesystem. Files created here appear root-owned inside the namespace."""
 
     def __init__(self, base, text=None, cmdline="quiet", passwd=PASSWD, wipe=True):
         self.base = base
@@ -111,7 +106,6 @@ class Host:
                        base / "cgroup", base / "scripts"):
             folder.mkdir(parents=True)
         self.live = []
-        # Debian resolves awk through /etc, which the fixture replaces.
         (self.etc / "alternatives/awk").symlink_to("/usr/bin/mawk")
         (self.etc / "passwd").write_text(passwd)
         (base / "cmdline").write_text(cmdline + "\n")
@@ -140,7 +134,6 @@ class Host:
         (self.base / "cgroup/user.slice").mkdir()
 
     def enter(self, command, early=""):
-        # Real root needs no user namespace and can then mount a tmpfs for another UID.
         namespace = MOUNTNS if os.geteuid() == 0 else USERNS
         done = subprocess.run(
             [*namespace, "bash", "-c", SANDBOX, "sandbox", self.base, GENERATOR.parent, early,
@@ -191,7 +184,6 @@ class Generator(unittest.TestCase):
         self.assertEqual((tree(host.normal), tree(host.late)), ({}, {}))
 
     def assert_set(self, done, home=None, reason=None):
-        """home is (name, uid, gid). reason is a fragment of the degraded sentence."""
         mounts = {"tmp.mount": ("/tmp", "mode=1777,size=25%%"),
                   "var-tmp.mount": ("/var/tmp", "mode=1777,size=15%%"),
                   "run-user.mount": ("/run/user", "mode=0755,size=10%%")}
@@ -368,7 +360,6 @@ class Generator(unittest.TestCase):
         self.assertEqual(tree(host.normal), before)
 
     def test_occupied_early_path(self):
-        # systemd-debug-generator puts masks in the early directory.
         for name, link in (("tmp.mount", "/dev/null"), ("run-user.mount", "/dev/null"),
                            (TARGET, "/nonexistent"), (ACTIVATION, "/dev/null"),
                            ("local-fs.target.requires", None), (DROP_IN, "/dev/null"),
@@ -429,7 +420,6 @@ class Generator(unittest.TestCase):
         self.assertEqual(self.sweep("nr_inodes", "broken\n", reason=BAD_CONFIG), every)
 
     def test_block_exhaustion(self):
-        # Symlinks and directories need no data block, so the marker always fits here.
         every = {"marker", "complete"}
         self.assertEqual(self.sweep("nr_blocks", config("alice 1000 1001"), home=("alice", 1000, 1001)), every)
         self.assertEqual(self.sweep("nr_blocks", "broken\n", reason=BAD_CONFIG), every)
@@ -440,7 +430,6 @@ class Generator(unittest.TestCase):
         self.assert_marker(done, reason)
 
     def booted(self, spec="none", home=None, passwd=PASSWD):
-        """A boot's generator run, followed by its mounts and a login."""
         host = self.host(config(spec), passwd=passwd)
         boot = host.run()
         host.mount_volatile(home)
@@ -467,7 +456,6 @@ class Generator(unittest.TestCase):
         self.assert_same(host.reload(), boot)
         host.write(config(boot=BOOT))
         self.assert_same(host.reload(), boot)
-        # A home requested only now waits for the reboot and is not a degraded state.
         host.write(config("alice 1000 1001", boot=BOOT))
         self.assert_same(host.reload(), boot)
 
@@ -543,7 +531,6 @@ class Generator(unittest.TestCase):
         self.assert_set(host.reload(), home, reason=INCOMPLETE)
         host.cfg.unlink()
         self.assert_same(host.reload(), boot)
-        # The kernel omits uid= and gid= from the options when they are 0.
         host = self.host()
         host.mount("/home/alice", "mode=0700,uid=1000")
         host.log_in()
@@ -573,7 +560,6 @@ class Generator(unittest.TestCase):
         self.assertEqual(set(outcomes), set(order))
 
     def test_scrub_runs_after_unmount(self):
-        # Mounts are ordered after the scrub unit, so shutdown unmounts them before its ExecStop.
         unit = dict(line.split("=", 1) for line in WIPE.read_text().splitlines() if "=" in line)
         self.assertIn("local-fs.target", unit["Before"].split())
         self.assertNotIn("local-fs.target", unit.get("After", "").split())
@@ -590,7 +576,6 @@ class Generator(unittest.TestCase):
         (host.etc / "passwd").write_text(PASSWD)
         self.assert_set(host.run(), ("alice", 1000, 1001))
         (host.early / MARKER).write_text(marker)
-        # /usr/local on its own partition, which RequiresMountsFor= puts ahead of the scrub unit.
         (host.early / "usr-local.mount").write_text(
             "[Unit]\nBefore=local-fs.target\n\n[Mount]\nWhat=/dev/vdz9\nWhere=/usr/local\nType=ext4\n")
         (host.early / "local-fs.target.requires/usr-local.mount").symlink_to("../usr-local.mount")
@@ -604,8 +589,6 @@ class Generator(unittest.TestCase):
         self.assertEqual(done.returncode, 0, output)
         self.assertNotIn("ordering cycle", output)
         self.assertNotIn("tungral", output)
-        # The check above means nothing unless real cycles are reported: the previous
-        # ordering of the scrub unit, and a /usr/local that waits for a volatile mount.
         for unit, after in (("tungral-memory-wipe.service", "local-fs.target"),
                             ("usr-local.mount", "tmp.mount")):
             with self.subTest(unit=unit, after=after):
@@ -618,7 +601,6 @@ class Generator(unittest.TestCase):
 
 
 def noswap_refused():
-    """The kernel accepts noswap only outside user namespaces, so it needs real root."""
     probe = subprocess.run([*MOUNTNS, "mount", "-t", "tmpfs", "-o", "noswap", "tmpfs", "/mnt"],
                            capture_output=True, text=True, timeout=20)
     return probe.stderr.strip() if probe.returncode else ""
@@ -657,7 +639,6 @@ class UserRuntime(unittest.TestCase):
                 self.assertEqual((done.entries, done.mounts), ([], []))
 
     def test_unknown_uid(self):
-        # getent truncates the second number to 0 and would answer with the root row.
         for uid in ("4242", "4294967296"):
             with self.subTest(uid=uid):
                 done = self.login(uid)

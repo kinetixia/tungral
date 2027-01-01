@@ -12,10 +12,8 @@ use tungral_kernel::deployment::{managed::PUBLISHED_SESSION, sessions};
 use tungral_kernel::{apparmor, host, probe, read};
 use tungral_net::lsm;
 
-/// Exit status of `doctor` and `status` when `errors` names a check that could not be made.
 pub const INCOMPLETE: i32 = 3;
 
-/// The output of a helper that ended well within its limit.
 pub fn command(tool: &str, args: &[&str]) -> Option<String> {
     let mut command = Command::new(tool);
     let out = probe::bounded(command.args(args).env("LC_ALL", "C"), probe::HELPER).ok()?;
@@ -24,7 +22,6 @@ pub fn command(tool: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// Append the failed checks of the enclosing report to those the report already lists.
 pub fn add_errors(report: &mut Value, errors: Vec<Value>) -> bool {
     let mut all = report["errors"].as_array().cloned().unwrap_or_default();
     all.extend(
@@ -53,7 +50,6 @@ fn unit_properties(text: &str) -> Value {
         "restarts":get("NRestarts").and_then(|n| n.parse::<u64>().ok())})
 }
 
-/// The state of the loader's unit, null when systemd cannot be asked.
 pub fn lsm_service() -> Value {
     let shown = command(
         "/usr/bin/systemctl",
@@ -74,17 +70,14 @@ pub fn lsm_service() -> Value {
     shown.map_or(Value::Null, |text| unit_properties(&text))
 }
 
-/// What the kernel holds. Needs root and is None when it cannot be read.
 pub fn lsm_pins() -> Option<String> {
     let pins = command("/usr/local/libexec/tungral/tungral-monitor", &["--verify"]);
-    // Without root the pins are unknown by design, which the warnings say.
     if pins.is_none() && lsm::installed() && rustix::process::geteuid().is_root() {
         probe::failed("lsm_pins", "the pinned BPF LSM links cannot be verified");
     }
     pins
 }
 
-/// What the kernel holds decides, the loader's report and unit only say whether it is current.
 pub fn lsm_evidence(state: &Value) -> Value {
     let service = lsm_service();
     let mut evidence = json!({"report":state["lsm"],"active_lsms":read("/sys/kernel/security/lsm"),
@@ -102,15 +95,12 @@ fn loader_failing(service: &Value) -> bool {
         .is_some_and(|sub| sub.starts_with("auto-restart"));
     match service["active_state"].as_str() {
         Some("activating") => waiting || restarted,
-        // The unit runs a command after a failed attempt, before it waits for the next one.
         Some("deactivating") => service["result"].as_str().is_some_and(|r| r != "success"),
         state => state == Some("failed"),
     }
 }
 
-/// enforced, monitor, not_installed, degraded or unknown.
 pub fn lsm_state(evidence: &Value) -> &'static str {
-    // Without the pins a current report of monitor mode still shows that nothing is denied.
     let sampled = (evidence["report"]["mode"] == "monitor").then_some("monitor");
     lsm::state(
         bpf_listed(evidence),
@@ -120,7 +110,6 @@ pub fn lsm_state(evidence: &Value) -> &'static str {
     )
 }
 
-/// Include observed execution attempts even on a healthy loader.
 pub fn lsm_issues(evidence: &Value) -> Vec<&'static str> {
     if evidence["state"] == "degraded" {
         lsm_warnings(evidence, true)
@@ -131,7 +120,6 @@ pub fn lsm_issues(evidence: &Value) -> Vec<&'static str> {
     }
 }
 
-// Pinned links enforce without the loader. A loader that is gone is still named.
 fn service_warning(service: &Value) -> Option<&'static str> {
     match service["active_state"].as_str() {
         Some("active" | "reloading") => None,
@@ -222,7 +210,6 @@ fn helper_warning(status: &Value) -> Option<&'static str> {
     }
 }
 
-/// What the kernel reports about the TPM, as information. It does not tell what backs it.
 fn hardware() -> Value {
     let index = tungral_kernel::tpm_device()
         .and_then(|path| tungral_kernel::tpm_index(&path))
@@ -243,7 +230,6 @@ fn hardware() -> Value {
         "firmware_description":first(&["firmware_node/description","description"])})
 }
 
-/// Whether one of `ids` sessions is graphical. None when not every type was read.
 fn graphical(shown: &str, ids: usize, succeeded: bool) -> Option<bool> {
     let types: Vec<_> = shown
         .lines()
@@ -259,7 +245,6 @@ fn graphical(shown: &str, ids: usize, succeeded: bool) -> Option<bool> {
     }
 }
 
-/// One call lists the sessions and one reads the types of all of them.
 fn sessions() -> Value {
     let loginctl = |args: &[&str]| {
         let mut command = Command::new("/usr/bin/loginctl");
@@ -298,19 +283,19 @@ fn sessions() -> Value {
 
 #[derive(clap::Args)]
 pub struct Doctor {
-    /// Local account for the startup inventory. Defaults to the invoking sudo account.
+    #[arg(help = "Local account for the startup inventory. Defaults to the invoking sudo account")]
     #[arg(long)]
     account: Option<String>,
-    /// Unified kernel image to inspect for sections and signatures.
+    #[arg(help = "Unified kernel image to inspect for sections and signatures")]
     #[arg(long, default_value = "/boot/efi/EFI/Linux/tungral.efi")]
     uki: PathBuf,
-    /// Optional trusted certificate for sbverify.
+    #[arg(help = "Optional trusted certificate for sbverify")]
     #[arg(long)]
     cert: Option<PathBuf>,
-    /// Detached dm-verity hash tree to check with --image.
+    #[arg(help = "Detached dm-verity hash tree to check with --image")]
     #[arg(long, default_value = "/boot/tungral/root.verity")]
     verity: PathBuf,
-    /// Verify a detached tree against an image and the running roothash.
+    #[arg(help = "Verify a detached tree against an image and the running roothash")]
     #[arg(long)]
     image: Option<PathBuf>,
 }
@@ -361,14 +346,12 @@ fn scrub_warning(storage: &Value) -> Option<&'static str> {
         "skipped" => Some("The shutdown scrub of the previous boot was skipped for lack of memory"),
         "failed" => Some("The shutdown scrub of the previous boot failed"),
         "interrupted" => Some("The shutdown scrub of the previous boot did not finish"),
-        // Without volatile storage no scrub runs.
         "no_record" if storage["configured"] != true => None,
         "no_record" => Some("No record shows that a shutdown scrub ran in the previous boot"),
         _ => Some("The outcome of the previous shutdown scrub cannot be read"),
     }
 }
 
-/// A UKI is not rebuilt by a kernel package update.
 fn kernels() -> Value {
     let tool = "/usr/bin/linux-version";
     let newest = command(tool, &["list"]).and_then(|list| {
@@ -398,10 +381,8 @@ fn kernel_warning(kernels: &Value) -> Option<&'static str> {
     }
 }
 
-// What is installed, what the device allows and whether a launch works are separate facts.
 fn runtimes() -> Value {
     let mut report = tungral_sandbox::runtimes();
-    // The launch has its own limits: 75 seconds for the client, 60 for the unit.
     report["launch"] = probe::apart(|| tungral_sandbox::check(None));
     report
 }
@@ -618,7 +599,6 @@ mod tests {
         let read = super::graphical;
         assert_eq!(read("Type=tty\n\nType=wayland\n", 2, true), Some(true));
         assert_eq!(read("Type=tty\n\nType=unspecified\n", 2, true), Some(false));
-        // A session that ended between the two calls leaves the answer open.
         assert_eq!(read("Type=tty\n", 2, true), None);
         assert_eq!(read("Type=tty\n\nType=tty\n", 2, false), None);
         assert_eq!(read("Type=x11\n", 2, false), Some(true));
@@ -703,7 +683,6 @@ mod tests {
         let good = evidence(Some("enforce"), Some("enforce"), list, "active");
         assert_eq!(super::lsm_state(&good), "enforced");
         assert!(super::lsm_warnings(&good, true).is_empty());
-        // A report alone never counts, whatever it says.
         for pins in [
             None,
             Some("absent"),
@@ -721,7 +700,6 @@ mod tests {
             assert_ne!(super::lsm_state(&bad), "enforced", "{bad}");
             assert!(!super::lsm_warnings(&bad, true).is_empty(), "{bad}");
         }
-        // Pinned links enforce without the loader, and the stale report is named.
         for stale in [
             evidence(Some("enforce"), None, list, "failed"),
             evidence(Some("enforce"), Some("enforce"), list, "inactive"),
@@ -772,7 +750,6 @@ mod tests {
         let (state, issues) = judged(None, "", list, "activating", "auto-restart");
         assert_eq!(state, "degraded");
         assert!(issues.iter().any(|w| w.contains("keeps failing")));
-        // Between a failed attempt and the wait for the next one the state stays the same.
         for (result, state) in [("exit-code", "degraded"), ("success", "unknown")] {
             let mut evidence = json!({"active_lsms":list,"pins":null,"installed":true,
                 "service":{"active_state":"deactivating","sub_state":"stop-post","result":result,"restarts":3}});

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The project directory is opened without following links and judged by device and inode.
 
 use anyhow::{Context, Result, bail, ensure};
 use rustix::{
@@ -51,7 +50,6 @@ impl FromStr for Identity {
 #[derive(Debug)]
 pub struct Project {
     pub dir: OwnedFd,
-    /// The path of the descriptor, free of links and `..`.
     pub path: PathBuf,
     pub identity: Identity,
 }
@@ -79,8 +77,6 @@ fn link_error(path: &Path) -> anyhow::Error {
     anyhow::anyhow!("\"{}\" passes through a link", shown(path))
 }
 
-/// Open a directory, refusing a link in any component. Without `inherit` the descriptor
-/// closes on exec.
 pub fn open(path: &Path, inherit: bool) -> Result<Project> {
     let mut flags = OFlags::PATH | OFlags::DIRECTORY;
     flags.set(OFlags::CLOEXEC, !inherit);
@@ -105,7 +101,6 @@ pub fn open(path: &Path, inherit: bool) -> Result<Project> {
     })
 }
 
-/// Open the directory again and require the one that was checked.
 pub fn reopen(path: &Path, expected: Identity) -> Result<Project> {
     let project = open(path, true)?;
     ensure!(
@@ -116,7 +111,6 @@ pub fn reopen(path: &Path, expected: Identity) -> Result<Project> {
     Ok(project)
 }
 
-/// The caller's homes: the passwd entry and `HOME`.
 pub fn homes() -> Result<Vec<PathBuf>> {
     let uid = rustix::process::getuid().as_raw().to_string();
     let entry = Command::new("/usr/bin/getent")
@@ -157,7 +151,6 @@ fn identity(path: &Path) -> Result<Option<Identity>> {
     }
 }
 
-/// The directory and everything above it, of a path without links.
 fn chain(path: &Path) -> Result<Vec<Identity>> {
     let mut chain = Vec::new();
     for dir in path.ancestors() {
@@ -166,7 +159,6 @@ fn chain(path: &Path) -> Result<Vec<Identity>> {
     Ok(chain)
 }
 
-/// The same for a path that may contain links. `None` if it does not exist.
 fn resolved(path: &Path) -> Result<Option<(PathBuf, Vec<Identity>)>> {
     if identity(path)?.is_none() {
         return Ok(None);
@@ -177,7 +169,6 @@ fn resolved(path: &Path) -> Result<Option<(PathBuf, Vec<Identity>)>> {
     Ok(Some((real, chain)))
 }
 
-// mountinfo writes space, tab, newline and backslash in octal.
 fn mount_point(field: &str) -> PathBuf {
     let mut bytes = Vec::new();
     let mut rest = field.as_bytes();
@@ -209,8 +200,6 @@ fn mount_below(path: &Path, mountinfo: &str) -> Option<PathBuf> {
         .find(|mount| mount != path && mount.starts_with(path))
 }
 
-// The bind into the sandbox is recursive, so a mount inside the directory would expose
-// a tree that was never judged.
 fn no_mounts_below(path: &Path) -> Result<()> {
     let mountinfo = fs::read("/proc/self/mountinfo").context("Cannot read the mount table")?;
     if let Some(mount) = mount_below(path, &String::from_utf8_lossy(&mountinfo)) {
@@ -223,7 +212,6 @@ fn no_mounts_below(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Refuse directories whose exposure would give away the account or the system.
 pub fn check(project: &Project, homes: &[PathBuf]) -> Result<()> {
     let own = chain(&project.path)?;
     ensure!(
@@ -239,7 +227,6 @@ pub fn check(project: &Project, homes: &[PathBuf]) -> Result<()> {
     if identity(Path::new("/"))? == Some(project.identity) {
         return refuse("it is the root directory");
     }
-    // Homes below a system tree, whose subdirectories stay usable.
     let mut inside_own_home = Vec::new();
     for home in homes {
         let mut literal = vec![];
@@ -325,7 +312,6 @@ mod tests {
         ] {
             fs::create_dir_all(home.join(sub)).unwrap();
         }
-        // A home reached through a link is judged by its identity.
         symlink(&home, root.join("alias")).unwrap();
         for homes in [vec![home.clone()], vec![root.join("alias")]] {
             for path in [
@@ -343,7 +329,6 @@ mod tests {
             refused(&root, &homes);
             check(&open(&home.join("code"), false).unwrap(), &homes).unwrap();
         }
-        // A key directory that is a link protects its target.
         fs::remove_dir(home.join(".gnupg")).unwrap();
         symlink("keys", home.join(".gnupg")).unwrap();
         refused(&home.join("keys"), std::slice::from_ref(&home));
@@ -358,7 +343,6 @@ mod tests {
         ] {
             refused(Path::new(path), std::slice::from_ref(&home));
         }
-        // "/" or a system tree named as the home grants no exception.
         for fake in ["/", "/usr"] {
             refused(Path::new("/usr/share"), &[fake.into()]);
         }

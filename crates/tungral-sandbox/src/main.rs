@@ -11,7 +11,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
-    /// Run one command offline using the selected profile.
+    #[command(about = "Run one command offline using the selected profile")]
     Run(Run),
     #[command(hide = true)]
     Supervise(Supervise),
@@ -35,7 +35,6 @@ fn main() -> anyhow::Result<()> {
         Action::Run(args) => run(args),
         Action::Supervise(args) => std::process::exit(supervise(args)?),
         Action::Confine { profile, cmd } => {
-            // Only present in a sandbox. Closed by the exec, so the program never holds it.
             let report = fs::OpenOptions::new().write(true).open("/report").ok();
             let result =
                 tungral_kernel::profile(&profile).and_then(|profile| confine(&profile, &cmd));

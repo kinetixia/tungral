@@ -1,6 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Evidence of the wireless monitor: the reader of each interface writes it, the status judges it.
-//! It holds counters, the event name and times, never frame contents.
 use crate::{
     cached::Cache,
     wids::{Baseline, Detector},
@@ -28,14 +26,10 @@ use tungral_kernel::{probe, read};
 pub const DIRECTORY: &str = "/run/tungral-wids";
 const CONFIGURATION: &str = "/etc/tungral/wids.json";
 const LINE_LIMIT: usize = 4096;
-/// The reader reports at least this often, whether or not frames arrive.
 const HEARTBEAT_MS: u64 = 5_000;
-/// A reader that missed three heartbeats hangs.
 const HUNG_MS: u64 = 15_000;
 const RECENT_MS: u64 = 30_000;
-/// Above the jitter between two clock reads, below the length of a suspend and resume.
 const SLEPT_MS: u64 = 250;
-/// One heartbeat and the sampling around it, for the first report after a resume.
 const RESUME_MS: u64 = 8_000;
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -43,10 +37,8 @@ const RESUME_MS: u64 = 8_000;
 pub struct Evidence {
     pub interface: String,
     pub boot_id: String,
-    /// Times are milliseconds since boot, suspend included.
     pub started_ms: u64,
     pub written_ms: u64,
-    /// Time asleep and successful suspends of this boot when the record was written.
     #[serde(default)]
     pub suspended_ms: u64,
     #[serde(default)]
@@ -57,7 +49,6 @@ pub struct Evidence {
     pub alerts: u64,
     pub last: Option<String>,
     pub invalid_lines: u64,
-    /// Why there is no threshold, so deauthentication rates are not judged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_error: Option<String>,
 }
@@ -71,8 +62,6 @@ fn now_ms() -> u64 {
     clock_ms(ClockId::Boottime)
 }
 
-/// How long this boot slept, and how often. Suspend to idle may leave both clocks running, so
-/// only the count shows every suspend.
 fn sleeps() -> (u64, Option<u64>) {
     let awake = clock_ms(ClockId::Monotonic);
     let slept = now_ms().saturating_sub(awake);
@@ -80,13 +69,11 @@ fn sleeps() -> (u64, Option<u64>) {
     (slept, count)
 }
 
-/// The clocks at the time of a status.
 #[derive(Clone, Copy)]
 struct Now {
     ms: u64,
     suspended_ms: u64,
     suspends: Option<u64>,
-    /// Since this process first saw that many suspends.
     seen_for_ms: u64,
 }
 
@@ -125,8 +112,6 @@ fn publish(directory: &Path, evidence: &Evidence) -> Result<()> {
     Ok(())
 }
 
-/// The other observations do not depend on the profile, so an invalid one is named in the evidence
-/// and no other profile's threshold takes its place.
 fn judged(threshold: Result<usize>, error: &mut Option<String>) -> Option<usize> {
     match threshold {
         Ok(limit) => {
@@ -144,8 +129,6 @@ fn judged(threshold: Result<usize>, error: &mut Option<String>) -> Option<usize>
     }
 }
 
-/// Read TShark lines until the stream ends. Alerts and counts are published by time, also when
-/// no further line arrives: the first alert at once, later ones at most every 250 ms.
 pub fn run(
     input: impl AsFd,
     interface: &str,
@@ -225,7 +208,6 @@ pub fn run(
             }
             let used = pending.len() - rest.len();
             pending.drain(..used);
-            // An over-long line is dropped up to its end, so that no frame can stop the monitor.
             if pending.len() > LINE_LIMIT {
                 if !std::mem::replace(&mut skipping, true) {
                     detector.invalid_lines = detector.invalid_lines.saturating_add(1);
@@ -255,7 +237,6 @@ pub fn run(
     }
 }
 
-/// `-` and `\xHH` as systemd writes them into unit names.
 fn unescape(instance: &str) -> String {
     let mut out = Vec::new();
     let mut rest = instance.as_bytes();
@@ -278,7 +259,6 @@ fn unescape(instance: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Active and sub state of each instance in the output of `systemctl list-units --plain`.
 fn parse_units(text: &str) -> BTreeMap<String, (String, String)> {
     text.lines()
         .filter_map(|line| {
@@ -298,7 +278,6 @@ fn parse_units(text: &str) -> BTreeMap<String, (String, String)> {
 
 type Units = Option<BTreeMap<String, (String, String)>>;
 
-/// A unit on its way to another state is asked about again with the next sample.
 fn settled(units: &Units) -> bool {
     units.iter().flatten().all(|(_, (active, sub))| {
         matches!(active.as_str(), "active" | "failed" | "inactive") && sub != "auto-restart"
@@ -318,9 +297,7 @@ fn units() -> Units {
         .then(|| parse_units(&String::from_utf8_lossy(&out.stdout)))
 }
 
-/// What one instance's runtime directory holds.
 enum Found {
-    /// No evidence file, with the age of the directory if there is one.
     Nothing(Option<u64>),
     Unreadable(&'static str),
     Record(Evidence),
@@ -384,8 +361,6 @@ fn judge(
     let slept = now.suspended_ms.saturating_sub(record.suspended_ms);
     let age = now.ms - record.written_ms;
     if record.suspends != now.suspends {
-        // From before the last suspend. A clock that stood still tells how long the reader has
-        // been awake since, otherwise it gets one heartbeat from when the resume was seen.
         let overdue = if slept > SLEPT_MS {
             age.saturating_sub(slept) > HUNG_MS
         } else {
@@ -404,7 +379,6 @@ fn judge(
     }
 }
 
-/// The state of all instances is that of the worst one.
 fn worst(states: impl Iterator<Item = &'static str>) -> Option<&'static str> {
     const ORDER: [&str; 6] = [
         "failed",
@@ -417,7 +391,6 @@ fn worst(states: impl Iterator<Item = &'static str>) -> Option<&'static str> {
     states.min_by_key(|state| ORDER.iter().position(|known| known == state))
 }
 
-/// Set `wids_status` and `wids`, one entry per interface that has a unit or a runtime directory.
 pub fn add(report: &mut Value) {
     let configured = match fs::metadata(CONFIGURATION) {
         Ok(meta) => Some(meta.is_file()),
@@ -441,8 +414,6 @@ pub fn add(report: &mut Value) {
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(_) => listed = false,
     }
-    // Without a configuration and a runtime directory there is nothing to ask systemd about.
-    // Every start and end of an instance changes the parent of the runtime directories.
     directories.sort();
     let changed = fs::metadata(DIRECTORY)
         .and_then(|meta| meta.modified())
@@ -555,7 +526,6 @@ mod tests {
             suspends: Some(1),
             seen_for_ms,
         };
-        // Clocks that stood still, and suspend to idle that left them running.
         assert_eq!(state(resumed(3_701_000, 3_600_000, 0)), "starting");
         assert_eq!(state(resumed(3_716_000, 3_600_000, 0)), "failed");
         assert_eq!(state(resumed(3_700_000, 0, 0)), "starting");
@@ -580,7 +550,6 @@ mod tests {
         let running = Some(("active", "running"));
         assert_eq!(state(|_| (), running, 101_000), "monitoring");
         assert_eq!(state(|_| (), None, 101_000), "monitoring");
-        // A silent channel with a live reader, and a reader that hangs.
         assert_eq!(
             state(|r| r.written_ms = 140_000, running, 141_000),
             "no_recent_frames"

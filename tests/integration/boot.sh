@@ -14,8 +14,6 @@ fi
 openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Tungral Test/' \
     -keyout "$work/key.pem" -out "$work/cert.pem" 2>"$work/openssl.log"
 kernel=${1:?kernel}
-# The builder only lists the initrd. Empty files stand in for the verity support that a
-# test host's initrd may lack. The images are not booted.
 segment() {
     local dir=$work/$1.d item
     shift
@@ -34,7 +32,6 @@ segment half init "$verity" > "$work/half-initrd"
 build() {
     scripts/build-uki.sh "$@" "$work/key.pem" "$work/cert.pem" "$work/out.efi" > "$work/build.log" 2>&1
 }
-# Neither image may be signed with the word in the file or passed as an unlisted argument.
 rejected() {
     local mode
     for mode in normal recovery; do

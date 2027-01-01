@@ -10,9 +10,7 @@ use std::{
 };
 use tungral_kernel::evidence::{self, Observation};
 
-/// The selection of a baseline without `pcr.list`.
 const BASE: [u8; 6] = [0, 2, 4, 7, 11, 12];
-/// System extensions and volume keys. A baseline covers them when two boots gave equal values.
 const EXTRA: [u8; 2] = [13, 15];
 const AK: &str = "0x81010002";
 
@@ -21,7 +19,6 @@ fn selection(registers: &[u8]) -> String {
     format!("sha256:{}", list.join(","))
 }
 
-/// Only the base registers, optionally followed by 13, 15 or both, are accepted.
 fn registers(list: &str) -> Result<Vec<u8>> {
     [&[][..], &EXTRA[..1], &EXTRA[1..], &EXTRA[..]]
         .iter()
@@ -30,8 +27,6 @@ fn registers(list: &str) -> Result<Vec<u8>> {
         .context("Unknown PCR selection in pcr.list")
 }
 
-/// The end of a signed TPMS_ATTEST for a SHA-256 quote: one TPML_PCR_SELECTION with a three
-/// byte bitmap, then the digest over the selected values as a TPM2B_DIGEST.
 fn quoted(set: &[u8], values: &[u8]) -> Vec<u8> {
     let mut bitmap = [0u8; 3];
     for register in set {
@@ -41,8 +36,6 @@ fn quoted(set: &[u8], values: &[u8]) -> Vec<u8> {
     [&[0, 0, 0, 1, 0, 0x0b, 3], &bitmap[..], &[0, 32], &digest].concat()
 }
 
-/// The selection that the baseline asks for, and the manifest that has to be signed for it.
-/// The manifest names `pcr.list` whenever that file exists, so neither can change alone.
 fn manifest(dir: &Path) -> Result<(Vec<u8>, String)> {
     let line = |name: &str| -> Result<String> {
         let data =
@@ -61,7 +54,6 @@ fn manifest(dir: &Path) -> Result<(Vec<u8>, String)> {
     Ok((set, expected))
 }
 
-/// Advice for `doctor` about the installed baseline.
 pub fn baseline_notice(trust: &Path) -> Option<&'static str> {
     let present = |name| trust.join(name).try_exists();
     match (present("manifest"), present("pcr.list")) {
@@ -82,7 +74,6 @@ fn tool(tcti: &str, dir: &Path, program: &str, args: &[&str]) -> Result<()> {
     )
 }
 
-/// Counts TPM resets, so two equal values mean that no reboot lies between two readings.
 fn reset_count(tcti: &str) -> Result<String> {
     let out = Command::new("tpm2_readclock")
         .env("TPM2TOOLS_TCTI", tcti)
@@ -96,7 +87,6 @@ fn reset_count(tcti: &str) -> Result<String> {
         .context("tpm2_readclock gave no reset count")
 }
 
-/// The registers to store after two boots, with their values from `second`.
 fn reproducible(first: &[u8], second: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     let all = [&BASE[..], &EXTRA[..]].concat();
     ensure!(
@@ -118,8 +108,6 @@ fn reproducible(first: &[u8], second: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((set, values))
 }
 
-/// Collect an unsigned baseline in two steps with a reboot in between. Returns true once the
-/// manifest is ready to be signed.
 pub fn collect(tcti: &str, dir: &Path) -> Result<bool> {
     fs::create_dir_all(dir)?;
     let dir = &dir.canonicalize()?;
@@ -151,8 +139,6 @@ pub fn collect(tcti: &str, dir: &Path) -> Result<bool> {
     fs::write(dir.join("pcr.bin"), values)?;
     fs::write(dir.join("pcr.list"), selection(&set) + "\n")?;
     fs::write(dir.join("manifest"), manifest(dir)?.1)?;
-    // tpm2_readpublic creates its output with mode 0660 and a strict umask narrows the others.
-    // The attestation service has to read these files, and none of them is secret.
     for name in ["ak.pem", "pcr.bin", "pcr.list", "manifest"] {
         fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o644))?;
     }
@@ -162,7 +148,6 @@ pub fn collect(tcti: &str, dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
-/// The TCTI of a hardware device or of an emulator socket, for `collect`.
 pub fn tcti(device: Option<&str>, swtpm: Option<&Path>) -> Result<String> {
     match (swtpm, device) {
         (Some(socket), _) => Ok(format!(
@@ -183,7 +168,6 @@ fn check(c: &mut Command) -> Result<()> {
     Ok(())
 }
 
-// Hardware and simulation have distinct transports and trust roots.
 pub const TRUST: &str = "/etc/tungral/trust";
 
 enum Source<'a> {
@@ -204,7 +188,6 @@ impl Source<'_> {
     }
 }
 
-/// Verify a device quote. Only the installed trust directory may update the shared result.
 pub fn hardware(device: &str, trust: &Path, cache: bool) -> Result<()> {
     ensure!(
         tungral_kernel::tpm_index(device).is_some()
@@ -215,7 +198,6 @@ pub fn hardware(device: &str, trust: &Path, cache: bool) -> Result<()> {
         !cache || trust == Path::new(TRUST),
         "Only the installed baseline may update hardware status"
     );
-    // Taken before the quote, so that a device replaced or a suspend during it voids the result.
     let seen = evidence::observe(device);
     let result = verify(trust, &format!("device:{device}")).map(|_| ());
     if cache {
@@ -225,7 +207,6 @@ pub fn hardware(device: &str, trust: &Path, cache: bool) -> Result<()> {
     result
 }
 
-/// Save simulator evidence beside the socket, outside the hardware status directory.
 pub fn simulated(socket: &Path, trust: &Path) -> Result<()> {
     ensure!(
         socket.is_absolute() && fs::symlink_metadata(socket)?.file_type().is_socket(),
@@ -334,8 +315,6 @@ fn verify(trust: &Path, tcti: &str) -> Result<serde_json::Value> {
                 "-u", "ak.pem", "-g", "sha256", "-m", "quote", "-s", "sig", "-q", "nonce",
             ]),
     )?;
-    // The signature and nonce are verified above. The registers are compared here, because
-    // tpm2_checkquote fails on a values file that holds eight of them.
     ensure!(
         fs::read(dir.join("quote"))?.ends_with(&quoted(&set, &fs::read(dir.join("pcr.bin"))?)),
         "PCR values differ from the baseline"

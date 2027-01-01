@@ -25,13 +25,9 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
     /usr/local/bin/ r,
     /usr/local/bin/tungral rix,
     /usr/bin/{nmcli,bluetoothctl,loginctl,systemctl} rix,
-    # The CLI status fallback bounds its service query with it.
     /usr/bin/timeout rix,
-    # status asks for the pinned links, which needs root. The panel goes without the answer.
     deny /usr/local/libexec/tungral/tungral-monitor x,
-    # The lock action also asks a running gpg-agent to drop cached passphrases.
     /usr/bin/gpg-connect-agent rix,
-    # It finds Grid prompts through the lists of listening sockets.
     @{PROC}/ r,
     @{PROC}/@{pid}/{comm,status,net/unix} r,
     owner @{HOME}/.gnupg/{,common.conf,gpg-connect-agent.conf} r,
@@ -44,13 +40,9 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
     /etc/{passwd,group,nsswitch.conf} r,
     owner /run/user/@{uid}/tungral/ rw,
     include <abstractions/dri-enumerate>
-    # Mesa probes udmabuf to share buffers and works without it.
     deny /dev/udmabuf rw,
-    # Fontconfig tries to update the system cache, which the user cannot write anyway.
     deny /var/cache/fontconfig/ w,
-    # XDG_CACHE_HOME of the panel unit: font and shader caches.
     owner /run/user/@{uid}/tungral-panel/{,**} rwkl,
-    # A prompt may use another runtime directory.
     owner /**/tungral/grid-*.sock rw,
     owner /run/user/@{uid}/tungral-grid-decoy/status.json r,
     owner /run/user/@{uid}/systemd/private rw,
@@ -58,16 +50,13 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
     owner /run/user/@{uid}/gdm/Xauthority r,
     owner @{HOME}/.config/gtk-4.0/** r,
 
-    # CLI status fallback when the bus is unavailable.
     /etc/tungral/{active,wids.json} r,
     /run/tungral-{attest,lsm}/status.json r,
-    # status asks systemd for the state of the wireless monitor units.
     /usr/bin/systemctl rix,
     dbus send bus=system path=/org/freedesktop/systemd1 interface=org.freedesktop.systemd1.Manager
         member=ListUnitsByPatterns peer=(name=org.freedesktop.systemd1),
     /run/tungral-wids/{,*/} r,
     /run/tungral-wids/*/status.json r,
-    # Whether NetworkManager has a radio enabled and BlueZ an adapter powered.
     /usr/bin/busctl rix,
     dbus send bus=system path=/org/freedesktop/NetworkManager
         interface=org.freedesktop.DBus.Properties member=Get peer=(name=org.freedesktop.NetworkManager),
@@ -75,7 +64,6 @@ profile tungral-panel /usr/local/bin/tungral-panel flags=(attach_disconnected) {
         interface=org.freedesktop.DBus.Properties member=Get peer=(name=org.bluez),
     /sys/class/{ieee80211,bluetooth,wwan,nfc,gnss}/ r,
     /proc/sys/kernel/random/boot_id r,
-    # The age of a report is counted against the uptime.
     @{PROC}/uptime r,
     /sys/power/suspend_stats/success r,
     /proc/cmdline r,

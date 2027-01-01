@@ -1,7 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Read-only check of what the session policy covers. Running processes decide, not unit files.
-//! The policy is meant for every process below `user@UID.service`. Session scopes, display
-//! managers and system services are counted but do not change the state.
 use super::managed::{self, PUBLISHED_SESSION};
 use serde_json::{Value, json};
 use std::{
@@ -12,20 +9,16 @@ use std::{
     time::UNIX_EPOCH,
 };
 
-/// Processes named per group. The counts cover all of them.
 const LISTED: usize = 8;
-/// Accounts and sessions in one report.
 const GROUPS: usize = 64;
 
 struct Sources {
     proc: PathBuf,
     linger: PathBuf,
     passwd: PathBuf,
-    /// The policy files with the text that commit writes. The first one dates the policy.
     files: Vec<(PathBuf, &'static str)>,
     coredump: Vec<PathBuf>,
     ticks: u64,
-    /// Unprivileged callers cannot see other accounts' processes when /proc hides them.
     root: bool,
 }
 
@@ -47,7 +40,6 @@ impl Sources {
     }
 }
 
-/// None when a process ended while it was read, which is not an error.
 fn gone<T>(result: io::Result<T>) -> io::Result<Option<T>> {
     match result {
         Ok(value) => Ok(Some(value)),
@@ -118,7 +110,6 @@ impl Process {
     }
 }
 
-/// None for a process that has ended, also as a zombie, which holds no memory.
 fn process(dir: &Path, pid: u32) -> io::Result<Option<Process>> {
     let text = |name: &str| gone(fs::read_to_string(dir.join(name)));
     let (Some(status), Some(limits), Some(cgroup), Some(stat)) = (
@@ -143,7 +134,6 @@ fn process(dir: &Path, pid: u32) -> io::Result<Option<Process>> {
         .find_map(|line| line.strip_prefix("Max core file size"))
         .map(str::split_ascii_whitespace)
         .and_then(|mut words| Some((words.next()?, words.next()?)));
-    // Fields after the program name, which can hold spaces and parentheses. Field 3 comes first.
     let start = stat
         .rsplit_once(')')
         .and_then(|(_, rest)| rest.split_ascii_whitespace().nth(19)?.parse().ok());
@@ -154,7 +144,6 @@ fn process(dir: &Path, pid: u32) -> io::Result<Option<Process>> {
         core,
         start,
     ) else {
-        // An exiting process can show partial files.
         return match gone(fs::symlink_metadata(dir.join("status")))? {
             Some(_) => Err(ErrorKind::InvalidData.into()),
             None => Ok(None),
@@ -216,10 +205,8 @@ fn file_state(path: &Path, written: &str) -> &'static str {
     }
 }
 
-/// Where the kernel sends the memory of a crashed program.
 fn handler(pattern: &str) -> &'static str {
     let Some(command) = pattern.strip_prefix('|') else {
-        // Nothing can be created below a device node, whatever the limit or the privilege.
         return if pattern.starts_with("/dev/null/") {
             "discarded"
         } else {
@@ -233,7 +220,6 @@ fn handler(pattern: &str) -> &'static str {
     }
 }
 
-/// `Storage=` and `ProcessSizeMax=` of coredump.conf with its drop-ins, later names last.
 fn coredump_settings(configs: &[PathBuf]) -> Option<(String, String)> {
     let mut main = None;
     let mut drop_ins = BTreeMap::new();
@@ -268,7 +254,6 @@ fn coredump_settings(configs: &[PathBuf]) -> Option<(String, String)> {
     Some(found)
 }
 
-/// `passed` is true only when no crash can write memory to a file or hand it to a program.
 fn judge(sources: &Sources) -> Value {
     let pattern = fs::read_to_string(sources.proc.join("sys/kernel/core_pattern"))
         .ok()
@@ -354,7 +339,6 @@ fn accounts(sources: &Sources, issues: &mut Vec<String>) -> (BTreeMap<u32, Accou
                 if p.name == "systemd" && p.parent == 1 {
                     account.manager = Some(p);
                 } else if p.name != "(sd-pam)" || !p.cgroup.trim_end().ends_with("/init.scope") {
-                    // The PAM helper of the manager keeps the values from before the unit's.
                     account.covered.add(&p);
                 }
             }
@@ -362,7 +346,6 @@ fn accounts(sources: &Sources, issues: &mut Vec<String>) -> (BTreeMap<u32, Accou
                 let account = accounts.entry(uid).or_default();
                 account.sessions.entry(id).or_default().add(&p);
             }
-            // Kernel threads have no program memory.
             Scope::Other if p.parent != 2 && p.pid != 2 => system.add(&p),
             Scope::Other => {}
         }
@@ -427,8 +410,6 @@ fn evaluate(sources: &Sources) -> Value {
                     None => "unknown",
                 }
             };
-            // The root manager can raise the limit of its units, as any root process can. Only
-            // core_pattern keeps their memory, so their limit does not decide the state.
             let raised = if *uid == 0 {
                 0
             } else {
@@ -445,7 +426,6 @@ fn evaluate(sources: &Sources) -> Value {
                     "unknown" => unknown.push(format!(
                         "When the user manager of UID {uid} started cannot be compared"
                     )),
-                    // Below a manager that has the policy no process should lack it.
                     _ if account.covered.privileged + raised > 0 => degraded.push(format!(
                         "A process below user@{uid}.service lacks the policy"
                     )),
@@ -515,7 +495,6 @@ mod tests {
         fs::write(path, text).unwrap();
     }
 
-    /// Boot is at time zero plus 1000 seconds, so a start of 0 ticks is older than any file.
     fn host() -> Host {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -548,7 +527,6 @@ mod tests {
     }
 
     impl Host {
-        /// `values` are NoNewPrivs and both core limits, `start` is in seconds after boot.
         fn run(
             &self,
             pid: u32,
@@ -727,12 +705,10 @@ mod tests {
     fn unreadable_data_is_never_a_pass() {
         let h = host();
         h.manager(1, "0", LATER);
-        // A directory in place of a file cannot be read, unlike a file that is gone.
         let limits = h.sources.proc.join("10/limits");
         fs::remove_file(&limits).unwrap();
         fs::create_dir(&limits).unwrap();
         assert_eq!(h.state().0, "unknown");
-        // A process that ended during the check is not an error.
         fs::remove_dir(&limits).unwrap();
         assert_eq!(h.state().0, "active");
         fs::remove_file(h.sources.proc.join("sys/kernel/core_pattern")).unwrap();

@@ -1,18 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The first installed runsc decides. An old or broken one is never skipped over.
 
 use std::{fs, io, path::PathBuf, process::Command, time::Duration};
 use tungral_kernel::{probe, visible};
 
 pub const DIRS: [&str; 2] = ["/usr/local/bin", "/usr/bin"];
-/// Date and patch number of the oldest accepted release.
 const REQUIRED: (u32, u32) = (20_261_130, 0);
 
 pub struct Installation {
     pub path: PathBuf,
     pub version: Option<String>,
     pub problem: Option<String>,
-    /// The version was not read in time, which says nothing about the release.
     pub timed_out: bool,
 }
 
@@ -57,7 +54,6 @@ pub fn find(dirs: &[&str]) -> Option<Installation> {
 }
 
 fn probe(path: PathBuf) -> Installation {
-    // A runtime that hangs must not hang its callers.
     let answered = probe::bounded(Command::new(&path).arg("--version"), VERSION);
     let timed_out = answered
         .as_ref()
@@ -99,8 +95,6 @@ fn probe(path: PathBuf) -> Installation {
 mod tests {
     use super::*;
 
-    // Written by another process: a write descriptor inherited by a concurrently spawned
-    // test would make the exec fail with ETXTBSY.
     fn stub(dir: &std::path::Path, script: &str) {
         let written = Command::new("/bin/sh")
             .args([

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Decrypted text is untrusted. A terminal gets it with control characters made visible.
 
 use crate::Signals;
 use anyhow::{Context, Result};
@@ -16,13 +15,10 @@ use zeroize::{Zeroize, Zeroizing};
 
 const CHUNK: usize = 4096;
 
-/// Deliver the piped output, if there is a pipe, and wait until GPG exits.
 pub fn relay(child: &mut Child, endpoint: &Endpoint, signals: &Signals) -> Result<()> {
     if let Some(mut source) = child.stdout.take() {
-        // Unbuffered on both sides, so the plaintext stays in buffers that are cleared.
         let screen = io::stdout();
         let mut buffer = Zeroizing::new([0u8; CHUNK]);
-        // Large enough for the longest escape of every byte, so it never moves.
         let mut text = Zeroizing::new(Vec::with_capacity(4 * CHUNK));
         let mut held = 0;
         loop {
@@ -44,7 +40,6 @@ pub fn relay(child: &mut Child, endpoint: &Endpoint, signals: &Signals) -> Resul
     Ok(())
 }
 
-// A terminal that stops reading must not keep a signal from ending the program.
 fn write(
     screen: BorrowedFd<'_>,
     mut text: &[u8],
@@ -66,7 +61,6 @@ fn write(
 mod tests {
     use super::escape;
 
-    // Feed the input in two parts, as two reads from a pipe would.
     fn shown(input: &[u8], split: usize) -> Vec<u8> {
         let mut out = Vec::new();
         let held = escape(&input[..split], false, &mut out);

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Helper programs with a limit in time and size, and the checks of one report that failed.
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 use serde_json::{Value, json};
 use std::{
@@ -11,20 +10,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The longest wait for one helper of a report.
 pub const HELPER: Duration = Duration::from_secs(3);
-/// What all helpers of one report share. The dm-verity tree check and the gVisor launch check
-/// run under `apart` with their own limits.
 pub const REPORT: Duration = Duration::from_secs(6);
-/// A helper that starts after the shared time is used up still gets this much, so that one that
-/// hangs does not remove the readings of those that answer.
 const LATE: Duration = Duration::from_millis(500);
 const OUTPUT: usize = 4 << 20;
 
 struct Collection {
     deadline: Instant,
     failed: Vec<Value>,
-    /// Programs that ran out of time. Their later calls fail at once.
     stalled: Vec<OsString>,
 }
 
@@ -40,7 +33,6 @@ fn deadline() -> Option<Instant> {
     CURRENT.with(|current| current.borrow().as_ref().map(|c| c.deadline))
 }
 
-/// Collect under `deadline`, knowing the programs that already stalled in the report around.
 fn nested<T>(deadline: Option<Instant>, collect: impl FnOnce() -> T) -> (T, Vec<Value>) {
     let mut outer = swap(None);
     swap(Some(Collection {
@@ -58,13 +50,10 @@ fn nested<T>(deadline: Option<Instant>, collect: impl FnOnce() -> T) -> (T, Vec<
     (result, failed)
 }
 
-/// Run `collect` under the shared limit and return the checks that failed in it. A report
-/// inside another one keeps the outer deadline.
 pub fn report<T>(collect: impl FnOnce() -> T) -> (T, Vec<Value>) {
     nested(deadline(), collect)
 }
 
-/// Run a check with a limit of its own. Its time does not count against the report.
 pub fn apart<T>(check: impl FnOnce() -> T) -> T {
     let begin = Instant::now();
     let (result, failed) = nested(None, check);
@@ -81,7 +70,6 @@ pub fn apart<T>(check: impl FnOnce() -> T) -> T {
     result
 }
 
-/// Note a check of the current report that could not be made. `reason` must hold no secret.
 pub fn failed(check: &str, reason: &str) {
     CURRENT.with(|current| {
         if let Some(c) = current.borrow_mut().as_mut() {
@@ -93,7 +81,6 @@ pub fn failed(check: &str, reason: &str) {
     });
 }
 
-/// The program and its first word, such as `loginctl list-sessions`.
 fn name(command: &Command) -> String {
     let program = std::path::Path::new(command.get_program())
         .file_name()
@@ -106,8 +93,6 @@ fn name(command: &Command) -> String {
     word.map_or_else(|| program.to_string(), |w| format!("{program} {w}"))
 }
 
-/// `Command::output` within a report. Outside of one the helper is not limited, as an
-/// operation that changes the system must not be cut off by a report's limit.
 pub fn output(command: &mut Command) -> io::Result<Output> {
     match deadline() {
         Some(_) => bounded(command, HELPER),
@@ -115,9 +100,6 @@ pub fn output(command: &mut Command) -> io::Result<Output> {
     }
 }
 
-/// `Command::output` with a limit that also holds against a helper that ignores signals,
-/// writes without end or leaves a child that keeps a pipe open. The helper's process group
-/// is killed. A timeout and too much output are noted as failed checks.
 pub fn bounded(command: &mut Command, limit: Duration) -> io::Result<Output> {
     let limit = match deadline() {
         Some(at) => limit.min(at.saturating_duration_since(Instant::now()).max(LATE)),
@@ -143,8 +125,6 @@ pub fn bounded(command: &mut Command, limit: Duration) -> io::Result<Output> {
         .process_group(0)
         .spawn()?;
     let written = drain(&mut child, at);
-    // The group lives on while a descendant of the helper does. The helper is reaped after this,
-    // so that its number cannot belong to another group yet.
     if let Some(group) = Pid::from_raw(child.id().cast_signed()) {
         let _ = kill_process_group(group, Signal::KILL);
     }
@@ -173,7 +153,6 @@ pub fn bounded(command: &mut Command, limit: Duration) -> io::Result<Output> {
     result
 }
 
-/// Whether the pipe is at its end, after taking what it holds now.
 fn take(pipe: &mut Option<impl Read + AsFd>, into: &mut Vec<u8>) -> io::Result<bool> {
     let Some(source) = pipe else { return Ok(true) };
     let mut block = [0; 8192];
@@ -192,14 +171,12 @@ fn take(pipe: &mut Option<impl Read + AsFd>, into: &mut Vec<u8>) -> io::Result<b
     }
 }
 
-/// Whether the child has ended, without reaping it.
 fn ended(child: &Child) -> io::Result<bool> {
     let pid = Pid::from_raw(child.id().cast_signed()).ok_or(io::ErrorKind::InvalidInput)?;
     let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
     Ok(waitid(WaitId::Pid(pid), options)?.is_some())
 }
 
-/// What the child writes to its two pipes until it ends.
 fn drain(child: &mut Child, at: Instant) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let (mut out, mut err) = (child.stdout.take(), child.stderr.take());
     if let Some(pipe) = &out {
@@ -211,7 +188,6 @@ fn drain(child: &mut Child, at: Instant) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
     let mut pause = Duration::from_millis(1);
     loop {
-        // Asked before the pipes are read, so that all an ended helper wrote is taken.
         let ended = ended(child)?;
         let closed = take(&mut out, &mut stdout)? & take(&mut err, &mut stderr)?;
         if ended {
@@ -288,14 +264,12 @@ mod tests {
         };
         let (_, errors) = report(|| {
             assert!(output(&mut stall()).is_err());
-            // Later calls of a program that stalled fail at once, in nested reports too.
             let again = Instant::now();
             assert!(output(&mut stall()).is_err());
             report(|| assert!(output(&mut stall()).is_err()));
             apart(|| assert!(bounded(&mut stall(), HELPER).is_err()));
             assert!(again.elapsed() < Duration::from_millis(400));
             assert!(output(&mut shell("exec sleep 30")).is_err());
-            // Another program that answers is still read after the shared time is used up.
             assert!(
                 output(&mut Command::new("/bin/true"))
                     .unwrap()

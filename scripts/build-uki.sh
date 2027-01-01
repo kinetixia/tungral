@@ -28,20 +28,15 @@ done
 [[ ! -e $6 ]] || { echo 'Output file already exists' >&2; exit 1; }
 config=$(dirname "$0")/../configs/kernel/cmdline-tungral.txt
 if [[ ! -f $config ]]; then config=/usr/local/share/tungral/configs/kernel/cmdline-tungral.txt; fi
-# Join the memory, isolation and CPU mitigation groups into one UKI command line.
 flags=$(<"$config")
 flags=${flags//$'\n'/ }
 
-# The kernel, systemd and the initramfs scripts split quotes, escapes and non-ASCII
-# characters differently, so only plain words are signed.
 plain() {
     local LC_ALL=C
     # shellcheck disable=SC2101
     [[ $1 != *[^[:graph:]$' \t\n']* && $1 != *[\"\'\\]* ]]
 }
 
-# Parameters that open a shell, run other programs or switch a protection off. They
-# are refused with and without --unlisted-argument.
 forbidden() {
     local word=$1 name value
     name=${word%%=*}
@@ -137,7 +132,6 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
-# An initramfs without the systemd verity generator ignores roothash= and mounts the root unverified.
 lister=$(command -v lsinitramfs || command -v lsinitrd) ||
     { echo 'lsinitramfs or lsinitrd is required to check the initrd for verity support' >&2; exit 1; }
 "$lister" "$2" > "$work/initrd.list" || { echo "Cannot list the initrd: $2" >&2; exit 1; }

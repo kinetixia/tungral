@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-// Shared by the fuzz target and the seed replay in crates/tungral-kernel/tests/corpus.rs.
 use tungral_kernel::visible::escape;
 
 fn shown(input: &[u8], split: usize) -> Vec<u8> {
@@ -12,7 +11,6 @@ fn shown(input: &[u8], split: usize) -> Vec<u8> {
     out
 }
 
-/// The first byte picks where the input is split. True when something had to be rewritten.
 pub fn check(data: &[u8]) -> bool {
     let Some((&first, input)) = data.split_first() else {
         return false;

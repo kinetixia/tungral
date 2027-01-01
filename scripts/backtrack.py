@@ -1,6 +1,5 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MPL-2.0
-"""Change one rule after checking its current value."""
 import argparse
 import fcntl
 import json
@@ -33,7 +32,6 @@ def login_uid():
 def earlier_boot(record, boot):
     if "boot_id" in record:
         return record["boot_id"] != boot
-    # Records without a boot ID carry a time, which is compared with the start of this boot.
     for line in Path("/proc/stat").read_text().splitlines():
         if line.startswith("btime "):
             return record["time"] < int(line.split()[1])
@@ -41,8 +39,6 @@ def earlier_boot(record, boot):
 
 
 def last_change(entries, key, live):
-    """The latest record of a change that happened. A record without a completed outcome
-    counts only when the live value shows its result."""
     finished = {e.get("id") for e in entries if e.get("phase") == "outcome"}
     for entry in reversed(entries):
         if entry.get("key") != key or entry.get("phase") == "begin" and entry["id"] in finished:
@@ -69,7 +65,6 @@ def change(key, undo, entries, journal=lambda entry: None):
         new = True
 
         def write(value):
-            # The command also covers the saved policy and the local services.
             subprocess.run([TUNGRAL, "firewall", "--offline" if value else "--online", str(uid)], check=True)
     else:
         new = settings()[key]
@@ -90,7 +85,6 @@ def change(key, undo, entries, journal=lambda entry: None):
     boot = BOOT_ID.read_text().strip()
     if undo:
         last = last_change(entries, key, old)
-        # The offline state is saved and survives a reboot, a sysctl value does not.
         if last and not key.startswith("uid/") and earlier_boot(last, boot):
             raise ValueError(
                 f"The recorded change of {key} is from an earlier boot and a reboot resets this value. "
@@ -128,7 +122,6 @@ def append(stream, row):
     fd = stream.fileno()
     size = os.fstat(fd).st_size
     data = (json.dumps(row) + "\n").encode()
-    # A line that a power loss cut off must not swallow this one.
     if size and os.pread(fd, 1, size - 1) != b"\n":
         data = b"\n" + data
     while data:
@@ -174,7 +167,6 @@ def main():
 
     with open(LOG.with_name("audit.jsonl"), "a+", opener=private_file) as audit, open(LOG, "a+", opener=private_file) as log:
         fcntl.flock(log, fcntl.LOCK_EX)
-        # The firewall command locks the audit log itself, so it is free while that runs.
         offline = args.key.startswith("uid/")
         if not offline:
             fcntl.flock(audit, fcntl.LOCK_EX)
