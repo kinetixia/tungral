@@ -450,7 +450,7 @@ assert state["wids_status"] in {"unconfigured", "inactive", "starting", "no_rece
 assert isinstance(state["wids"], list)
 assert state["temporary_homes"] is None or all(h.startswith("/home/") for h in state["temporary_homes"])
 banner = invoke("banner")
-assert (ROOT / "README.md").read_text().startswith("`" * 3 + "text\n" + banner + "`" * 3)
+assert banner == (ROOT / "crates/tungral-cli/src/banner.txt").read_text()
 assert max(map(len, banner.splitlines())) <= 80
 invoke("attest", "--swtpm", "relative.sock", "--trust", "/tmp", ok=False)
 invoke("grid", "decoy", "invalid", ok=False)

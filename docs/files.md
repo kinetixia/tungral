@@ -12,7 +12,7 @@ Paths are relative to the repository root. See the [hardening guide](hardening-g
 | [`Cargo.lock`](../Cargo.lock) | Locked versions and checksums |
 | [`Cargo.toml`](../Cargo.toml) | Workspace or package manifest |
 | [`LICENSE`](../LICENSE) | Mozilla Public License 2.0 |
-| [`README.md`](../README.md) | First run and profiles |
+| [`README.md`](../README.md) | Overview, first run, profiles and limits |
 | [`SECURITY.md`](../SECURITY.md) | Private vulnerability reporting |
 | [`TRADEMARK.md`](../TRADEMARK.md) | Branding rules and attribution |
 
@@ -141,11 +141,12 @@ Operations, limitations and verification procedures.
 | File | Purpose |
 | --- | --- |
 | [`docs/architecture.md`](../docs/architecture.md) | Data flow and D-Bus contract |
+| [`docs/commands.md`](../docs/commands.md) | Effects and limits of each command |
 | [`docs/comparison.md`](../docs/comparison.md) | Scope of platform comparisons |
 | [`docs/files.md`](../docs/files.md) | Repository map |
 | [`docs/hardening-guide.md`](../docs/hardening-guide.md) | Installation, refusal conditions and recovery |
 | [`docs/images/banner-still.webp`](../docs/images/banner-still.webp) | Static terminal example for readers who prefer reduced motion |
-| [`docs/images/banner.webp`](../docs/images/banner.webp) | Animated command overview |
+| [`docs/images/banner.webp`](../docs/images/banner.webp) | Animated wordmark and command descriptions |
 | [`docs/opsec-score.md`](../docs/opsec-score.md) | Kernel and boot score calculation |
 | [`docs/release.md`](../docs/release.md) | Release checklist |
 | [`docs/threat-model.md`](../docs/threat-model.md) | Controls and residual risks |
