@@ -60,7 +60,6 @@ APT
         unset APT_CONFIG
         {
             echo '# SPDX-License-Identifier: MPL-2.0'
-            echo "# Written by guest-image.sh lock $set. Columns: package, version, SHA-256, URL."
             echo "# snapshot $(date -u +%Y%m%dT%H%M%SZ)"
             awk 'FNR == NR { if ($1 == "Inst") { v = $0; sub(/^[^(]*\(/, "", v); sub(/ .*/, "", v); version[$2] = v }; next }
                 /^\047/ {

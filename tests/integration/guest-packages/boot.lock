@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-# Written by guest-image.sh lock boot. Columns: package, version, SHA-256, URL.
 # snapshot 20261230T092606Z
 adduser 3.152 e50984d2e1ef6300e3fd51303839842189a077b10cb5cadff1923df10c61c493 https://deb.debian.org/debian/pool/main/a/adduser/adduser_3.152_all.deb
 apparmor 4.1.0-1 a08bf026cde3895f76d27cb5f9ba3d31d0ecf8b5b00cab9b70edaa7473d4b0a1 https://deb.debian.org/debian/pool/main/a/apparmor/apparmor_4.1.0-1_amd64.deb

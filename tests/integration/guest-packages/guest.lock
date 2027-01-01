@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-# Written by guest-image.sh lock guest. Columns: package, version, SHA-256, URL.
 # snapshot 20261230T094015Z
 acl 2.3.2-2+b1 fa89b05576c590211c8e8965761fc76b830e3eeb3dd100ac59c8440f11ea18fd https://deb.debian.org/debian/pool/main/a/acl/acl_2.3.2-2%2bb1_amd64.deb
 adduser 3.152 e50984d2e1ef6300e3fd51303839842189a077b10cb5cadff1923df10c61c493 https://deb.debian.org/debian/pool/main/a/adduser/adduser_3.152_all.deb

@@ -1,6 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-# Guest of guest-run.py: what guest.sh, desktop.sh, sandbox.py and the live installation use.
-# Required packages are added by "guest-image.sh lock".
 linux-image-amd64 usr-is-merged initramfs-tools systemd systemd-sysv systemd-resolved dbus dbus-user-session libpam-systemd
 udev kmod kbd procps psmisc sudo polkitd pkexec python3 python3-gi gir1.2-gtk-4.0 librsvg2-common libglib2.0-bin
 apparmor apparmor-utils nftables iproute2 iputils-ping openssl gpg gpgv ca-certificates

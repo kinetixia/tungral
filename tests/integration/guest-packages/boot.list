@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
-# Tree of boot-qemu.sh: signed unified kernel images, verity, emulated firmware and TPM.
 linux-image-amd64 usr-is-merged systemd systemd-sysv udev dbus apparmor systemd-boot-efi systemd-ukify systemd-cryptsetup
 dracut ovmf python3-virt-firmware sbsigntool swtpm swtpm-tools tpm2-tools openssl gpg gpgv binutils dosfstools
 mtools fdisk e2fsprogs cryptsetup-bin python3
